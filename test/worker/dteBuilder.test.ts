@@ -287,6 +287,60 @@ describe("DTE builders", () => {
     });
   });
 
+  it("carries a verified payment reference and the donor's own geography on a quick CDE", () => {
+    const document = buildDirectCdeDocument(
+      {
+        donorName: "Donante Referenciado",
+        donorDocumentType: "13",
+        donorDocument: "10000002-7",
+        amount: "3000.00",
+        donorAddress: "Calle Ejemplo 123",
+        donorDepartamento: "06",
+        donorMunicipio: "23",
+        donorDistrito: "14"
+      },
+      emisorConfig,
+      {
+        sequence: 4,
+        environment: "01",
+        issuedAt: new Date("2026-06-02T14:05:20.742-06:00"),
+        payment: { providerLabel: "n1co", reference: "N1-40001", authorization: "000123" }
+      }
+    ) as Record<string, any>;
+
+    expect(document.otrosDocumentos).toEqual([
+      { codDocAsociado: 1, descDocumento: "Referencia n1co", detalleDocumento: "N1-40001" }
+    ]);
+    expect(document.resumen.pagos).toEqual([
+      { codigo: emisorConfig.paymentMethodCode, montoPago: 3000, referencia: "000123" }
+    ]);
+    expect(document.apendice).toEqual([
+      { campo: "Origen", etiqueta: "Origen", valor: "DTE rápido" },
+      { campo: "IdTransaccion", etiqueta: "n1co", valor: "N1-40001" },
+      { campo: "Autorizacion", etiqueta: "Código de autorización", valor: "000123" }
+    ]);
+    expect(JSON.stringify(document)).not.toContain("Donación offline");
+    expect(document.receptor.direccion).toEqual({
+      departamento: "06",
+      municipio: "23",
+      distrito: "14",
+      complemento: "Calle Ejemplo 123"
+    });
+  });
+
+  it("refuses a partial or uncatalogued quick CDE geography", () => {
+    const base = { donorName: "Donante Directo", donorDocument: "SIN-DOCUMENTO", donorDocumentType: "37", amount: "5.00" };
+    const options = { sequence: 3, environment: "00" as const };
+
+    expect(() => buildDirectCdeDocument({ ...base, donorDepartamento: "06" }, emisorConfig, options))
+      .toThrow("Complete departamento, municipio y distrito");
+    expect(() => buildDirectCdeDocument(
+      { ...base, donorDepartamento: "06", donorMunicipio: "99", donorDistrito: "14" },
+      emisorConfig,
+      options
+    )).toThrow(/CAT-013/);
+  });
+
   it("accepts valid DUI check-digit vectors in CDE receptor data", () => {
     const document = buildCdeDocument(
       { ...wompiSample, Cliente: { ...wompiSample.Cliente, DocumentoIdentidad: "00000000-0" } } as WompiWebhook,

@@ -17,6 +17,7 @@ import {
   isCat032DomicileCode
 } from "../../shared/catalogs";
 import { assertValidDui, cleanDui, formatDui, isDuiDocumentType } from "../../shared/dui";
+import type { ManualPaymentReference } from "../../shared/manualPaymentReference";
 import { validateCde, validateInvalidacion } from "./schema";
 import { amountCents, ambienteFromWompi, donorName } from "./wompi";
 import { OperatorSafeIssuanceError } from "./operatorSafeIssuanceError";
@@ -80,6 +81,15 @@ interface DirectCdeBuildOptions extends AdvancedCdeBuildOptions {
   // para producir borradores editables con receptor vacío. Solo puede usarse en
   // rutas de plantilla/vista previa; NUNCA en una ruta que firme o transmita.
   templatePreview?: boolean;
+  // Verified payment behind a quick CDE (validated by the caller). Without it the
+  // CDE keeps the historical "Donación offline" reference.
+  payment?: Pick<ManualPaymentReference, "providerLabel" | "reference" | "authorization">;
+}
+
+// The otrosDocumentos label naming the provider behind a CDE. Webhook-born and quick
+// CDEs share it, so one payment reference is recognizable across both paths.
+export function paymentReferenceLabel(providerLabel: string): string {
+  return `Referencia ${providerLabel}`;
 }
 
 export interface DirectCdeInput {
@@ -90,6 +100,11 @@ export interface DirectCdeInput {
   donorDocument?: string;
   donorPhone?: string;
   donorAddress?: string;
+  // Optional catalog geography (CAT-012/013/008), all three or none; without it the
+  // receptor keeps the emisor geography.
+  donorDepartamento?: string;
+  donorMunicipio?: string;
+  donorDistrito?: string;
 }
 
 export interface InvalidationInput {
@@ -207,7 +222,7 @@ export function buildCdeDocument(payload: WompiWebhook, config: EmisorConfig, op
     otrosDocumentos: [
       {
         codDocAsociado: 1,
-        descDocumento: `Referencia ${providerLabel}`,
+        descDocumento: paymentReferenceLabel(providerLabel),
         detalleDocumento: payload.IdTransaccion
       }
     ],
@@ -276,6 +291,8 @@ export function buildDirectCdeDocument(input: DirectCdeInput, config: EmisorConf
   }
   const ambiente = options.environment ?? "00";
   const address = cleanNullable(input.donorAddress);
+  const geography = directReceptorGeography(input, config, options.templatePreview === true);
+  const payment = options.payment;
   const document = {
     identificacion: {
       version: 2,
@@ -298,9 +315,7 @@ export function buildDirectCdeDocument(input: DirectCdeInput, config: EmisorConf
       codActividad: null,
       descActividad: null,
       direccion: {
-        departamento: config.direccion.departamento,
-        municipio: config.direccion.municipio,
-        distrito: config.direccion.distrito,
+        ...geography,
         complemento: address ?? RECEPTOR_ADDRESS_FALLBACK
       },
       telefono: cleanNullable(input.donorPhone),
@@ -309,11 +324,17 @@ export function buildDirectCdeDocument(input: DirectCdeInput, config: EmisorConf
       codPais: config.defaultCodPais
     },
     otrosDocumentos: [
-      {
-        codDocAsociado: 1,
-        descDocumento: "Generación directa",
-        detalleDocumento: "Donación offline"
-      }
+      payment
+        ? {
+            codDocAsociado: 1,
+            descDocumento: paymentReferenceLabel(payment.providerLabel),
+            detalleDocumento: payment.reference
+          }
+        : {
+            codDocAsociado: 1,
+            descDocumento: "Generación directa",
+            detalleDocumento: "Donación offline"
+          }
     ],
     cuerpoDocumento: [
       {
@@ -335,13 +356,18 @@ export function buildDirectCdeDocument(input: DirectCdeInput, config: EmisorConf
         {
           codigo: config.paymentMethodCode,
           montoPago: amount,
-          referencia: "Donación offline"
+          referencia: payment?.authorization ?? "Donación offline"
         }
       ]
     },
     apendice: [
       { campo: "Origen", etiqueta: "Origen", valor: "DTE rápido" },
-      { campo: "Canal", etiqueta: "Canal", valor: "Donación offline" }
+      ...(payment
+        ? [
+            { campo: "IdTransaccion", etiqueta: payment.providerLabel, valor: payment.reference },
+            { campo: "Autorizacion", etiqueta: "Código de autorización", valor: payment.authorization }
+          ]
+        : [{ campo: "Canal", etiqueta: "Canal", valor: "Donación offline" }])
     ]
   };
   if (!options.templatePreview) {
@@ -505,6 +531,29 @@ function donorAddress(payload: WompiWebhook, config: EmisorConfig): EmisorConfig
 // codPais y su dirección extranjera queda registrada en la intención (D1).
 function cat020CountryLabel(codPais: string): string {
   return CAT020_COUNTRIES.find((option) => option.code === codPais)?.label ?? codPais;
+}
+
+// Quick-CDE receptor geography: the donor's own catalog codes when all three are given
+// (the catalog guards in validateBuiltCde still check them), else the emisor geography.
+function directReceptorGeography(
+  input: DirectCdeInput,
+  config: EmisorConfig,
+  templatePreview: boolean
+): Omit<EmisorConfig["direccion"], "complemento"> {
+  const departamento = cleanNullable(input.donorDepartamento);
+  const municipio = cleanNullable(input.donorMunicipio);
+  const distrito = cleanNullable(input.donorDistrito);
+  if (departamento && municipio && distrito) {
+    return { departamento, municipio, distrito };
+  }
+  if ((departamento || municipio || distrito) && !templatePreview) {
+    throw new Error("Complete departamento, municipio y distrito");
+  }
+  return {
+    departamento: config.direccion.departamento,
+    municipio: config.direccion.municipio,
+    distrito: config.direccion.distrito
+  };
 }
 
 function intentReceptorDireccion(

@@ -1062,7 +1062,7 @@ Usuarios, Exportar, Configuración.
 | Rol | Capacidades |
 |---|---|
 | `VIEWER` (Consulta) | Leer documentos, fallos de emisión previos al CDE, el historial de contingencia, la bitácora de auditoría y Analítica. |
-| `OPERATOR` (Operador) | Además: CDE rápido, reenviar correo, reintentar fallos (de CDE y previos al CDE), **correcciones fiscales y reemisión**, e iniciar una invalidación. |
+| `OPERATOR` (Operador) | Además: CDE rápido (en producción solo un owner puede emitirlo, y únicamente contra la referencia de su pago — canal, referencia y autorización — con un solo CDE vigente por pago), reenviar correo, reintentar fallos (de CDE y previos al CDE), **correcciones fiscales y reemisión**, e iniciar una invalidación. |
 | `ADMIN` (Administrador) | Además: gestionar usuarios y roles, el registro **Donaciones**, el explorador **Donantes** y su exportación CSV, y la suite **Exportar** — F960, constancias anuales, contactos para CRM, respaldos mensuales. |
 | `OWNER` (Propietario) | Además: el espacio de trabajo **Configuración** — credenciales, controles Stripe EE. UU. de secreto preparado, ambiente de emisión, plantillas de correo, ajustes de notificación de Wompi, marca (Marca), dirección de alertas y exportación de retención bajo demanda. Solo un owner puede otorgar el rol de owner o modificar a otro owner. |
 

@@ -623,6 +623,20 @@ select,
   width: 100%;
 }
 
+.quick-select {
+  flex: 1 1 150px;
+  min-width: 132px;
+}
+
+.quick-select select {
+  width: 100%;
+}
+
+.test-grid input.quick-donor-address {
+  flex: 2 1 210px;
+  min-width: 196px;
+}
+
 .test-grid button {
   flex: 0 0 auto;
   white-space: nowrap;

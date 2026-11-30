@@ -10,10 +10,17 @@ import { assertMhSigningMaterialReady } from "../domain/signer";
 
 type DeploymentAppEnvironment = "local" | "staging" | "production" | "unknown";
 
+// Quick (manual) CDE creation from the panel. "referenced": production issues one only
+// for an OWNER and only against a verifiable payment reference, so no fiscal document
+// exists without a payment behind it. The advanced caller-controlled CDE endpoints stay
+// governed by directGenerationAllowed and remain closed in production.
+export type ManualIssuanceMode = "open" | "referenced" | "disabled";
+
 export interface DeploymentEnvironmentPolicy {
   appEnv: DeploymentAppEnvironment;
   allowedAmbiente: Ambiente | null;
   directGenerationAllowed: boolean;
+  manualIssuance: ManualIssuanceMode;
 }
 
 export class EnvironmentNotAllowedError extends Error {
@@ -44,15 +51,15 @@ export class PaymentCollectionDisabledError extends Error {
 export function deploymentEnvironmentPolicy(env: Pick<Env, "APP_ENV">): DeploymentEnvironmentPolicy {
   const normalized = typeof env.APP_ENV === "string" ? env.APP_ENV.trim().toLowerCase() : undefined;
   if (normalized === "local") {
-    return { appEnv: "local", allowedAmbiente: "00", directGenerationAllowed: true };
+    return { appEnv: "local", allowedAmbiente: "00", directGenerationAllowed: true, manualIssuance: "open" };
   }
   if (normalized === "staging") {
-    return { appEnv: "staging", allowedAmbiente: "00", directGenerationAllowed: true };
+    return { appEnv: "staging", allowedAmbiente: "00", directGenerationAllowed: true, manualIssuance: "open" };
   }
   if (normalized === "production") {
-    return { appEnv: "production", allowedAmbiente: "01", directGenerationAllowed: false };
+    return { appEnv: "production", allowedAmbiente: "01", directGenerationAllowed: false, manualIssuance: "referenced" };
   }
-  return { appEnv: "unknown", allowedAmbiente: null, directGenerationAllowed: false };
+  return { appEnv: "unknown", allowedAmbiente: null, directGenerationAllowed: false, manualIssuance: "disabled" };
 }
 
 export function assertDeploymentAllowsAmbiente(env: Pick<Env, "APP_ENV">, ambiente: Ambiente): void {

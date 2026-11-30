@@ -58,6 +58,31 @@ export async function nextControlSequence(
   return row.value;
 }
 
+// A live CDE already issued against a payment reference. Webhook-born and quick CDEs both
+// record the provider label and transaction id in otrosDocumentos[0], so this finds
+// either. MH-rejected and invalidated documents carry no fiscal effect and do not block
+// a re-issue; every other status (FAILED included, whose outcome may still be pending)
+// does.
+export async function findLiveDteDocumentByPaymentReference(
+  db: D1Database,
+  environment: Ambiente,
+  descDocumento: string,
+  detalleDocumento: string
+): Promise<Pick<DteDocumentRecord, "id" | "numero_control" | "status"> | null> {
+  return db
+    .prepare(
+      `SELECT id, numero_control, status FROM dte_documents
+        WHERE environment = ?
+          AND json_extract(plain_json, '$.otrosDocumentos[0].descDocumento') = ?
+          AND json_extract(plain_json, '$.otrosDocumentos[0].detalleDocumento') = ?
+          AND status NOT IN ('REJECTED', 'INVALIDATED')
+        ORDER BY created_at ASC
+        LIMIT 1`
+    )
+    .bind(environment, descDocumento, detalleDocumento)
+    .first<Pick<DteDocumentRecord, "id" | "numero_control" | "status">>();
+}
+
 export async function createDteDocument(
   db: D1Database,
   host: DteDocumentHost,

@@ -14,16 +14,17 @@ const wranglerToml = readFileSync(resolve(import.meta.dirname, "../../wrangler.t
 
 describe("deployment environment policy", () => {
   it.each([
-    ["local", "local", "00", true],
-    [" staging ", "staging", "00", true],
-    ["PRODUCTION", "production", "01", false],
-    [undefined, "unknown", null, false],
-    ["preview", "unknown", null, false]
-  ] as const)("maps %s to an issuance capability", (input, appEnv, allowedAmbiente, directGenerationAllowed) => {
+    ["local", "local", "00", true, "open"],
+    [" staging ", "staging", "00", true, "open"],
+    ["PRODUCTION", "production", "01", false, "referenced"],
+    [undefined, "unknown", null, false, "disabled"],
+    ["preview", "unknown", null, false, "disabled"]
+  ] as const)("maps %s to an issuance capability", (input, appEnv, allowedAmbiente, directGenerationAllowed, manualIssuance) => {
     expect(deploymentEnvironmentPolicy({ APP_ENV: input } as Env)).toEqual({
       appEnv,
       allowedAmbiente,
-      directGenerationAllowed
+      directGenerationAllowed,
+      manualIssuance
     });
   });
 
@@ -56,7 +57,8 @@ describe("deployment environment policy", () => {
     expect(deploymentEnvironmentPolicy(malformedEnv)).toEqual({
       appEnv: "unknown",
       allowedAmbiente: null,
-      directGenerationAllowed: false
+      directGenerationAllowed: false,
+      manualIssuance: "disabled"
     });
     expect(() => assertDeploymentCanCollectPayments(malformedEnv)).toThrow(
       PaymentCollectionDisabledError
