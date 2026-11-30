@@ -1018,7 +1018,7 @@ Configuración.
 | Role | Capabilities |
 |---|---|
 | `VIEWER` (Consulta) | Read documents, pre-CDE issuance failures, the contingency history, the audit log, and Analítica. |
-| `OPERATOR` (Operador) | Also: quick CDE, resend email, retry failures (CDE and pre-CDE), **fiscal corrections and reissue**, and initiate invalidation. |
+| `OPERATOR` (Operador) | Also: quick CDE (in production only an owner may issue one, and only against its payment reference — channel, reference and authorization — with one live CDE per payment), resend email, retry failures (CDE and pre-CDE), **fiscal corrections and reissue**, and initiate invalidation. |
 | `ADMIN` (Administrador) | Also: manage users and roles, the **Donaciones** ledger, the **Donantes** explorer and its CSV export, and the **Exportar** suite — F960, annual certificates, CRM contacts, monthly backups. |
 | `OWNER` (Propietario) | Also: the **Configuración** workspace — credentials, Stripe EE. UU. staged-secret controls, emission environment, email templates, Wompi notification settings, branding (Marca), alert address, and on-demand retention export. Only an owner may grant the owner role or modify another owner. |
 

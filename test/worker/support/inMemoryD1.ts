@@ -2125,6 +2125,18 @@ export class Statement {
       if (!user) return null;
       return { id: user.id, email: user.email, name: user.name, role: user.role, token_id: token.id, user_id: user.id } as T;
     }
+    if (this.sql.includes("json_extract(plain_json, '$.otrosDocumentos[0].detalleDocumento') = ?")) {
+      const [environment, descDocumento, detalleDocumento] = this.args;
+      const match = [...this.db.documents]
+        .filter((document) => document.environment === environment && !["REJECTED", "INVALIDATED"].includes(String(document.status)))
+        .sort((left, right) => String(left.created_at).localeCompare(String(right.created_at)))
+        .find((document) => {
+          const plain = JSON.parse(String(document.plain_json)) as { otrosDocumentos?: Array<Record<string, unknown>> };
+          const reference = plain.otrosDocumentos?.[0];
+          return reference?.descDocumento === descDocumento && reference?.detalleDocumento === detalleDocumento;
+        });
+      return (match ? { id: match.id, numero_control: match.numero_control, status: match.status } : null) as T | null;
+    }
     if (this.sql.includes("SELECT MIN(created_at) AS earliest FROM dte_documents")) {
       const earliest = this.db.documents
         .map((document) => String(document.created_at))

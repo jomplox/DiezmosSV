@@ -1,5 +1,6 @@
 import { getEmisorConfig, getMhCertificateXml, isMockMode, requireSecret } from "./config";
-import { buildAdvancedCdeDocument, buildDirectCdeDocument, buildInvalidacionEvent, cdeDocumentSummary, webhookDonorComplemento, type DirectCdeInput, type InvalidationInput } from "./domain/dteBuilder";
+import { buildAdvancedCdeDocument, buildDirectCdeDocument, buildInvalidacionEvent, cdeDocumentSummary, paymentReferenceLabel, webhookDonorComplemento, type DirectCdeInput, type InvalidationInput } from "./domain/dteBuilder";
+import { parseManualPaymentReference, type ManualPaymentReferenceFields } from "../shared/manualPaymentReference";
 import { certificateExpiry, signMhDocument } from "./domain/signer";
 import { N1CO_SIGNATURE_HEADER, N1coPayloadError, n1coWebhookFromOrder, parseN1coWebhookEvent, verifyN1coSignature } from "./domain/n1co";
 import { ambienteFromWompi, isApprovedDonation, normalizeWompiWebhook, verifyWompiHash, WompiPayloadError, wompiHashHeader, wompiWebhookFromPaymentLink } from "./domain/wompi";
@@ -3687,20 +3688,45 @@ async function handleContingency(ctx: ApiRouteContext): Promise<Response> {
 
 async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
   const actor = ctx.actor!;
-  if (!deploymentEnvironmentPolicy(ctx.env).directGenerationAllowed) {
+  const manualIssuance = deploymentEnvironmentPolicy(ctx.env).manualIssuance;
+  if (manualIssuance === "disabled") {
     return jsonResponse({ error: "test_generation_disabled_in_production" }, { status: 403 });
   }
-  const input = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as DirectCdeInput & {
+  const input = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as DirectCdeInput & ManualPaymentReferenceFields & {
     smokeRunId?: unknown;
   };
   const donorFields = directDonorFields(input);
   if (donorFields instanceof Response) return donorFields;
+  const payment = parseManualPaymentReference(input, { required: manualIssuance === "referenced" });
+  if (!payment.ok) {
+    return jsonResponse({ error: payment.error, message: payment.message }, { status: 400 });
+  }
   const config = getEmisorConfig(ctx.env);
   const environment = await activeEmissionEnvironment(ctx.repo, ctx.env);
+  // Checked before a control number is consumed: one payment, one live CDE.
+  if (payment.value) {
+    const existing = await ctx.repo.findLiveDteDocumentByPaymentReference(
+      environment,
+      paymentReferenceLabel(payment.value.providerLabel),
+      payment.value.reference
+    );
+    if (existing) {
+      return jsonResponse({
+        error: "duplicate_payment_reference",
+        message: `Ya existe el CDE ${existing.numero_control} (${existing.status}) para esta referencia de pago.`,
+        documentId: existing.id,
+        numeroControl: existing.numero_control
+      }, { status: 409 });
+    }
+  }
   let document: Record<string, unknown>;
   try {
     const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
-    document = buildDirectCdeDocument({ ...input, ...donorFields }, config, { sequence, environment });
+    document = buildDirectCdeDocument({ ...input, ...donorFields }, config, {
+      sequence,
+      environment,
+      payment: payment.value ?? undefined
+    });
   } catch (error) {
     return jsonResponse({ error: "invalid_test_payload", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }
@@ -3723,7 +3749,16 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
     entityType: "dte_document",
     entityId: dte.id,
     summary: dte.numero_control,
-    metadata: { source: "quick_direct_generation" }
+    metadata: {
+      source: "quick_direct_generation",
+      ...(payment.value
+        ? {
+            paymentProvider: payment.value.provider,
+            paymentReference: payment.value.reference,
+            paymentAuthorization: payment.value.authorization
+          }
+        : {})
+    }
   });
   const smokeRunId = stagingSmokeRunId(ctx.env, input.smokeRunId);
   if (smokeRunId) {
@@ -4010,7 +4045,13 @@ const operationsRoutes: Array<Route<ApiRouteContext>> = [
   { method: "GET", pattern: "/api/audit", role: "VIEWER", handler: handleAudit },
   { method: "GET", pattern: "/api/analytics", role: "VIEWER", handler: handleAnalytics },
   { method: "GET", pattern: "/api/contingency", role: "VIEWER", handler: handleContingency },
-  { method: "POST", pattern: "/api/test/dte", role: "OPERATOR", handler: handleTestDte },
+  {
+    method: "POST",
+    pattern: "/api/test/dte",
+    // Production issues quick CDEs for owners only (and only against a payment reference).
+    role: ({ env }) => deploymentEnvironmentPolicy(env).manualIssuance === "referenced" ? "OWNER" : "OPERATOR",
+    handler: handleTestDte
+  },
   { method: "POST", pattern: "/api/test/dte/advanced-template", role: "OWNER", handler: handleAdvancedTemplate },
   { method: "POST", pattern: "/api/test/dte/advanced", role: "OWNER", handler: handleAdvancedDte }
 ];

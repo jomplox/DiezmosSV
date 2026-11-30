@@ -230,6 +230,7 @@ import {
   createAndAttachDocumentInvalidationEvent as createAndAttachDocumentInvalidationEventRepository,
   createClaimedWompiDteDocument as createClaimedWompiDteDocumentRepository,
   createDteDocument as createDteDocumentRepository,
+  findLiveDteDocumentByPaymentReference as findLiveDteDocumentByPaymentReferenceRepository,
   getDteDocument as getDteDocumentRepository,
   getDteDocumentByWompiEvent as getDteDocumentByWompiEventRepository,
   hasHandledEmail as hasHandledEmailRepository,
@@ -1149,6 +1150,14 @@ export class Repository {
     contingencyPeriodId?: string | null;
   }): Promise<DteDocumentRecord> {
     return createDteDocumentRepository(this.db, this as unknown as DteDocumentHost, input);
+  }
+
+  async findLiveDteDocumentByPaymentReference(
+    environment: Ambiente,
+    descDocumento: string,
+    detalleDocumento: string
+  ): Promise<Pick<DteDocumentRecord, "id" | "numero_control" | "status"> | null> {
+    return findLiveDteDocumentByPaymentReferenceRepository(this.db, environment, descDocumento, detalleDocumento);
   }
 
   async createClaimedWompiDteDocument(input: {

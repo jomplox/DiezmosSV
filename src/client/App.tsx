@@ -108,6 +108,7 @@ import {
   normalizeCat020CountryCode
 } from "../shared/catalogs";
 import { cleanDui, isDuiDocumentType, isValidDui } from "../shared/dui";
+import { MANUAL_PAYMENT_PROVIDERS, parseManualPaymentReference } from "../shared/manualPaymentReference";
 import { formatElSalvadorDateTime } from "../shared/legalWindows";
 import { cloneEmailTemplates, CredentialsPanel, scopedEmailTemplates } from "./credentialsPanel";
 import {
@@ -3445,6 +3446,9 @@ function ContingencyPanel() {
   );
 }
 
+// The quick CDE receptor is always domiciled, so the foreign "00" geography never applies.
+const QUICK_DTE_DEPARTMENTS = CAT012_DEPARTMENTS.filter((department) => department.code !== "00");
+
 function TestDtePanel({
   input,
   busy,
@@ -3460,11 +3464,14 @@ function TestDtePanel({
   onSubmit: () => Promise<void>;
   onAdvanced: () => Promise<void>;
 }) {
+  const updateDepartment = (donorDepartamento: string) =>
+    onChange({ ...input, donorDepartamento, donorMunicipio: "", donorDistrito: "" });
   return (
     <section className="test-panel">
       <div>
         <h2>CDE rápido</h2>
         <p>Registre una donación recibida en persona y emita su comprobante al instante.</p>
+        <p>En producción solo propietarios, y siempre con la referencia del pago (canal, referencia y autorización).</p>
       </div>
       <div className="test-grid">
         <input value={input.amount} onChange={(event) => onChange({ ...input, amount: event.target.value })} placeholder="Monto" aria-label="Monto" inputMode="decimal" />
@@ -3481,6 +3488,51 @@ function TestDtePanel({
         <input value={input.donorDocument} onChange={(event) => onChange({ ...input, donorDocument: event.target.value })} placeholder="Documento" aria-label="Documento" />
         <input value={input.donorEmail} onChange={(event) => onChange({ ...input, donorEmail: event.target.value })} placeholder="Correo" aria-label="Correo" type="email" />
         <input value={input.donorPhone} onChange={(event) => onChange({ ...input, donorPhone: event.target.value })} placeholder="Teléfono" aria-label="Teléfono" />
+        <input className="quick-donor-address" value={input.donorAddress} onChange={(event) => onChange({ ...input, donorAddress: event.target.value })} placeholder="Dirección" aria-label="Dirección del donante" />
+        <span className="quick-select">
+          <CatalogSelect
+            value={input.donorDepartamento}
+            options={QUICK_DTE_DEPARTMENTS}
+            showCodes={false}
+            placeholder="Departamento (opcional)"
+            onChange={updateDepartment}
+            ariaLabel="Departamento del donante"
+          />
+        </span>
+        {input.donorDepartamento && (
+          <>
+            <span className="quick-select">
+              <CatalogSelect
+                value={input.donorMunicipio}
+                options={getCat013Municipalities(input.donorDepartamento)}
+                showCodes={false}
+                placeholder="Municipio"
+                onChange={(donorMunicipio) => onChange({ ...input, donorMunicipio })}
+                ariaLabel="Municipio del donante"
+              />
+            </span>
+            <span className="quick-select">
+              <CatalogSelect
+                value={input.donorDistrito}
+                options={getCat008Districts(input.donorDepartamento)}
+                showCodes={false}
+                placeholder="Distrito"
+                onChange={(donorDistrito) => onChange({ ...input, donorDistrito })}
+                ariaLabel="Distrito del donante"
+              />
+            </span>
+          </>
+        )}
+        <span className="quick-select">
+          <select value={input.paymentProvider} onChange={(event) => onChange({ ...input, paymentProvider: event.target.value })} aria-label="Canal de pago">
+            <option value="">Sin referencia de pago</option>
+            {MANUAL_PAYMENT_PROVIDERS.map((provider) => (
+              <option key={provider.code} value={provider.code}>{provider.label}</option>
+            ))}
+          </select>
+        </span>
+        <input value={input.paymentReference} onChange={(event) => onChange({ ...input, paymentReference: event.target.value })} placeholder="Referencia del pago" aria-label="Referencia del pago" />
+        <input value={input.paymentAuthorization} onChange={(event) => onChange({ ...input, paymentAuthorization: event.target.value })} placeholder="Código de autorización" aria-label="Código de autorización" />
         <button className="primary" disabled={busy} onClick={() => void onSubmit()}>
           <FlaskConical size={16} />
           {busy ? "Generando" : "Generar"}
@@ -4899,7 +4951,14 @@ function emptyTestDteInput(): TestDteInput {
     donorEmail: "",
     donorDocumentType: "13",
     donorDocument: "",
-    donorPhone: ""
+    donorPhone: "",
+    donorAddress: "",
+    donorDepartamento: "",
+    donorMunicipio: "",
+    donorDistrito: "",
+    paymentProvider: "",
+    paymentReference: "",
+    paymentAuthorization: ""
   };
 }
 
@@ -4919,6 +4978,10 @@ export function quickDteValidationMessage(input: TestDteInput, options: { requir
   if (donorDuiError) return donorDuiError;
   const donorEmail = input.donorEmail.trim();
   if (donorEmail && !isValidEmail(donorEmail)) return "Ingrese un correo válido";
+  const geography = [input.donorDepartamento, input.donorMunicipio, input.donorDistrito].map((value) => value.trim());
+  if (geography.some(Boolean) && !geography.every(Boolean)) return "Complete departamento, municipio y distrito";
+  const payment = parseManualPaymentReference(input, { required: false });
+  if (!payment.ok) return payment.message;
   return "";
 }
 
@@ -4929,6 +4992,13 @@ interface TestDteInput {
   donorDocumentType: string;
   donorDocument: string;
   donorPhone: string;
+  donorAddress: string;
+  donorDepartamento: string;
+  donorMunicipio: string;
+  donorDistrito: string;
+  paymentProvider: string;
+  paymentReference: string;
+  paymentAuthorization: string;
 }
 
 interface CreateUserInput {
