@@ -284,3 +284,23 @@ export function formatDayRange(range: { from: string; to: string }): string {
   const start = fromYear === toYear ? `${fromDay}/${fromMonth}` : `${fromDay}/${fromMonth}/${fromYear}`;
   return `${start} – ${toDay}/${toMonth}/${toYear}`;
 }
+
+// What the Fallos view is holding for the operator. Both counts come from the same two
+// requests that view makes, so the strip in Analítica cannot disagree with it.
+export interface AttentionCounts {
+  failedDocuments: number;
+  moreFailedDocuments: boolean;
+  paymentsWithoutCde: number;
+}
+
+// { failedDocuments: 3, paymentsWithoutCde: 1 } -> ["3 CDE con fallo", "1 pago sin CDE"]; empty when nothing waits.
+export function attentionItems(counts: AttentionCounts): string[] {
+  const items: string[] = [];
+  if (counts.failedDocuments > 0) {
+    items.push(`${counts.moreFailedDocuments ? "más de " : ""}${counts.failedDocuments} CDE con fallo`);
+  }
+  if (counts.paymentsWithoutCde > 0) {
+    items.push(`${counts.paymentsWithoutCde} ${counts.paymentsWithoutCde === 1 ? "pago" : "pagos"} sin CDE`);
+  }
+  return items;
+}

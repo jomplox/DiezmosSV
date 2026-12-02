@@ -373,6 +373,20 @@ describe("buildAnalytics — lapsed donors", () => {
     expect(analytics.lapsed.donors[0]).toMatchObject({ donorName: "Lapsed", totalCents: 5000 });
   });
 
+  it("counts every lapsed donor even though it lists only the top twenty", () => {
+    const analytics = buildAnalytics({
+      documents: Array.from({ length: 25 }, (_, index) =>
+        doc({ id: `lapsed_${index}`, donor_email: `lapsed-${index}@example.org`, issued_at: "2026-05-15T18:00:00.000Z" })
+      ),
+      intents: [],
+      emails: [],
+      range: FULL_RANGE,
+      now: NOW
+    });
+    expect(analytics.lapsed.count).toBe(25);
+    expect(analytics.lapsed.donors).toHaveLength(20);
+  });
+
   it("withholds donor names and keeps the lapsed count when donor detail is off", () => {
     const analytics = buildAnalytics({
       documents: [

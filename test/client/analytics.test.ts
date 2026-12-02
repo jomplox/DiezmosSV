@@ -8,6 +8,7 @@ import {
   changePct,
   formatChange,
   formatDayRange,
+  attentionItems,
   formatMonthLabel,
   formatWeekLabel,
   monthlyChartModel,
@@ -286,5 +287,23 @@ describe("formatDayRange", () => {
 
   it("prints both years when the range crosses a year", () => {
     expect(formatDayRange({ from: "2025-12-15", to: "2026-01-14" })).toBe("15/12/2025 – 14/01/2026");
+  });
+});
+
+describe("attentionItems", () => {
+  it("lists nothing when no CDE and no payment is waiting", () => {
+    expect(attentionItems({ failedDocuments: 0, moreFailedDocuments: false, paymentsWithoutCde: 0 })).toEqual([]);
+  });
+
+  it("names each kind of pending item with its count", () => {
+    expect(attentionItems({ failedDocuments: 3, moreFailedDocuments: false, paymentsWithoutCde: 1 })).toEqual([
+      "3 CDE con fallo",
+      "1 pago sin CDE"
+    ]);
+    expect(attentionItems({ failedDocuments: 0, moreFailedDocuments: false, paymentsWithoutCde: 2 })).toEqual(["2 pagos sin CDE"]);
+  });
+
+  it("says more than the page size when the failed CDE list has another page", () => {
+    expect(attentionItems({ failedDocuments: 50, moreFailedDocuments: true, paymentsWithoutCde: 0 })).toEqual(["más de 50 CDE con fallo"]);
   });
 });
