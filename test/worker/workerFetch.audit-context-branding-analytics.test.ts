@@ -972,6 +972,58 @@ describe("analytics endpoint (Wompi lane)", () => {
     expect(JSON.stringify(analytics.giving.topDonors)).not.toContain("numero_control");
   });
 
+  it("totals every channel for the period, the period before and the same period last year", async () => {
+    const db = new InMemoryD1();
+    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const accepted = (id: string, wompiEventId: string | null, amountCents: number, issuedAt: string, overrides: Record<string, unknown> = {}) =>
+      testDocument({ id, wompi_event_id: wompiEventId, environment: "00", status: "ACCEPTED", amount_cents: amountCents, issued_at: issuedAt, ...overrides });
+    db.documents.push(
+      accepted("doc_online", "wompi_lane", 5000, "2026-06-10T18:00:00.000Z"),
+      accepted("doc_manual", null, 20000, "2026-06-11T18:00:00.000Z"),
+      accepted("doc_manual_rejected", null, 7000, "2026-06-12T18:00:00.000Z", { status: "REJECTED" }),
+      accepted("doc_manual_invalidated", null, 9000, "2026-06-13T18:00:00.000Z", { status: "INVALIDATED" }),
+      accepted("doc_other_environment", null, 40000, "2026-06-14T18:00:00.000Z", { environment: "01" }),
+      accepted("doc_previous_month", "wompi_may", 3000, "2026-05-20T18:00:00.000Z"),
+      accepted("doc_last_year", null, 1000, "2025-06-20T18:00:00.000Z")
+    );
+    db.stripeGifts.push(
+      { id: "gift_partial", amount_cents: 10000, refunded_amount_cents: 2500, status: "PARTIALLY_REFUNDED", settled_at: "2026-06-12T15:00:00.000Z" },
+      { id: "gift_refunded", amount_cents: 6000, refunded_amount_cents: 6000, status: "REFUNDED", settled_at: "2026-06-12T16:00:00.000Z" }
+    );
+    const summaryFor = async (environment: "00" | "01") => {
+      const response = await worker.fetch(
+        new Request(`https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=${environment}`, {
+          headers: { Authorization: "Bearer test-token" }
+        }),
+        env(db)
+      );
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { analytics: { summary: Record<string, any>; hasData: boolean } }).analytics;
+    };
+
+    const active = await summaryFor("00");
+    expect(active.summary).toEqual({
+      channels: [
+        { channel: "ONLINE", totalCents: 5000, count: 1 },
+        { channel: "STRIPE", totalCents: 7500, count: 1 },
+        { channel: "MANUAL", totalCents: 20000, count: 1 }
+      ],
+      totalCents: 32500,
+      count: 3,
+      previous: { range: { from: "2026-05-01", to: "2026-05-31" }, totalCents: 3000, count: 1 },
+      lastYear: { range: { from: "2025-06-01", to: "2025-06-30" }, totalCents: 1000, count: 1 }
+    });
+
+    // Stripe gifts belong to the deployment's own environment, never to the other one.
+    const other = await summaryFor("01");
+    expect(other.summary.channels).toEqual([
+      { channel: "ONLINE", totalCents: 0, count: 0 },
+      { channel: "STRIPE", totalCents: 0, count: 0 },
+      { channel: "MANUAL", totalCents: 40000, count: 1 }
+    ]);
+    expect(other.hasData).toBe(true);
+  });
+
   it.each([
     ["VIEWER", false],
     ["OPERATOR", false],

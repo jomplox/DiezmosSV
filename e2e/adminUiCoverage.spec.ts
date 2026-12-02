@@ -336,7 +336,18 @@ function analyticsWithData() {
       { day: 6, hour: 10, count: 12 },
       { day: 2, hour: 20, count: 3 }
     ],
-    projection: { currentMonthKey: "2026-08", currentMonthCents: 214000, movingAverageCents: 672000, runRateCents: 737000 }
+    projection: { currentMonthKey: "2026-08", currentMonthCents: 214000, movingAverageCents: 672000, runRateCents: 737000 },
+    summary: {
+      channels: [
+        { channel: "ONLINE", totalCents: 1590000, count: 388 },
+        { channel: "STRIPE", totalCents: 0, count: 0 },
+        { channel: "MANUAL", totalCents: 410000, count: 12 }
+      ],
+      totalCents: 2000000,
+      count: 400,
+      previous: { range: { from: "2026-03-01", to: "2026-05-09" }, totalCents: 1600000, count: 500 },
+      lastYear: { range: { from: "2025-06-01", to: "2025-08-09" }, totalCents: 0, count: 0 }
+    }
   };
 }
 
@@ -347,6 +358,19 @@ test("shows one Analítica section at a time and reveals exact chart values on k
     return true;
   });
   await openView(page, "Analítica");
+
+  const kpis = page.locator(".analytics-kpis > div");
+  const total = kpis.filter({ hasText: "Total del período" });
+  await expect(total).toContainText("$20,000.00");
+  await expect(total).toContainText("▲ 25 % vs. el período anterior (01/03 – 09/05/2026)");
+  await expect(total).toContainText("Sin donaciones en el mismo período del año anterior");
+  await expect(kpis.nth(1)).toContainText("Donaciones400▼ 20 % vs. el período anterior");
+  const channels = kpis.filter({ hasText: "Por canal" }).getByRole("listitem");
+  await expect(channels).toHaveCount(2);
+  await expect(channels.nth(0)).toContainText("En línea (Wompi)");
+  await expect(channels.nth(0)).toContainText("80 % · 388 donaciones");
+  await expect(channels.nth(1)).toContainText("CDE emitidos a mano");
+  await expect(channels.nth(1)).toContainText("$4,100.00");
 
   const sections = page.getByRole("tablist", { name: "Secciones de analítica" });
   await expect(sections.getByRole("tab", { name: "Tendencias de donación" })).toHaveAttribute("aria-selected", "true");

@@ -164,7 +164,9 @@ import {
   earliestDteDocumentCreatedAt as earliestDteDocumentCreatedAtRepository,
   listDonationIntentsForAnalytics as listDonationIntentsForAnalyticsRepository,
   listEmailDeliveriesForAnalytics as listEmailDeliveriesForAnalyticsRepository,
-  listWompiLaneDocumentsForAnalytics as listWompiLaneDocumentsForAnalyticsRepository
+  listWompiLaneDocumentsForAnalytics as listWompiLaneDocumentsForAnalyticsRepository,
+  sumGivingByChannel as sumGivingByChannelRepository,
+  type GivingChannelTotals
 } from "./repository/analyticsReads";
 import {
   RETENTION_PAGE_SIZE,
@@ -1344,6 +1346,14 @@ export class Repository {
     limit = RETENTION_PAGE_SIZE
   ): Promise<Array<{ id: string; document_id: string; status: string; created_at: string }>> {
     return listEmailDeliveriesForAnalyticsRepository(this.db, range, environment, cursor, limit);
+  }
+
+  async sumGivingByChannel(
+    range: { startIso: string; endIso: string },
+    environment: Ambiente,
+    includeStripe: boolean
+  ): Promise<GivingChannelTotals> {
+    return sumGivingByChannelRepository(this.db, range, environment, includeStripe);
   }
 
   async updateDocumentSigned(id: string, signedJws: string, expectedStatus: string): Promise<boolean> {

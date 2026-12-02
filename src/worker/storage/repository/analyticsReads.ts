@@ -119,3 +119,54 @@ export async function listEmailDeliveriesForAnalytics(
     .all<{ id: string; document_id: string; status: string; created_at: string }>();
   return rows.results ?? [];
 }
+
+export type GivingChannel = "ONLINE" | "STRIPE" | "MANUAL";
+export type GivingChannelTotals = Record<GivingChannel, { totalCents: number; count: number }>;
+
+// Gifts received in a window, per channel: accepted CDEs split by whether Wompi paid
+// them (ONLINE) or they were issued by hand (MANUAL), plus settled Stripe gifts net of
+// refunds. stripe_gifts has no ambiente, so the caller decides whether it counts.
+export async function sumGivingByChannel(
+  db: D1Database,
+  range: { startIso: string; endIso: string },
+  environment: Ambiente,
+  includeStripe: boolean
+): Promise<GivingChannelTotals> {
+  const totals: GivingChannelTotals = {
+    ONLINE: { totalCents: 0, count: 0 },
+    STRIPE: { totalCents: 0, count: 0 },
+    MANUAL: { totalCents: 0, count: 0 }
+  };
+  const documents = await db
+    .prepare(
+      `SELECT CASE WHEN giving.wompi_event_id IS NULL THEN 'MANUAL' ELSE 'ONLINE' END AS channel,
+              COUNT(*) AS count, COALESCE(SUM(giving.amount_cents), 0) AS total_cents
+       FROM dte_documents AS giving
+       WHERE giving.status = 'ACCEPTED'
+         AND giving.fiscal_operation_claim_id IS NULL
+         AND giving.environment = ?
+         AND giving.issued_at >= ?
+         AND giving.issued_at < ?
+       GROUP BY channel`
+    )
+    .bind(environment, range.startIso, range.endIso)
+    .all<{ channel: "ONLINE" | "MANUAL"; count: number; total_cents: number }>();
+  for (const row of documents.results ?? []) {
+    totals[row.channel] = { totalCents: Number(row.total_cents), count: Number(row.count) };
+  }
+  if (includeStripe) {
+    const stripe = await db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(giving.amount_cents - giving.refunded_amount_cents), 0) AS total_cents
+         FROM stripe_gifts AS giving
+         WHERE giving.status != 'REFUNDED'
+           AND giving.settled_at >= ?
+           AND giving.settled_at < ?`
+      )
+      .bind(range.startIso, range.endIso)
+      .all<{ count: number; total_cents: number }>();
+    const row = stripe.results?.[0];
+    if (row) totals.STRIPE = { totalCents: Number(row.total_cents), count: Number(row.count) };
+  }
+  return totals;
+}

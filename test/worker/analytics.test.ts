@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildAnalytics,
+  buildGivingSummary,
+  comparisonRanges,
   elSalvadorDayKey,
   elSalvadorMonthKey,
   elSalvadorWeekKey,
@@ -438,5 +440,54 @@ describe("buildAnalytics — empty range", () => {
     expect(analytics.giving.topDonors).toEqual([]);
     expect(analytics.funnel.created).toBe(0);
     expect(analytics.hasData).toBe(false);
+  });
+});
+
+describe("comparisonRanges", () => {
+  it("compares a whole month with the whole month before and the same month last year", () => {
+    expect(comparisonRanges({ from: "2026-11-01", to: "2026-11-30" })).toEqual({
+      previous: { from: "2026-10-01", to: "2026-10-31" },
+      lastYear: { from: "2025-11-01", to: "2025-11-30" }
+    });
+  });
+
+  it("compares a month to date with the same days of the month before", () => {
+    expect(comparisonRanges({ from: "2026-12-01", to: "2026-12-02" }).previous).toEqual({ from: "2026-11-01", to: "2026-11-02" });
+  });
+
+  it("shifts a range of several months back by as many months", () => {
+    expect(comparisonRanges({ from: "2026-10-01", to: "2026-12-02" }).previous).toEqual({ from: "2026-07-01", to: "2026-09-02" });
+  });
+
+  it("uses the equal-length span just before a range that starts mid-month", () => {
+    expect(comparisonRanges({ from: "2026-09-04", to: "2026-12-02" }).previous).toEqual({ from: "2026-06-06", to: "2026-09-03" });
+  });
+
+  it("clamps to the end of a shorter month", () => {
+    expect(comparisonRanges({ from: "2026-03-01", to: "2026-03-30" }).previous).toEqual({ from: "2026-02-01", to: "2026-02-28" });
+    expect(comparisonRanges({ from: "2024-02-01", to: "2024-02-29" }).lastYear).toEqual({ from: "2023-02-01", to: "2023-02-28" });
+  });
+});
+
+describe("buildGivingSummary", () => {
+  const totals = (online: number, stripe: number, manual: number) => ({
+    ONLINE: { totalCents: online, count: online > 0 ? 2 : 0 },
+    STRIPE: { totalCents: stripe, count: stripe > 0 ? 1 : 0 },
+    MANUAL: { totalCents: manual, count: manual > 0 ? 3 : 0 }
+  });
+
+  it("adds every channel and carries both comparison totals", () => {
+    const range = { from: "2026-06-01", to: "2026-06-30" };
+    expect(buildGivingSummary(range, totals(5000, 7500, 20000), totals(3000, 0, 0), totals(0, 0, 1000))).toEqual({
+      channels: [
+        { channel: "ONLINE", totalCents: 5000, count: 2 },
+        { channel: "STRIPE", totalCents: 7500, count: 1 },
+        { channel: "MANUAL", totalCents: 20000, count: 3 }
+      ],
+      totalCents: 32500,
+      count: 6,
+      previous: { range: { from: "2026-05-01", to: "2026-05-31" }, totalCents: 3000, count: 2 },
+      lastYear: { range: { from: "2025-06-01", to: "2025-06-30" }, totalCents: 1000, count: 3 }
+    });
   });
 });
