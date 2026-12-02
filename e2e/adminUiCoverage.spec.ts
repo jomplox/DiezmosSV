@@ -859,6 +859,149 @@ test("lists both lanes in Donaciones, filters server-side, and loads older gifts
   expect(last.get("cursor")).toBeNull();
 });
 
+function listedDocument(index: number, overrides: Record<string, unknown> = {}) {
+  const n = String(index).padStart(2, "0");
+  const at = `2026-08-0${index}T15:00:00.000Z`;
+  return {
+    id: `dte_${n}`,
+    wompi_event_id: `wompi_${n}`,
+    tipo_dte: "15",
+    environment: "00",
+    codigo_generacion: `A1B2C3D4-00${n}-4E5F-8A9B-0C1D2E3F40${n}`,
+    numero_control: `DTE-15-M001P004-0000000000000${n}`,
+    status: "ACCEPTED",
+    plain_json: JSON.stringify({ identificacion: { tipoDte: "15", ambiente: "00" } }),
+    signed_jws: "jws",
+    sello_recibido: `2026ABCDEF0123456789ABCDEF01234567890${n}`,
+    mh_estado: "PROCESADO",
+    mh_observaciones_json: "[]",
+    donor_email: `donante-${n}@example.org`,
+    donor_name: `Donante Ejemplo ${n}`,
+    amount_cents: 2500 * index,
+    issued_at: at,
+    accepted_at: at,
+    contingency_period_id: null,
+    transmission_deferred_at: null,
+    post_accept_finalized_at: at,
+    receipt_email_status: "SENT",
+    receipt_email_requires_review: 0,
+    created_at: at,
+    updated_at: at,
+    ...overrides
+  };
+}
+
+const LONG_DONOR_EMAIL = "maria.fernanda.hernandez.rodriguez@example.org";
+
+async function installDocumentList(page: Page): Promise<void> {
+  const documents = [
+    listedDocument(1),
+    listedDocument(2, { donor_name: "María Fernanda Hernández de Rodríguez", donor_email: LONG_DONOR_EMAIL }),
+    listedDocument(3, { status: "REJECTED", sello_recibido: null, mh_estado: "RECHAZADO", accepted_at: null })
+  ];
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/documents") {
+      await fulfillJson(route, { documents, hasMore: false, nextCursor: null, limit: 50 });
+      return true;
+    }
+    if (/^\/api\/documents\/dte_\d+$/.test(url.pathname)) {
+      await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery: null, fiscalReconciliation: null, audit: [] });
+      return true;
+    }
+    return false;
+  });
+}
+
+test("keeps the Documentos list compact and opens a CDE from the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installDocumentList(page);
+
+  const table = page.getByRole("table");
+  const rows = table.locator("tbody tr");
+  await expect(rows).toHaveCount(3);
+
+  // A long name or email is cut to one line, not wrapped into a tall row, and the
+  // full value stays reachable.
+  const heights = await rows.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
+  for (const height of heights) expect(height).toBeLessThanOrEqual(64);
+  await expect(rows.nth(1).getByTitle(LONG_DONOR_EMAIL)).toBeVisible();
+
+  // The shortened Sello gives its room to the donor until the list is wide enough.
+  await expect(table.getByRole("columnheader", { name: "Sello" })).toBeHidden();
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await expect(table.getByRole("columnheader", { name: "Sello" })).toBeVisible();
+
+  await rows.nth(1).focus();
+  await page.keyboard.press("Enter");
+  await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".detail-panel")).toContainText("DTE-15-M001P004-000000000000002");
+  expect(await rows.nth(1).evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe("none");
+
+  // The detail values share one size with the pinned email row.
+  const donorValue = page.locator(".detail-panel dd", { hasText: "María Fernanda Hernández de Rodríguez" });
+  expect(await donorValue.evaluate((element) => getComputedStyle(element).fontSize)).toBe("14px");
+});
+
+test("lists each CDE as a card on a phone, without sideways scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installDocumentList(page);
+
+  const table = page.getByRole("table");
+  const firstRow = table.locator("tbody tr").first();
+  await firstRow.scrollIntoViewIfNeeded();
+  const overflow = await table.evaluate((element) => {
+    const scroller = element.parentElement as HTMLElement;
+    return scroller.scrollWidth - scroller.clientWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+  for (const text of ["ACEPTADO", "Donante Ejemplo 01", "$25.00", "01/08/2026"]) {
+    await expect(firstRow.getByText(text, { exact: true })).toBeInViewport();
+  }
+  await expect(table.getByRole("columnheader", { name: "Donante" })).toHaveCount(1);
+
+  // The status filter and the refresh button share a row under the search box.
+  const filter = await page.getByLabel("Estado del documento").boundingBox();
+  const refresh = await page.getByTitle("Actualizar").boundingBox();
+  expect(Math.abs((filter?.y ?? 0) + (filter?.height ?? 0) / 2 - ((refresh?.y ?? 100) + (refresh?.height ?? 0) / 2))).toBeLessThanOrEqual(2);
+});
+
+test("keeps Auditoría rows even and the pointer for rows that open something", async ({ page }) => {
+  const entry = (id: string, ip: string | null) => ({
+    id,
+    actor_type: ip ? "USER" : "SYSTEM",
+    actor_id: ip ? "owner" : null,
+    action: "DTE_ACCEPTED",
+    entity_type: "dte_document",
+    entity_id: "dte_01",
+    summary: "CDE aceptado por MH",
+    metadata_json: "{}",
+    created_at: "2026-08-01T15:00:00.000Z",
+    actor_name: ip ? "Propietario Ejemplo" : null,
+    actor_email: ip ? "owner@example.org" : null,
+    actor_ip: ip,
+    actor_context: null
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    await fulfillJson(route, { audit: [entry("audit_1", "203.0.113.7"), entry("audit_2", null)], nextCursor: null });
+    return true;
+  });
+  await openView(page, "Auditoría");
+
+  const table = page.getByRole("table");
+  const rows = table.locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+  const [withContext, withoutContext] = await rows.evaluateAll((elements) =>
+    elements.map((element) => element.getBoundingClientRect().height)
+  );
+  expect(Math.abs(withContext - withoutContext)).toBeLessThanOrEqual(1);
+  expect(await rows.first().evaluate((element) => getComputedStyle(element).cursor)).not.toBe("pointer");
+  expect(
+    await table.getByRole("columnheader", { name: "Fecha" }).evaluate((element) => getComputedStyle(element).textAlign)
+  ).toBe("right");
+});
+
 test("does not dispatch user creation until name and a valid email are present", async ({ page }) => {
   const harness = await installOwnerAdmin(page);
   await openView(page, "Usuarios");
