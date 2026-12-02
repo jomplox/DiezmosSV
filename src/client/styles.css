@@ -5689,6 +5689,39 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   color: var(--ink-muted);
 }
 
+.analytics-kpis .analytics-kpi-change {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--ink-secondary);
+}
+
+.analytics-kpi-channels ul {
+  display: grid;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.analytics-kpi-channels li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 12px;
+  align-items: baseline;
+}
+
+.analytics-kpi-channels li strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.analytics-kpi-channels li small {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
 .analytics-segmented button + button {
   border-left: 1px solid var(--line-strong);
 }

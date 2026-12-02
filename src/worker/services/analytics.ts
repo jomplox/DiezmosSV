@@ -1,4 +1,5 @@
 import { RETENTION_PAGE_SIZE, type Repository } from "../storage/repository";
+import type { GivingChannel, GivingChannelTotals } from "../storage/repository/analyticsReads";
 import type { Ambiente, DonationGiftType } from "../types";
 import { utf8Bytes } from "../utils/encoding";
 
@@ -316,6 +317,17 @@ export interface AnalyticsResult {
   heatmap: HeatmapCell[];
   projection: ProjectionMetrics;
 }
+
+// Every channel's gifts for the period, with the two periods it is read against.
+export interface GivingSummary {
+  channels: Array<{ channel: GivingChannel; totalCents: number; count: number }>;
+  totalCents: number;
+  count: number;
+  previous: { range: AnalyticsRange; totalCents: number; count: number };
+  lastYear: { range: AnalyticsRange; totalCents: number; count: number };
+}
+
+export type AnalyticsPayload = AnalyticsResult & { summary: GivingSummary };
 
 // CAT-012 / CAT-013 / CAT-020 label resolution is passed in so the pure function stays
 // dependency-free; the endpoint injects the real catalog lookups. CAT-013 codes are
@@ -779,6 +791,60 @@ function projection(accepted: AnalyticsDocumentRow[], now: Date): ProjectionMetr
   return { currentMonthKey, currentMonthCents, movingAverageCents, runRateCents };
 }
 
+// ----- Giving summary (every channel, with comparison periods) -----
+
+// Shift a YYYY-MM-DD day by whole months. The last day of a month stays the last day
+// of the target month; any other day is clamped to the target month's length.
+function shiftDayByMonths(day: string, months: number): string {
+  const [year, month, dayOfMonth] = day.split("-").map(Number);
+  const target = new Date(Date.UTC(year, month - 1 + months, 1));
+  const lastOfSource = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const lastOfTarget = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  const shifted = dayOfMonth === lastOfSource ? lastOfTarget : Math.min(dayOfMonth, lastOfTarget);
+  return `${target.getUTCFullYear()}-${pad2(target.getUTCMonth() + 1)}-${pad2(shifted)}`;
+}
+
+function shiftDayByDays(day: string, days: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+// The two periods a range is read against. A range that starts on the first of a month
+// is compared by calendar (this month to date against the same days of the month
+// before); any other range against the equal-length span that ends the day before it.
+export function comparisonRanges(range: AnalyticsRange): { previous: AnalyticsRange; lastYear: AnalyticsRange } {
+  const lastYear = { from: shiftDayByMonths(range.from, -12), to: shiftDayByMonths(range.to, -12) };
+  if (range.from.endsWith("-01")) {
+    const months = monthDiff(range.from.slice(0, 7), range.to.slice(0, 7)) + 1;
+    return { previous: { from: shiftDayByMonths(range.from, -months), to: shiftDayByMonths(range.to, -months) }, lastYear };
+  }
+  const days = Math.round((Date.parse(`${range.to}T00:00:00Z`) - Date.parse(`${range.from}T00:00:00Z`)) / 86_400_000) + 1;
+  return { previous: { from: shiftDayByDays(range.from, -days), to: shiftDayByDays(range.from, -1) }, lastYear };
+}
+
+const GIVING_CHANNELS: GivingChannel[] = ["ONLINE", "STRIPE", "MANUAL"];
+
+function allChannels(totals: GivingChannelTotals): { totalCents: number; count: number } {
+  return GIVING_CHANNELS.reduce(
+    (sum, channel) => ({ totalCents: sum.totalCents + totals[channel].totalCents, count: sum.count + totals[channel].count }),
+    { totalCents: 0, count: 0 }
+  );
+}
+
+export function buildGivingSummary(
+  range: AnalyticsRange,
+  current: GivingChannelTotals,
+  previous: GivingChannelTotals,
+  lastYear: GivingChannelTotals
+): GivingSummary {
+  const ranges = comparisonRanges(range);
+  return {
+    channels: GIVING_CHANNELS.map((channel) => ({ channel, ...current[channel] })),
+    ...allChannels(current),
+    previous: { range: ranges.previous, ...allChannels(previous) },
+    lastYear: { range: ranges.lastYear, ...allChannels(lastYear) }
+  };
+}
+
 // ----- Repository readers (thin paged SELECTs feeding the pure functions) -----
 
 // [startIso, endIso) UTC bounds for a YYYY-MM-DD..YYYY-MM-DD inclusive range as
@@ -807,14 +873,22 @@ export async function computeAnalytics(
   environment: Ambiente,
   now: Date,
   labels: LabelResolvers,
-  options: { donorDetail: boolean }
-): Promise<AnalyticsResult> {
+  options: { donorDetail: boolean; includeStripe: boolean }
+): Promise<AnalyticsPayload> {
   const window = elSalvadorRangeWindow(range);
   const budget = new AnalyticsBudget();
   const documents = await readAnalyticsDocuments(repo, window, environment, budget);
   const intents = await readAnalyticsIntents(repo, window, environment, budget);
   const emails = await readAnalyticsEmails(repo, window, environment, budget);
-  return buildAnalytics({ documents, intents, emails, range, now, environment, labels, donorDetail: options.donorDetail });
+  const analytics = buildAnalytics({ documents, intents, emails, range, now, environment, labels, donorDetail: options.donorDetail });
+  const ranges = comparisonRanges(range);
+  const [current, previous, lastYear] = await Promise.all(
+    [range, ranges.previous, ranges.lastYear].map((period) =>
+      repo.sumGivingByChannel(elSalvadorRangeWindow(period), environment, options.includeStripe)
+    )
+  );
+  const summary = buildGivingSummary(range, current, previous, lastYear);
+  return { ...analytics, hasData: analytics.hasData || summary.count > 0, summary };
 }
 
 async function readAnalyticsDocuments(

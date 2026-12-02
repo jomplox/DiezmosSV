@@ -1044,7 +1044,9 @@ Usuarios, Exportar, Configuración.
   aprobada se pierda en silencio.
 - **Analítica** grafica las tendencias del carril de Wompi (montos, conteos, mezcla diezmo/ofrenda)
   agrupadas en America/El_Salvador (UTC-6 fijo). Los CDE emitidos a mano (rápido/avanzado) se excluyen
-  **por diseño** — no llevan `wompi_event_id`. Las respuestas están acotadas por filas y por bytes,
+  de los gráficos **por diseño** — no llevan `wompi_event_id`. Los totales de cabecera cuentan todos los
+  canales (en línea, Stripe, emitidos a mano) frente al período anterior y al mismo período del año
+  anterior. Los nombres de donantes solo aparecen para `ADMIN` y `OWNER`. Las respuestas están acotadas por filas y por bytes,
   así que un rango de fechas excesivo le pide acotarlo en vez de fundir el Worker.
 - **Exportar** mantiene dos carriles legales: **El Salvador — CDE** conserva F960 y su dossier de CDE
   aceptados, mientras **EE. UU. — Stripe** previsualiza/envía la distinta **Constancia anual de

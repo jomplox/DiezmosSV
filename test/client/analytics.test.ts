@@ -5,6 +5,9 @@ import {
   formatChartCents,
   niceScale,
   weeklyStats,
+  changePct,
+  formatChange,
+  formatDayRange,
   formatMonthLabel,
   formatWeekLabel,
   monthlyChartModel,
@@ -253,5 +256,35 @@ describe("weeklyStats", () => {
 
   it("reports no best week for an empty series", () => {
     expect(weeklyStats([])).toEqual({ total: 0, average: 0, peak: null });
+  });
+});
+
+describe("changePct", () => {
+  it("returns the percentage change against the comparison total", () => {
+    expect(changePct(11500, 10000)).toBe(15);
+    expect(changePct(7500, 10000)).toBe(-25);
+    expect(changePct(10000, 10000)).toBe(0);
+  });
+
+  it("has no percentage when there is nothing to compare against", () => {
+    expect(changePct(5000, 0)).toBeNull();
+  });
+});
+
+describe("formatChange", () => {
+  it("marks the direction with an arrow and a sign-free percentage", () => {
+    expect(formatChange(15)).toBe("▲ 15 %");
+    expect(formatChange(-25.44)).toBe("▼ 25.4 %");
+    expect(formatChange(0)).toBe("= 0 %");
+  });
+});
+
+describe("formatDayRange", () => {
+  it("prints both days and the year once", () => {
+    expect(formatDayRange({ from: "2026-11-01", to: "2026-11-30" })).toBe("01/11 – 30/11/2026");
+  });
+
+  it("prints both years when the range crosses a year", () => {
+    expect(formatDayRange({ from: "2025-12-15", to: "2026-01-14" })).toBe("15/12/2025 – 14/01/2026");
   });
 });

@@ -461,6 +461,14 @@ interface AnalyticsProjection {
   runRateCents: number;
 }
 
+export interface AnalyticsGivingSummary {
+  channels: Array<{ channel: "ONLINE" | "STRIPE" | "MANUAL"; totalCents: number; count: number }>;
+  totalCents: number;
+  count: number;
+  previous: { range: { from: string; to: string }; totalCents: number; count: number };
+  lastYear: { range: { from: string; to: string }; totalCents: number; count: number };
+}
+
 export interface AnalyticsResponse {
   range: { from: string; to: string };
   environment: "00" | "01" | null;
@@ -486,4 +494,5 @@ export interface AnalyticsResponse {
   lapsed: { count: number; donors: AnalyticsLapsedDonor[] };
   heatmap: AnalyticsHeatmapCell[];
   projection: AnalyticsProjection;
+  summary: AnalyticsGivingSummary;
 }

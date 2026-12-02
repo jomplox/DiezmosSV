@@ -264,3 +264,23 @@ export function weeklyStats(points: Array<{ key: string; value: number }>): Week
     peak: peak ? { key: peak.key, value: peak.value } : null
   };
 }
+
+// Percentage change against a comparison total; null when there is nothing to compare against.
+export function changePct(current: number, comparison: number): number | null {
+  return comparison > 0 ? ((current - comparison) / comparison) * 100 : null;
+}
+
+// 15 -> "▲ 15 %", -25.44 -> "▼ 25.4 %". The arrow carries the direction, so it never
+// depends on color.
+export function formatChange(pct: number): string {
+  const size = Math.round(Math.abs(pct) * 10) / 10;
+  return size === 0 ? "= 0 %" : `${pct > 0 ? "▲" : "▼"} ${size} %`;
+}
+
+// { from: "2026-11-01", to: "2026-11-30" } -> "01/11 – 30/11/2026"; both years when they differ.
+export function formatDayRange(range: { from: string; to: string }): string {
+  const [fromYear, fromMonth, fromDay] = range.from.split("-");
+  const [toYear, toMonth, toDay] = range.to.split("-");
+  const start = fromYear === toYear ? `${fromDay}/${fromMonth}` : `${fromDay}/${fromMonth}/${fromYear}`;
+  return `${start} – ${toDay}/${toMonth}/${toYear}`;
+}

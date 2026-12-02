@@ -5,7 +5,10 @@ import {
   arrowKeyIndex,
   barLabelIndices,
   filterGiftType,
+  changePct,
+  formatChange,
   formatChartCents,
+  formatDayRange,
   formatMonthLabel,
   formatWeekLabel,
   funnelStages,
@@ -84,7 +87,7 @@ export function AnalyticsView(props: AnalyticsViewProps) {
         <p className="analytics-card analytics-empty">{EMPTY}</p>
       ) : (
         <>
-          <KpiRow weekly={analytics.giving.weekly} />
+          <KpiRow summary={analytics.summary} />
           <SectionTabs active={section} onChange={setSection} />
           {section === "tendencias" && <GivingTrendsPanel analytics={analytics} giftFilter={props.giftFilter} />}
           {section === "operacion" && <FunnelOperationsPanel analytics={analytics} />}
@@ -133,7 +136,7 @@ function AnalyticsFilters(props: AnalyticsViewProps) {
           <span>Tipo</span>
           <Segmented label="Filtrar por tipo de donación" options={GIFT_FILTERS} value={props.giftFilter} onChange={props.onGiftFilterChange} />
         </div>
-        <p className="analytics-note">Solo donaciones en línea (carril Wompi); los CDE emitidos a mano no se incluyen.</p>
+        <p className="analytics-note">Los totales incluyen todos los canales; los gráficos muestran solo las donaciones en línea (Wompi).</p>
       </div>
       {props.activeEnvironment && props.environment !== props.activeEnvironment && (
         <p className="analytics-note">
@@ -146,28 +149,50 @@ function AnalyticsFilters(props: AnalyticsViewProps) {
 }
 
 // Headline figures for the selected period, ahead of every chart.
-function KpiRow({ weekly }: { weekly: ClientAnalytics["giving"]["weekly"] }) {
-  const stats = weeklyStats(weekly.map((point) => ({ key: point.key, value: point.totalCents })));
-  const count = weekly.reduce((sum, point) => sum + point.count, 0);
+const CHANNEL_LABELS = { ONLINE: "En línea (Wompi)", STRIPE: "Stripe (EE. UU.)", MANUAL: "CDE emitidos a mano" } as const;
+
+// Gifts from every channel, read against the period before and the same period last
+// year. The year presets make both comparisons the same period, shown once.
+function KpiRow({ summary }: { summary: ClientAnalytics["summary"] }) {
+  const { previous, lastYear } = summary;
+  const before = `el período anterior (${formatDayRange(previous.range)})`;
+  const yearAgo = "el mismo período del año anterior";
+  const sameComparison = previous.range.from === lastYear.range.from && previous.range.to === lastYear.range.to;
+  const channels = summary.channels.filter((channel) => channel.count > 0);
   return (
     <dl className="analytics-kpis">
       <div>
         <dt>Total del período</dt>
-        <dd>{formatCents(stats.total)}</dd>
+        <dd>{formatCents(summary.totalCents)}</dd>
+        {!sameComparison && <Change current={summary.totalCents} comparison={previous.totalCents} against={before} />}
+        <Change current={summary.totalCents} comparison={lastYear.totalCents} against={yearAgo} />
       </div>
       <div>
-        <dt>Donaciones aceptadas</dt>
-        <dd>{formatCount(count)}</dd>
+        <dt>Donaciones</dt>
+        <dd>{formatCount(summary.count)}</dd>
+        {!sameComparison && <Change current={summary.count} comparison={previous.count} against={before} />}
+        <Change current={summary.count} comparison={lastYear.count} against={yearAgo} />
       </div>
       <div>
-        <dt>Promedio semanal</dt>
-        <dd>{formatCents(stats.average)}</dd>
+        <dt>Donación promedio</dt>
+        <dd>{formatCents(summary.count > 0 ? Math.round(summary.totalCents / summary.count) : 0)}</dd>
       </div>
-      {stats.peak && (
-        <div>
-          <dt>Mejor semana</dt>
+      {channels.length > 0 && (
+        <div className="analytics-kpi-channels">
+          <dt>Por canal</dt>
           <dd>
-            {formatCents(stats.peak.value)} <small>semana del {formatWeekLabel(stats.peak.key)}</small>
+            <ul>
+              {channels.map((channel) => (
+                <li key={channel.channel}>
+                  <span>{CHANNEL_LABELS[channel.channel]}</span>
+                  <strong>{formatCents(channel.totalCents)}</strong>
+                  <small>
+                    {Math.round((channel.totalCents / summary.totalCents) * 100)} % · {formatCount(channel.count)}{" "}
+                    {channel.count === 1 ? "donación" : "donaciones"}
+                  </small>
+                </li>
+              ))}
+            </ul>
           </dd>
         </div>
       )}
@@ -259,6 +284,7 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
   // A single month is one bar, so a period that short opens on the weekly series.
   const [chosenGranularity, setGranularity] = useState<Granularity | null>(null);
   const granularity = chosenGranularity ?? (monthly.points.length <= 1 ? "semanal" : "mensual");
+  const weekStats = weeklyStats(analytics.giving.weekly.map((point) => ({ key: point.key, value: point.totalCents })));
   return (
     <Section id="tendencias" summary="Totales aceptados por mes y por semana, comparativo interanual y donantes.">
       <ChartCard
@@ -266,7 +292,11 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
         summary={
           granularity === "mensual"
             ? `Total mensual de ${giftLabel} aceptadas en el período.${hasCurrentMonth ? " El mes en curso aparece atenuado." : ""}`
-            : "Total aceptado por semana, de lunes a domingo."
+            : `Total aceptado por semana, de lunes a domingo.${
+                weekStats.peak
+                  ? ` Promedio semanal ${formatCents(weekStats.average)}. Mejor semana: ${formatCents(weekStats.peak.value)} (semana del ${formatWeekLabel(weekStats.peak.key)}).`
+                  : ""
+              }`
         }
         span={yoy.hasPrior ? 4 : 6}
         control={<Segmented label="Granularidad del recaudo" options={GRANULARITIES} value={granularity} onChange={setGranularity} />}
@@ -388,6 +418,11 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
       </ChartCard>
     </Section>
   );
+}
+
+function Change({ current, comparison, against }: { current: number; comparison: number; against: string }) {
+  const pct = changePct(current, comparison);
+  return <dd className="analytics-kpi-change">{pct === null ? `Sin donaciones en ${against}` : `${formatChange(pct)} vs. ${against}`}</dd>;
 }
 
 function WeeklyGiving({ weekly }: { weekly: ClientAnalytics["giving"]["weekly"] }) {

@@ -2393,6 +2393,35 @@ export class Statement {
     // ----- Analítica (carril Wompi) -----
     // Documentos: dte_documents con wompi_event_id, LEFT JOIN a donation_intents por
     // document_id, filtrado por environment + ventana issued_at, paginado por (issued_at, id).
+    if (this.sql.includes("FROM dte_documents AS giving")) {
+      const [environment, startIso, endIso] = this.args.map(String);
+      const channels = new Map<string, { channel: string; count: number; total_cents: number }>();
+      for (const document of this.db.documents) {
+        if (
+          document.status !== "ACCEPTED" ||
+          (document.fiscal_operation_claim_id ?? null) !== null ||
+          document.environment !== environment ||
+          String(document.issued_at) < startIso ||
+          String(document.issued_at) >= endIso
+        ) {
+          continue;
+        }
+        const channel = document.wompi_event_id == null ? "MANUAL" : "ONLINE";
+        const total = channels.get(channel) ?? { channel, count: 0, total_cents: 0 };
+        total.count += 1;
+        total.total_cents += Number(document.amount_cents);
+        channels.set(channel, total);
+      }
+      return { results: [...channels.values()] as T[] };
+    }
+    if (this.sql.includes("FROM stripe_gifts AS giving")) {
+      const [startIso, endIso] = this.args.map(String);
+      const gifts = this.db.stripeGifts.filter(
+        (gift) => gift.status !== "REFUNDED" && String(gift.settled_at) >= startIso && String(gift.settled_at) < endIso
+      );
+      const total = gifts.reduce((sum: number, gift) => sum + Number(gift.amount_cents) - Number(gift.refunded_amount_cents), 0);
+      return { results: [{ count: gifts.length, total_cents: total }] as T[] };
+    }
     if (this.sql.includes("FROM dte_documents d") && this.sql.includes("LEFT JOIN donation_intents i") && this.sql.includes("d.wompi_event_id IS NOT NULL")) {
       const [environment, startIso, endIso] = [String(this.args[0]), String(this.args[1]), String(this.args[2])];
       let documents = this.db.documents.filter(

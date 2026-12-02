@@ -999,8 +999,10 @@ Configuración.
   failures** — approved Wompi events that died before a document existed — with searchable error
   evidence and guided recovery, so no approved donation is silently lost.
 - **Analítica** charts Wompi-lane trends (amounts, counts, diezmo/ofrenda mix) bucketed in
-  America/El_Salvador (fixed UTC-6). Hand-issued CDEs (quick/advanced) are excluded **by design** —
-  they carry no `wompi_event_id`. Responses are row- and byte-bounded, so an oversized date range
+  America/El_Salvador (fixed UTC-6). Hand-issued CDEs (quick/advanced) are excluded from the charts
+  **by design** — they carry no `wompi_event_id`. The headline totals count every channel (online,
+  Stripe, hand-issued) against the previous period and the same period last year. Donor names appear
+  only for `ADMIN` and `OWNER`. Responses are row- and byte-bounded, so an oversized date range
   asks you to narrow it instead of melting the Worker.
 - **Exportar** keeps two legal reporting lanes: **El Salvador — CDE** retains F960 and its accepted-CDE
   dossier, while **EE. UU. — Stripe** previews/sends the distinct **Constancia anual de donaciones —

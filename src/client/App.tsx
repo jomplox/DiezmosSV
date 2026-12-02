@@ -4504,7 +4504,7 @@ const VIEW_SUBTITLES: Record<View, string> = {
   failures: "CDE con errores, rechazos o pagos sin comprobante que requieren su atención.",
   contingency: "El CDE no usa contingencia; cuando Hacienda no responde, queda en trámite y se reintenta automáticamente.",
   audit: "Historial de todas las acciones realizadas en el panel.",
-  analytics: "Tendencias de las donaciones en línea (carril Wompi).",
+  analytics: "Totales de todos los canales y tendencias de las donaciones en línea.",
   users: "Cree cuentas y asigne roles de acceso al panel.",
   credentials: "Credenciales del Ministerio de Hacienda, Wompi y correo.",
   exports: "Exporte los CDE aceptados para el F960 y control interno."
