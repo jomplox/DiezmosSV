@@ -160,6 +160,13 @@ export function heatmapMax(cells: AnalyticsHeatmapCell[]): number {
   return cells.reduce((max, cell) => Math.max(max, cell.count), 0);
 }
 
+// Hours drawn on the heatmap: from the first to the last hour of the day with a gift, so
+// the empty small hours do not take half the grid. The whole day when there is no gift.
+export function heatmapHourRange(cells: AnalyticsHeatmapCell[]): { from: number; to: number } {
+  const hours = cells.filter((cell) => cell.count > 0).map((cell) => cell.hour);
+  return hours.length > 0 ? { from: Math.min(...hours), to: Math.max(...hours) } : { from: 0, to: 23 };
+}
+
 export const DAY_LABELS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 
 // ----- Chart scales and labels -----
@@ -204,19 +211,42 @@ export function formatChartCents(amountCents: number): string {
   return WHOLE_DOLLARS.format(amountCents / 100);
 }
 
-// Which bars get a printed value. Every non-empty bar when each label fits its slot;
-// otherwise only the peak and the latest bar, so labels never overlap. The latest label
-// is dropped when a taller bar within half a label's width would cut through it.
+// Which bars get a printed value: the peak and the latest one. Every other value is read
+// off the gridlines or the tooltip. The latest label is dropped when a taller bar in a
+// slot it spills into would cut through it.
 export function barLabelIndices(values: number[], slotWidth: number, labelWidth: (index: number) => number): Set<number> {
   const filled = values.flatMap((value, index) => (value > 0 ? [index] : []));
-  if (filled.every((index) => labelWidth(index) + 4 <= slotWidth)) {
-    return new Set(filled);
+  if (filled.length === 0) {
+    return new Set();
   }
   const peak = filled.reduce((best, index) => (values[index] > values[best] ? index : best), filled[0]);
   const latest = filled[filled.length - 1];
-  const reach = Math.ceil(labelWidth(latest) / 2 / slotWidth);
+  const reach = Math.max(0, Math.ceil(labelWidth(latest) / 2 / slotWidth - 0.5));
   const clear = values.slice(Math.max(0, latest - reach), latest).every((value) => value <= values[latest]);
   return new Set(clear ? [peak, latest] : [peak]);
+}
+
+// Keyboard stepping through a row of positions (chart categories, section tabs): the
+// arrows move one step and stop at the ends, Home/End jump, Escape leaves (null).
+// Returns undefined for a key that does not move the position.
+export function arrowKeyIndex(key: string, current: number | null, count: number): number | null | undefined {
+  if (count === 0) {
+    return undefined;
+  }
+  switch (key) {
+    case "ArrowRight":
+      return current === null ? 0 : Math.min(current + 1, count - 1);
+    case "ArrowLeft":
+      return current === null ? count - 1 : Math.max(current - 1, 0);
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    case "Escape":
+      return null;
+    default:
+      return undefined;
+  }
 }
 
 export interface WeeklyStats {

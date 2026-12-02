@@ -1,13 +1,15 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { formatCents, formatCount } from "../shared/money";
 import {
   DAY_LABELS,
+  arrowKeyIndex,
   barLabelIndices,
   filterGiftType,
   formatChartCents,
   formatMonthLabel,
   formatWeekLabel,
   funnelStages,
+  heatmapHourRange,
   heatmapMax,
   monthlyChartModel,
   niceScale,
@@ -26,7 +28,9 @@ import type { AnalyticsCohortRow } from "./types";
 // no chart dependency — themed with the chart tokens (--chart-1 and its shades) and the
 // semantic variables (--ok, --danger, --warn-accent). Each chart is drawn at its measured pixel width so axis text stays
 // at its real size. Every chart carries an aria-label with a one-sentence Spanish
-// summary; no animations (prefers-reduced-motion is respected by having none).
+// summary; no animations (prefers-reduced-motion is respected by having none). Exact
+// values live in a tooltip shown for the category under the pointer or reached with the
+// arrow keys.
 
 const EMPTY = "Sin donaciones en este período.";
 
@@ -53,8 +57,22 @@ const GIFT_FILTERS: Array<{ id: GiftTypeFilter; label: string }> = [
   { id: "ofrenda", label: "Ofrenda" }
 ];
 
+const SECTIONS = [
+  { id: "tendencias", label: "Tendencias de donación" },
+  { id: "operacion", label: "Embudo y operación" },
+  { id: "profundo", label: "Análisis profundo" }
+] as const;
+type SectionId = (typeof SECTIONS)[number]["id"];
+
+const GRANULARITIES = [
+  { id: "mensual", label: "Mensual" },
+  { id: "semanal", label: "Semanal" }
+] as const;
+type Granularity = (typeof GRANULARITIES)[number]["id"];
+
 export function AnalyticsView(props: AnalyticsViewProps) {
   const { analytics } = props;
+  const [section, setSection] = useState<SectionId>("tendencias");
   return (
     <div className="analytics-view">
       <AnalyticsFilters {...props} />
@@ -65,9 +83,10 @@ export function AnalyticsView(props: AnalyticsViewProps) {
       ) : (
         <>
           <KpiRow weekly={analytics.giving.weekly} />
-          <GivingTrendsPanel analytics={analytics} giftFilter={props.giftFilter} />
-          <FunnelOperationsPanel analytics={analytics} />
-          <DeepAnalysisPanel analytics={analytics} />
+          <SectionTabs active={section} onChange={setSection} />
+          {section === "tendencias" && <GivingTrendsPanel analytics={analytics} giftFilter={props.giftFilter} />}
+          {section === "operacion" && <FunnelOperationsPanel analytics={analytics} />}
+          {section === "profundo" && <DeepAnalysisPanel analytics={analytics} />}
         </>
       )}
     </div>
@@ -110,19 +129,7 @@ function AnalyticsFilters(props: AnalyticsViewProps) {
         )}
         <div className="analytics-field">
           <span>Tipo</span>
-          <div className="analytics-segmented" role="group" aria-label="Filtrar por tipo de donación">
-            {GIFT_FILTERS.map((filter) => (
-              <button
-                key={filter.id}
-                type="button"
-                className={props.giftFilter === filter.id ? "active" : ""}
-                aria-pressed={props.giftFilter === filter.id}
-                onClick={() => props.onGiftFilterChange(filter.id)}
-              >
-                {filter.label}
-              </button>
-            ))}
-          </div>
+          <Segmented label="Filtrar por tipo de donación" options={GIFT_FILTERS} value={props.giftFilter} onChange={props.onGiftFilterChange} />
         </div>
         <p className="analytics-note">Solo donaciones en línea (carril Wompi); los CDE emitidos a mano no se incluyen.</p>
       </div>
@@ -166,15 +173,74 @@ function KpiRow({ weekly }: { weekly: ClientAnalytics["giving"]["weekly"] }) {
   );
 }
 
-function Section({ title, summary, children }: { title: string; summary: string; children: ReactNode }) {
+function Segmented<T extends string>({
+  label,
+  options,
+  value,
+  onChange
+}: {
+  label: string;
+  options: ReadonlyArray<{ id: T; label: string }>;
+  value: T;
+  onChange: (value: T) => void;
+}) {
   return (
-    <section className="analytics-panel">
-      <div className="analytics-section-head">
-        <h2>{title}</h2>
-        <p>{summary}</p>
-      </div>
+    <div className="analytics-segmented" role="group" aria-label={label}>
+      {options.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          className={value === option.id ? "active" : ""}
+          aria-pressed={value === option.id}
+          onClick={() => onChange(option.id)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// One section shows at a time. Arrow keys move between tabs; the selected tab is the
+// only one in the tab order.
+function SectionTabs({ active, onChange }: { active: SectionId; onChange: (section: SectionId) => void }) {
+  return (
+    <div className="analytics-tabs" role="tablist" aria-label="Secciones de analítica">
+      {SECTIONS.map((section, index) => (
+        <button
+          key={section.id}
+          type="button"
+          role="tab"
+          id={`analytics-tab-${section.id}`}
+          aria-selected={section.id === active}
+          aria-controls={`analytics-panel-${section.id}`}
+          tabIndex={section.id === active ? 0 : -1}
+          onClick={() => onChange(section.id)}
+          onKeyDown={(event) => {
+            const next = arrowKeyIndex(event.key, index, SECTIONS.length);
+            if (typeof next !== "number" || next === index) {
+              return;
+            }
+            event.preventDefault();
+            onChange(SECTIONS[next].id);
+            (event.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+          }}
+        >
+          {section.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Section({ id, summary, children }: { id: SectionId; summary: string; children: ReactNode }) {
+  const title = SECTIONS.find((section) => section.id === id)?.label;
+  return (
+    <div className="analytics-panel" role="tabpanel" id={`analytics-panel-${id}`} aria-labelledby={`analytics-tab-${id}`}>
+      <h2 className="visually-hidden">{title}</h2>
+      <p className="analytics-section-summary">{summary}</p>
       <div className="analytics-grid">{children}</div>
-    </section>
+    </div>
   );
 }
 
@@ -188,14 +254,28 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
   // The month still in progress is drawn muted: its total is partial, not a drop.
   const currentMonthKey = analytics.projection.currentMonthKey;
   const hasCurrentMonth = monthly.points.some((point) => point.key === currentMonthKey);
+  // A single month is one bar, so a period that short opens on the weekly series.
+  const [chosenGranularity, setGranularity] = useState<Granularity | null>(null);
+  const granularity = chosenGranularity ?? (monthly.points.length <= 1 ? "semanal" : "mensual");
   return (
-    <Section title="Tendencias de donación" summary="Totales aceptados por mes y por semana, comparativo interanual y donantes.">
+    <Section id="tendencias" summary="Totales aceptados por mes y por semana, comparativo interanual y donantes.">
       <ChartCard
-        title="Total mensual"
-        summary={`Total mensual de ${giftLabel} aceptadas en el período.${hasCurrentMonth ? " El mes en curso aparece atenuado." : ""}`}
+        title={granularity === "mensual" ? "Total mensual" : "Recaudo semanal"}
+        summary={
+          granularity === "mensual"
+            ? `Total mensual de ${giftLabel} aceptadas en el período.${hasCurrentMonth ? " El mes en curso aparece atenuado." : ""}`
+            : "Total aceptado por semana, de lunes a domingo."
+        }
         span={yoy.hasPrior ? 4 : 6}
+        control={<Segmented label="Granularidad del recaudo" options={GRANULARITIES} value={granularity} onChange={setGranularity} />}
       >
-        {monthly.points.length === 0 ? (
+        {granularity === "semanal" ? (
+          analytics.giving.weekly.length === 0 ? (
+            <Empty />
+          ) : (
+            <WeeklyGiving weekly={analytics.giving.weekly} />
+          )
+        ) : monthly.points.length === 0 ? (
           <Empty />
         ) : (
           <BarChart
@@ -206,7 +286,10 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
             mutedKey={currentMonthKey}
             describe={(key, values) => {
               const count = monthly.points.find((point) => point.key === key)?.count ?? 0;
-              return `${formatMonthLabel(key)}: ${formatCents(values[0])}${count > 0 ? ` (${formatCount(count)} donaciones)` : ""}${key === currentMonthKey ? ", mes en curso" : ""}`;
+              return {
+                label: `${formatMonthLabel(key)}${key === currentMonthKey ? " (mes en curso)" : ""}`,
+                lines: [`${formatCents(values[0])}${count > 0 ? ` · ${formatCount(count)} ${count === 1 ? "donación" : "donaciones"}` : ""}`]
+              };
             }}
             ariaLabel={`Total mensual; el mes más alto suma ${formatCents(monthly.maxCents)}.`}
           />
@@ -224,9 +307,6 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
       ) : (
         <p className="analytics-collapsed-note">Interanual: disponible cuando exista un año anterior para comparar.</p>
       )}
-      <ChartCard title="Recaudo semanal" summary="Total aceptado por semana, de lunes a domingo." span={6}>
-        {analytics.giving.weekly.length === 0 ? <Empty /> : <WeeklyGiving weekly={analytics.giving.weekly} />}
-      </ChartCard>
       <ChartCard
         title="Diezmo vs. Ofrenda"
         summary="Reparto mensual entre diezmos y ofrendas."
@@ -241,7 +321,7 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
             axis={monthAxis(analytics.giving.giftSplit.map((point) => point.key))}
             series={[{ label: "diezmo" }, { label: "ofrenda", tone: "soft" }]}
             formatAxis={formatChartCents}
-            describe={(key, values) => `${formatMonthLabel(key)}: diezmo ${formatCents(values[0])}, ofrenda ${formatCents(values[1])}`}
+            describe={(key, values) => ({ label: formatMonthLabel(key), lines: [`Diezmo ${formatCents(values[0])}`, `Ofrenda ${formatCents(values[1])}`] })}
             ariaLabel="Reparto mensual entre diezmos y ofrendas (barras apiladas)."
           />
         )}
@@ -290,7 +370,7 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
             series={[{ label: "recurrentes", tone: "soft" }, { label: "nuevos" }]}
             formatAxis={formatCount}
             integer
-            describe={(key, values) => `${formatMonthLabel(key)}: ${formatCount(values[1])} nuevos, ${formatCount(values[0])} recurrentes`}
+            describe={(key, values) => ({ label: formatMonthLabel(key), lines: [`${formatCount(values[1])} nuevos`, `${formatCount(values[0])} recurrentes`] })}
             ariaLabel="Donantes nuevos y recurrentes por mes (barras apiladas)."
           />
         )}
@@ -316,7 +396,10 @@ function WeeklyGiving({ weekly }: { weekly: ClientAnalytics["giving"]["weekly"] 
       formatAxis={formatChartCents}
       describe={(key, values) => {
         const count = weekly.find((point) => point.key === key)?.count ?? 0;
-        return `Semana del ${formatWeekLabel(key)}: ${formatCents(values[0])} (${formatCount(count)} ${count === 1 ? "donación" : "donaciones"})`;
+        return {
+          label: `Semana del ${formatWeekLabel(key)}`,
+          lines: [`${formatCents(values[0])} · ${formatCount(count)} ${count === 1 ? "donación" : "donaciones"}`]
+        };
       }}
       ariaLabel={`Recaudo semanal; promedio ${formatCents(stats.average)} por semana.`}
     />
@@ -329,7 +412,7 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
   const stages = funnelStages(analytics.funnel);
   const maxCount = stages.reduce((max, stage) => Math.max(max, stage.count), 0);
   return (
-    <Section title="Embudo y operación" summary="Conversión del checkout, salud del Ministerio de Hacienda y entregabilidad de correo.">
+    <Section id="operacion" summary="Conversión del checkout, salud del Ministerio de Hacienda y entregabilidad de correo.">
       <ChartCard title="Embudo de conversión" summary="Intenciones creadas, con datos, pagadas y completadas, con su caída por etapa." span={2}>
         {analytics.funnel.created === 0 ? (
           <Empty />
@@ -371,7 +454,7 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
             formatAxis={formatCount}
             integer
             height={COMPACT_CHART_HEIGHT}
-            describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} rechazos`}
+            describe={(key, values) => ({ label: `Semana del ${formatWeekLabel(key)}`, lines: [`${formatCount(values[0])} ${values[0] === 1 ? "rechazo" : "rechazos"}`] })}
             ariaLabel="Rechazos por semana."
           />
         ) : (
@@ -387,7 +470,7 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
               formatAxis={formatCount}
               integer
               height={COMPACT_CHART_HEIGHT}
-              describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} diferidas`}
+              describe={(key, values) => ({ label: `Semana del ${formatWeekLabel(key)}`, lines: [`${formatCount(values[0])} ${values[0] === 1 ? "diferida" : "diferidas"}`] })}
               ariaLabel="Transmisiones diferidas por semana."
             />
           </>
@@ -408,7 +491,7 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
             series={[{ label: "enviados", tone: "ok" }, { label: "fallidos", tone: "danger" }]}
             formatAxis={formatCount}
             integer
-            describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} enviados, ${formatCount(values[1])} fallidos`}
+            describe={(key, values) => ({ label: `Semana del ${formatWeekLabel(key)}`, lines: [`${formatCount(values[0])} enviados`, `${formatCount(values[1])} fallidos`] })}
             ariaLabel="Correos enviados y fallidos por semana."
           />
         )}
@@ -421,7 +504,7 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
 
 function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
   return (
-    <Section title="Análisis profundo" summary="Retención por cohortes, mapa de calor, donantes inactivos y proyección.">
+    <Section id="profundo" summary="Retención por cohortes, mapa de calor, donantes inactivos y proyección.">
       <ChartCard title="Retención por cohortes" summary="Porcentaje de cada cohorte de primer mes que vuelve a donar en meses posteriores." span={6}>
         {analytics.cohorts.length === 0 ? <Empty /> : <CohortGrid cohorts={analytics.cohorts} />}
       </ChartCard>
@@ -492,6 +575,7 @@ function ChartCard({
   span,
   tall,
   legend,
+  control,
   children
 }: {
   title: string;
@@ -499,6 +583,8 @@ function ChartCard({
   span: 2 | 3 | 4 | 6;
   tall?: boolean;
   legend?: ReactNode;
+  // A switch that changes what the card draws, shown where the legend sits.
+  control?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -508,6 +594,7 @@ function ChartCard({
           <h3 className="analytics-card-title">{title}</h3>
           <p className="analytics-card-summary">{summary}</p>
         </div>
+        {control}
         {legend}
       </div>
       {children}
@@ -615,6 +702,78 @@ function ChartFrame({ height, children }: { height: number; children: (width: nu
   );
 }
 
+interface TooltipText {
+  label: string;
+  // One line per series, each with its exact value.
+  lines: string[];
+}
+
+// The category under the pointer, or the one reached with the arrow keys while the chart
+// has focus. Its exact values show in the chart's tooltip.
+function useActiveCategory(count: number) {
+  const [active, setActive] = useState<number | null>(null);
+  return {
+    active: active !== null && active < count ? active : null,
+    setActive,
+    chartProps: {
+      tabIndex: 0,
+      "aria-keyshortcuts": "ArrowLeft ArrowRight Home End",
+      onMouseLeave: () => setActive(null),
+      onBlur: () => setActive(null),
+      onKeyDown: (event: KeyboardEvent<SVGSVGElement>) => {
+        const next = arrowKeyIndex(event.key, active, count);
+        if (next === undefined || (next === null && active === null)) {
+          return;
+        }
+        event.preventDefault();
+        setActive(next);
+      }
+    }
+  };
+}
+
+// One full-height pointer target per category, wider than any mark; the active one is
+// tinted. The click handler makes a tap activate it where hover does not exist.
+function CategoryHitAreas({ plot, count, active, onActivate }: { plot: Plot; count: number; active: number | null; onActivate: (index: number) => void }) {
+  const { slot } = bands(plot, count);
+  return (
+    <g>
+      {Array.from({ length: count }, (_, index) => (
+        <rect
+          key={index}
+          x={plot.left + slot * index}
+          y={plot.top}
+          width={slot}
+          height={plot.bottom - plot.top}
+          className={`analytics-hit${index === active ? " analytics-hit-active" : ""}`}
+          onMouseEnter={() => onActivate(index)}
+          onClick={() => onActivate(index)}
+        />
+      ))}
+    </g>
+  );
+}
+
+const TOOLTIP_EDGE_PX = 110;
+
+// Stays in the DOM, empty while no category is active, so each change is announced.
+// It sits above the mark and hugs the nearer side so it never leaves the chart.
+function ChartTooltip({ text, x, y, width }: { text: TooltipText | null; x: number; y: number; width: number }) {
+  const align = x < TOOLTIP_EDGE_PX ? "start" : x > width - TOOLTIP_EDGE_PX ? "end" : "center";
+  return (
+    <div className={`analytics-tooltip analytics-tooltip-${align}`} role="status" style={{ left: x, top: y }}>
+      {text && (
+        <>
+          <span>{text.label}</span>
+          {text.lines.map((line) => (
+            <strong key={line}>{line}</strong>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
 function ValueAxis({ plot, scale, format }: { plot: Plot; scale: ValueScale; format: (value: number) => string }) {
   return (
     <g aria-hidden="true">
@@ -676,6 +835,8 @@ function YoyChart({ model }: { model: YoyChartModel }) {
   const lastMonth = filled[filled.length - 1] ?? -1;
   const axis = model.months.map((month) => ({ text: formatMonthLabel(`2000-${month}`).split(" ")[0] }));
   const summary = `Comparativo interanual; el mes más alto suma ${formatCents(model.maxCents)}.`;
+  const { active, setActive, chartProps } = useActiveCategory(axis.length);
+  const inCurrentYear = (index: number) => index >= firstMonth && index <= lastMonth;
   return (
     <ChartFrame height={CHART_HEIGHT}>
       {(width) => {
@@ -687,21 +848,44 @@ function YoyChart({ model }: { model: YoyChartModel }) {
             .slice(from, to + 1)
             .map((value, offset) => `${offset === 0 ? "M" : "L"}${center(from + offset).toFixed(1)},${yAt(plot, scale, value).toFixed(1)}`)
             .join(" ");
+        const prior = active === null ? 0 : (model.prior[active] ?? 0);
+        const current = active !== null && inCurrentYear(active) ? model.current[active] : null;
         return (
-          <svg width={width} height={CHART_HEIGHT} viewBox={`0 0 ${width} ${CHART_HEIGHT}`} className="analytics-svg" role="img" aria-label={summary}>
-            <title>{summary}</title>
-            <ValueAxis plot={plot} scale={scale} format={formatChartCents} />
-            <path d={path(model.prior)} className="analytics-line analytics-line-prior" fill="none" />
-            {lastMonth >= firstMonth && <path d={path(model.current, firstMonth, lastMonth)} className="analytics-line" fill="none" />}
-            {model.current.map((value, index) =>
-              index >= firstMonth && index <= lastMonth ? (
-                <circle key={model.months[index]} cx={center(index)} cy={yAt(plot, scale, value)} r={4} className="analytics-dot">
-                  <title>{`${axis[index].text}: año en curso ${formatCents(value)}, año anterior ${formatCents(model.prior[index] ?? 0)}`}</title>
-                </circle>
-              ) : null
-            )}
-            <CategoryAxis plot={plot} labels={axis} />
-          </svg>
+          <>
+            <svg
+              width={width}
+              height={CHART_HEIGHT}
+              viewBox={`0 0 ${width} ${CHART_HEIGHT}`}
+              className="analytics-svg"
+              role="img"
+              aria-label={summary}
+              {...chartProps}
+            >
+              <ValueAxis plot={plot} scale={scale} format={formatChartCents} />
+              <path d={path(model.prior)} className="analytics-line analytics-line-prior" fill="none" />
+              {lastMonth >= firstMonth && <path d={path(model.current, firstMonth, lastMonth)} className="analytics-line" fill="none" />}
+              {model.current.map((value, index) =>
+                inCurrentYear(index) ? (
+                  <circle key={model.months[index]} cx={center(index)} cy={yAt(plot, scale, value)} r={4} className="analytics-dot" />
+                ) : null
+              )}
+              <CategoryAxis plot={plot} labels={axis} />
+              <CategoryHitAreas plot={plot} count={axis.length} active={active} onActivate={setActive} />
+            </svg>
+            <ChartTooltip
+              text={
+                active === null
+                  ? null
+                  : {
+                      label: axis[active].text,
+                      lines: [...(current === null ? [] : [`Año en curso ${formatCents(current)}`]), `Año anterior ${formatCents(prior)}`]
+                    }
+              }
+              x={active === null ? 0 : center(active)}
+              y={active === null ? 0 : yAt(plot, scale, Math.max(current ?? 0, prior))}
+              width={width}
+            />
+          </>
         );
       }}
     </ChartFrame>
@@ -709,7 +893,7 @@ function YoyChart({ model }: { model: YoyChartModel }) {
 }
 
 // Vertical bars, stacked when there is more than one series (first series at the
-// base). Totals are printed above the bars wherever the label fits.
+// base). Only the peak and the latest total are printed; the rest read from the tooltip.
 function BarChart({
   data,
   axis,
@@ -729,9 +913,10 @@ function BarChart({
   height?: number;
   // Category drawn muted because its value is still accumulating.
   mutedKey?: string;
-  describe: (key: string, values: number[]) => string;
+  describe: (key: string, values: number[]) => TooltipText;
   ariaLabel: string;
 }) {
+  const { active, setActive, chartProps } = useActiveCategory(data.length);
   return (
     <ChartFrame height={height}>
       {(width) => {
@@ -741,47 +926,53 @@ function BarChart({
         const { slot, center } = bands(plot, data.length);
         const barWidth = Math.max(2, Math.min(slot * 0.62, 28));
         const labelled = barLabelIndices(totals, slot, (index) => textWidth(formatAxis(totals[index])));
+        const activeDatum = active === null ? null : data[active];
         return (
-          <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="analytics-svg" role="img" aria-label={ariaLabel}>
-            <title>{ariaLabel}</title>
-            <ValueAxis plot={plot} scale={scale} format={formatAxis} />
-            {data.map((datum, index) => {
-              let stacked = 0;
-              const description = describe(datum.key, datum.values);
-              return (
-                <g key={datum.key}>
-                  {datum.values.map((value, seriesIndex) => {
-                    if (value <= 0) {
-                      return null;
-                    }
-                    const base = yAt(plot, scale, stacked);
-                    stacked += value;
-                    const top = yAt(plot, scale, stacked);
-                    const tone = series[seriesIndex]?.tone;
-                    return (
-                      <rect
-                        key={series[seriesIndex]?.label ?? seriesIndex}
-                        x={center(index) - barWidth / 2}
-                        y={top}
-                        width={barWidth}
-                        height={Math.max(base - top, 1)}
-                        rx={datum.values.length === 1 ? Math.min(2, barWidth / 2) : 0}
-                        className={`analytics-bar${tone ? ` analytics-bar-${tone}` : ""}${datum.key === mutedKey ? " analytics-bar-partial" : ""}`}
-                      >
-                        <title>{description}</title>
-                      </rect>
-                    );
-                  })}
-                  {labelled.has(index) && (
-                    <text x={center(index)} y={yAt(plot, scale, totals[index]) - 6} textAnchor="middle" className="analytics-bar-value">
-                      {formatAxis(totals[index])}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-            <CategoryAxis plot={plot} labels={axis} />
-          </svg>
+          <>
+            <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="analytics-svg" role="img" aria-label={ariaLabel} {...chartProps}>
+              <ValueAxis plot={plot} scale={scale} format={formatAxis} />
+              {data.map((datum, index) => {
+                let stacked = 0;
+                return (
+                  <g key={datum.key}>
+                    {datum.values.map((value, seriesIndex) => {
+                      if (value <= 0) {
+                        return null;
+                      }
+                      const base = yAt(plot, scale, stacked);
+                      stacked += value;
+                      const top = yAt(plot, scale, stacked);
+                      const tone = series[seriesIndex]?.tone;
+                      return (
+                        <rect
+                          key={series[seriesIndex]?.label ?? seriesIndex}
+                          x={center(index) - barWidth / 2}
+                          y={top}
+                          width={barWidth}
+                          height={Math.max(base - top, 1)}
+                          rx={datum.values.length === 1 ? Math.min(2, barWidth / 2) : 0}
+                          className={`analytics-bar${tone ? ` analytics-bar-${tone}` : ""}${datum.key === mutedKey ? " analytics-bar-partial" : ""}`}
+                        />
+                      );
+                    })}
+                    {labelled.has(index) && index !== active && (
+                      <text x={center(index)} y={yAt(plot, scale, totals[index]) - 6} textAnchor="middle" className="analytics-bar-value">
+                        {formatAxis(totals[index])}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+              <CategoryAxis plot={plot} labels={axis} />
+              <CategoryHitAreas plot={plot} count={data.length} active={active} onActivate={setActive} />
+            </svg>
+            <ChartTooltip
+              text={activeDatum ? describe(activeDatum.key, activeDatum.values) : null}
+              x={active === null ? 0 : center(active)}
+              y={active === null ? 0 : yAt(plot, scale, totals[active])}
+              width={width}
+            />
+          </>
         );
       }}
     </ChartFrame>
@@ -871,12 +1062,14 @@ function CohortGrid({ cohorts }: { cohorts: AnalyticsCohortRow[] }) {
 function Heatmap({ cells }: { cells: ClientAnalytics["heatmap"] }) {
   const max = heatmapMax(cells);
   const byCell = new Map(cells.map((cell) => [`${cell.day}:${cell.hour}`, cell.count]));
-  const hours = Array.from({ length: 24 }, (_, hour) => hour);
+  const range = heatmapHourRange(cells);
+  const hours = Array.from({ length: range.to - range.from + 1 }, (_, index) => range.from + index);
   return (
     <>
       <p className="analytics-heatmap-help">
         Cada celda cruza un día con una hora en horario de El Salvador; cuanto más oscuro el color, más donaciones aceptadas hubo en ese bloque.
         Pase el cursor o toque una celda para ver el total exacto.
+        {hours.length < 24 && " Solo se muestran las horas entre la primera y la última con donaciones."}
       </p>
       <div className="analytics-table-scroll">
         <table className="analytics-heatmap" aria-label="Mapa de calor de donaciones por día de la semana y hora, en hora de El Salvador.">

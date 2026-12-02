@@ -81,7 +81,7 @@ describe("chart palette stays independent of the accent", () => {
 
   it("paints no Analítica data mark from the accent", () => {
     const rules = (stylesSource.match(/\.analytics-[^{}]*\{[^}]*\}/g) ?? []).filter(
-      (rule) => !/analytics-(segmented|heatmap-button)/.test(rule.slice(0, rule.indexOf("{")))
+      (rule) => !/analytics-(segmented|tabs|heatmap-button)/.test(rule.slice(0, rule.indexOf("{")))
     );
     expect(rules.length).toBeGreaterThan(20);
     for (const rule of rules) {

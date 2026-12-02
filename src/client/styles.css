@@ -354,6 +354,8 @@ button:disabled {
   display: block;
   font-size: 17px;
   line-height: 1.1;
+  /* A long name without spaces wraps instead of running under the collapse button. */
+  overflow-wrap: anywhere;
 }
 
 .brand span,
@@ -5358,6 +5360,16 @@ pre {
     flex: 0 0 auto;
   }
 
+  /* The title keeps the logout button beside it; the signed-in name yields the space. */
+  .topbar {
+    align-items: flex-start;
+    flex-direction: row;
+  }
+
+  .topbar-user {
+    display: none;
+  }
+
   .test-panel {
     grid-template-columns: 1fr;
   }
@@ -5552,16 +5564,37 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   container-type: inline-size;
 }
 
-.analytics-section-head {
-  margin-bottom: 12px;
+/* ---- Section tabs: one section of cards shows at a time ---- */
+.analytics-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
 }
 
-.analytics-section-head h2 {
-  margin-bottom: 2px;
-  font-size: var(--text-lg);
+.analytics-tabs button {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  font-weight: 500;
 }
 
-.analytics-section-head p {
+.analytics-tabs button:hover {
+  color: var(--ink);
+}
+
+.analytics-tabs button[aria-selected="true"] {
+  color: var(--ink);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.analytics-section-summary {
+  margin: 0 0 12px;
   font-size: var(--text-sm);
   color: var(--ink-secondary);
 }
@@ -5738,6 +5771,12 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   gap: 8px 16px;
 }
 
+/* The title block gives way first, so a legend or switch stays on the title row. */
+.analytics-card-head > div:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
 .analytics-card-title {
   margin: 0;
   font-size: 14px;
@@ -5860,8 +5899,67 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 /* ---- SVG charts ---- */
 .analytics-chart {
+  position: relative;
   width: 100%;
   min-width: 0;
+}
+
+.analytics-svg:focus-visible {
+  outline: 2px solid var(--chart-1-ink);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+
+/* Pointer target of one category; tinted while its values show in the tooltip. */
+.analytics-hit {
+  fill: transparent;
+}
+
+.analytics-hit-active {
+  fill: var(--ink);
+  fill-opacity: 0.05;
+}
+
+/* Exact values of the active category, anchored above its mark. Kept in the layout while
+   empty (not display: none) so screen readers announce each new value. */
+.analytics-tooltip {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 1px;
+  width: max-content;
+  max-width: min(240px, 90%);
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 10px));
+}
+
+.analytics-tooltip:empty {
+  opacity: 0;
+}
+
+.analytics-tooltip-start {
+  transform: translate(-12px, calc(-100% - 10px));
+}
+
+.analytics-tooltip-end {
+  transform: translate(calc(-100% + 12px), calc(-100% - 10px));
+}
+
+.analytics-tooltip span {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.analytics-tooltip strong {
+  font-weight: 650;
+  color: var(--ink);
 }
 
 .analytics-svg {

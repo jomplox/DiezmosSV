@@ -303,6 +303,92 @@ test("covers every owner navigation surface with accessible filters and no app r
   expect(runtimeErrors).toEqual([]);
 });
 
+function analyticsWithData() {
+  const months = [
+    { key: "2026-06", totalCents: 671000, count: 164 },
+    { key: "2026-07", totalCents: 705000, count: 172 },
+    { key: "2026-08", totalCents: 214000, count: 52 }
+  ];
+  return {
+    range: { from: "2026-06-01", to: "2026-08-09" },
+    environment: "00",
+    hasData: true,
+    giving: {
+      monthly: months.map((month) => ({ ...month, averageCents: Math.round(month.totalCents / month.count) })),
+      weekly: [
+        { key: "2026-07-27", totalCents: 174000, count: 42 },
+        { key: "2026-08-03", totalCents: 214000, count: 52 }
+      ],
+      giftSplit: months.map((month) => ({ key: month.key, diezmoCents: month.totalCents - 100000, ofrendaCents: 100000, otherCents: 0 })),
+      donorMix: months.map((month) => ({ key: month.key, newDonors: 10, returningDonors: 60 })),
+      yoy: [],
+      topDonors: []
+    },
+    geography: { departments: [], municipalities: [], foreign: [] },
+    funnel: { created: 200, datos: 160, paid: 150, completed: 148, datosDropPct: 20, paidDropPct: 6.3, completedDropPct: 1.3, medianMinutesToPay: 3 },
+    mhHealth: { medianLatencySeconds: 2, p90LatencySeconds: 7, weeklyRejections: [], weeklyDeferred: [] },
+    email: { weekly: [] },
+    cohorts: [{ cohort: "2026-06", size: 40, retention: [100, 70, 55] }],
+    lapsed: { count: 0, donors: [] },
+    heatmap: [
+      { day: 6, hour: 8, count: 4 },
+      { day: 6, hour: 10, count: 12 },
+      { day: 2, hour: 20, count: 3 }
+    ],
+    projection: { currentMonthKey: "2026-08", currentMonthCents: 214000, movingAverageCents: 672000, runRateCents: 737000 }
+  };
+}
+
+test("shows one Analítica section at a time and reveals exact chart values on keyboard and hover", async ({ page }) => {
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/analytics") return false;
+    await fulfillJson(route, { analytics: analyticsWithData() });
+    return true;
+  });
+  await openView(page, "Analítica");
+
+  const sections = page.getByRole("tablist", { name: "Secciones de analítica" });
+  await expect(sections.getByRole("tab", { name: "Tendencias de donación" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "Total mensual" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Embudo de conversión" })).toHaveCount(0);
+
+  const granularity = page.getByRole("group", { name: "Granularidad del recaudo" });
+  await granularity.getByRole("button", { name: "Semanal" }).click();
+  await expect(page.getByRole("heading", { name: "Recaudo semanal" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Total mensual" })).toHaveCount(0);
+  await granularity.getByRole("button", { name: "Mensual" }).click();
+
+  const monthlyCard = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Total mensual" }) });
+  const monthlyChart = monthlyCard.getByRole("img", { name: /^Total mensual/ });
+  const tooltip = monthlyCard.getByRole("status");
+  await expect(tooltip).toBeEmpty();
+  await monthlyChart.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tooltip).toContainText("jun 2026");
+  await expect(tooltip).toContainText("$6,710.00");
+  await page.keyboard.press("End");
+  await expect(tooltip).toContainText("ago 2026");
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toBeEmpty();
+
+  const chartBox = await monthlyChart.boundingBox();
+  if (!chartBox) throw new Error("The monthly chart has no layout box.");
+  await page.mouse.move(chartBox.x + chartBox.width - 20, chartBox.y + chartBox.height / 2);
+  await expect(tooltip).toContainText("$2,140.00");
+
+  await sections.getByRole("tab", { name: "Tendencias de donación" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(sections.getByRole("tab", { name: "Embudo y operación" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "Embudo de conversión" })).toBeVisible();
+
+  await sections.getByRole("tab", { name: "Análisis profundo" }).click();
+  const heatmap = page.getByRole("table", { name: /^Mapa de calor/ });
+  await expect(heatmap.getByRole("columnheader", { name: "8", exact: true })).toBeVisible();
+  await expect(heatmap.getByRole("columnheader", { name: "20", exact: true })).toBeVisible();
+  await expect(heatmap.getByRole("columnheader", { name: "7", exact: true })).toHaveCount(0);
+  await expect(heatmap.getByRole("columnheader", { name: "21", exact: true })).toHaveCount(0);
+});
+
 test("edits Salvadoran and U.S. email templates separately while identifying the fixed U.S. PDFs", async ({ page }) => {
   const savedRequests: Array<{
     scope?: "SV_CDE" | "US_STRIPE";

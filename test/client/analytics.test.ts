@@ -12,6 +12,8 @@ import {
   sequentialFillPct,
   filterGiftType,
   heatmapMax,
+  heatmapHourRange,
+  arrowKeyIndex,
   funnelStages,
   type ClientAnalytics,
   type GiftTypeFilter
@@ -180,8 +182,8 @@ describe("formatChartCents", () => {
 });
 
 describe("barLabelIndices", () => {
-  it("labels every bar when each label fits its slot", () => {
-    expect([...barLabelIndices([5, 9, 3], 60, () => 40)]).toEqual([0, 1, 2]);
+  it("labels only the peak and the latest bar, even when every label would fit", () => {
+    expect([...barLabelIndices([5, 9, 3], 60, () => 40)].sort()).toEqual([1, 2]);
   });
 
   it("labels only the peak and the latest bar when labels would collide", () => {
@@ -194,6 +196,47 @@ describe("barLabelIndices", () => {
 
   it("skips zero-height bars", () => {
     expect([...barLabelIndices([0, 0], 60, () => 20)]).toEqual([]);
+  });
+});
+
+describe("heatmapHourRange", () => {
+  it("spans the first to the last hour that has a gift, ignoring empty cells", () => {
+    expect(
+      heatmapHourRange([
+        { day: 0, hour: 2, count: 0 },
+        { day: 6, hour: 8, count: 4 },
+        { day: 2, hour: 20, count: 3 }
+      ])
+    ).toEqual({ from: 8, to: 20 });
+  });
+
+  it("keeps the whole day when there is nothing to trim to", () => {
+    expect(heatmapHourRange([])).toEqual({ from: 0, to: 23 });
+  });
+});
+
+describe("arrowKeyIndex", () => {
+  it("enters the series from either end", () => {
+    expect(arrowKeyIndex("ArrowRight", null, 5)).toBe(0);
+    expect(arrowKeyIndex("ArrowLeft", null, 5)).toBe(4);
+  });
+
+  it("steps one position and stops at the ends", () => {
+    expect(arrowKeyIndex("ArrowRight", 1, 5)).toBe(2);
+    expect(arrowKeyIndex("ArrowLeft", 1, 5)).toBe(0);
+    expect(arrowKeyIndex("ArrowRight", 4, 5)).toBe(4);
+    expect(arrowKeyIndex("ArrowLeft", 0, 5)).toBe(0);
+  });
+
+  it("jumps to either end and leaves on Escape", () => {
+    expect(arrowKeyIndex("Home", 3, 5)).toBe(0);
+    expect(arrowKeyIndex("End", 1, 5)).toBe(4);
+    expect(arrowKeyIndex("Escape", 2, 5)).toBeNull();
+  });
+
+  it("ignores other keys and empty series", () => {
+    expect(arrowKeyIndex("a", 2, 5)).toBeUndefined();
+    expect(arrowKeyIndex("ArrowRight", null, 0)).toBeUndefined();
   });
 });
 
