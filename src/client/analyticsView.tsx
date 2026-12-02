@@ -3,6 +3,7 @@ import { formatCents, formatCount } from "../shared/money";
 import {
   DAY_LABELS,
   arrowKeyIndex,
+  attentionItems,
   barLabelIndices,
   filterGiftType,
   changePct,
@@ -20,6 +21,7 @@ import {
   weeklyStats,
   yoyChartModel,
   type AnalyticsRangePreset,
+  type AttentionCounts,
   type ClientAnalytics,
   type GiftTypeFilter,
   type ValueScale,
@@ -42,6 +44,9 @@ export interface AnalyticsViewProps {
   loading: boolean;
   environment: "00" | "01";
   activeEnvironment: "00" | "01" | null;
+  // Null until the pending counts load (or when they cannot be read): the strip stays hidden.
+  attention: AttentionCounts | null;
+  onOpenFailures: () => void;
   presets: AnalyticsRangePreset[];
   presetId: AnalyticsRangePreset["id"];
   from: string;
@@ -81,6 +86,7 @@ export function AnalyticsView(props: AnalyticsViewProps) {
   return (
     <div className="analytics-view">
       <AnalyticsFilters {...props} />
+      {props.attention && <AttentionStrip counts={props.attention} onOpenFailures={props.onOpenFailures} />}
       {props.loading && !analytics ? (
         <p className="analytics-card analytics-empty">Cargando analítica…</p>
       ) : !analytics || !analytics.hasData ? (
@@ -95,6 +101,28 @@ export function AnalyticsView(props: AnalyticsViewProps) {
         </>
       )}
     </div>
+  );
+}
+
+// The operator's question — is anything stuck? — answered before any chart, and for
+// every period and ambiente: it counts what the Fallos view currently lists.
+function AttentionStrip({ counts, onOpenFailures }: { counts: AttentionCounts; onOpenFailures: () => void }) {
+  const items = attentionItems(counts);
+  return (
+    <section className={items.length > 0 ? "analytics-attention pending" : "analytics-attention"} aria-label="Pendientes de operación">
+      {items.length > 0 ? (
+        <>
+          <p>
+            <strong>Requiere atención:</strong> {items.join(" · ")}
+          </p>
+          <button type="button" onClick={onOpenFailures}>
+            Abrir Fallos
+          </button>
+        </>
+      ) : (
+        <p>Sin fallos pendientes. Todo en orden.</p>
+      )}
+    </section>
   );
 }
 

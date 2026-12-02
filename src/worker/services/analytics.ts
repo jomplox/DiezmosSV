@@ -744,9 +744,8 @@ function lapsedDonors(accepted: AnalyticsDocumentRow[], now: Date): { count: num
   const lapsed = [...byDonor.values()]
     .filter((entry) => entry.gavePrior90 && !entry.gaveLast30)
     .map((entry) => ({ donorName: entry.name, donorEmail: entry.email, totalCents: entry.total, lastGiftAt: entry.lastGiftIso }))
-    .sort((a, b) => b.totalCents - a.totalCents)
-    .slice(0, 20);
-  return { count: lapsed.length, donors: lapsed };
+    .sort((a, b) => b.totalCents - a.totalCents);
+  return { count: lapsed.length, donors: lapsed.slice(0, 20) };
 }
 
 // ----- Heatmap -----

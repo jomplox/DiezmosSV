@@ -5737,6 +5737,31 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   color: var(--ink-secondary);
 }
 
+/* Operator strip: the words carry the state; the tint only reinforces it. */
+.analytics-attention {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--ok-border);
+  border-radius: var(--radius-md);
+  background: var(--ok-tint);
+  color: var(--ok-ink);
+  font-size: var(--text-sm);
+}
+
+.analytics-attention.pending {
+  border-color: var(--warn-border);
+  background: var(--warn-tint);
+  color: var(--warn-ink);
+}
+
+.analytics-attention p {
+  margin: 0;
+}
+
 /* Six-column grid: each card declares its span so rows fill without empty bands. */
 .analytics-grid {
   display: grid;

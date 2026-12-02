@@ -60,7 +60,7 @@ import {
   type StripeOrganizationPendingWrite
 } from "./credentialSettings";
 import { AnalyticsView } from "./analyticsView";
-import { analyticsRangePresets, type AnalyticsRangePreset, type GiftTypeFilter } from "./analytics";
+import { analyticsRangePresets, type AnalyticsRangePreset, type AttentionCounts, type GiftTypeFilter } from "./analytics";
 import { DonorsView } from "./donorsView";
 import type { DonorExplorerPage } from "./donors";
 import { DonationsView } from "./donationsView";
@@ -511,6 +511,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsEnvironment, setAnalyticsEnvironment] = useState<"00" | "01" | null>(null);
+  const [analyticsAttention, setAnalyticsAttention] = useState<AttentionCounts | null>(null);
   const [analyticsPresetId, setAnalyticsPresetId] = useState<AnalyticsRangePreset["id"]>("trimestre");
   const [analyticsFrom, setAnalyticsFrom] = useState(() => analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!.from);
   const [analyticsTo, setAnalyticsTo] = useState(() => analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!.to);
@@ -770,6 +771,35 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       cancelled = true;
     };
   }, [view, token, analyticsEnvironment, analyticsRange.from, analyticsRange.to]);
+
+  // Operator strip in Analítica: the same two requests the Fallos view makes, so the two
+  // cannot disagree about what is pending. Re-read every time the view is opened; on
+  // failure the strip stays hidden rather than claiming that all is well.
+  useEffect(() => {
+    if (view !== "analytics" || !token) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      accountApi<DocumentListPage>(`/api/documents?attention=failures&limit=${DOCUMENT_PAGE_SIZE}`),
+      accountApi<{ failures: WompiIssuanceFailureItem[] }>("/api/wompi-events/issuance-failures")
+    ])
+      .then(([page, result]) => {
+        if (!cancelled) {
+          setAnalyticsAttention({
+            failedDocuments: page.documents.length,
+            moreFailedDocuments: page.hasMore,
+            paymentsWithoutCde: result.failures.length
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAnalyticsAttention(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, token]);
 
   // The document list does not carry the donor-data-verified flag (it is a per-CDE
   // indexed lookup on the server), so fetch the selected document's detail to learn it.
@@ -3143,7 +3173,9 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             analytics={analytics}
             loading={analyticsLoading}
             environment={analyticsEnvironment ?? "00"}
-            activeEnvironment={analyticsEnvironment}
+            activeEnvironment={emissionEnvironment?.environment ?? null}
+            attention={analyticsAttention}
+            onOpenFailures={() => changeView("failures")}
             presets={analyticsPresets}
             presetId={analyticsPresetId}
             from={analyticsRange.from}

@@ -387,6 +387,9 @@ test("shows one Analítica section at a time and reveals exact chart values on k
   const monthlyChart = monthlyCard.getByRole("img", { name: /^Total mensual/ });
   const tooltip = monthlyCard.getByRole("status");
   await expect(tooltip).toBeEmpty();
+  // Park the pointer: focusing can scroll the chart under it, and a hovered category
+  // would then be the starting point instead of "no selection".
+  await page.mouse.move(0, 0);
   await monthlyChart.focus();
   await page.keyboard.press("ArrowRight");
   await expect(tooltip).toContainText("jun 2026");
@@ -412,6 +415,44 @@ test("shows one Analítica section at a time and reveals exact chart values on k
   await expect(heatmap.getByRole("columnheader", { name: "20", exact: true })).toBeVisible();
   await expect(heatmap.getByRole("columnheader", { name: "7", exact: true })).toHaveCount(0);
   await expect(heatmap.getByRole("columnheader", { name: "21", exact: true })).toHaveCount(0);
+});
+
+test("tells the operator in Analítica what is pending and which environment is being viewed", async ({ page }) => {
+  let pending = true;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/analytics") {
+      await fulfillJson(route, { analytics: analyticsWithData() });
+      return true;
+    }
+    if (!pending) return false;
+    if (url.pathname === "/api/documents" && url.searchParams.get("attention") === "failures") {
+      await fulfillJson(route, { documents: [{ id: "dte_failed_1" }, { id: "dte_failed_2" }], hasMore: false, nextCursor: null, limit: 50 });
+      return true;
+    }
+    if (url.pathname === "/api/wompi-events/issuance-failures") {
+      await fulfillJson(route, { failures: [{ id: "wompi_failed_1" }] });
+      return true;
+    }
+    return false;
+  });
+  await openView(page, "Analítica");
+
+  const pendingStrip = page.getByRole("region", { name: "Pendientes de operación" });
+  await expect(pendingStrip).toContainText("Requiere atención: 2 CDE con fallo · 1 pago sin CDE");
+
+  await expect(page.getByText("el ambiente de emisión activo es")).toHaveCount(0);
+  await page.getByLabel("Ambiente").selectOption("01");
+  await expect(page.getByText("Está viendo el ambiente Producción; el ambiente de emisión activo es Pruebas.")).toBeVisible();
+  await page.getByLabel("Ambiente").selectOption("00");
+  await expect(page.getByText("el ambiente de emisión activo es")).toHaveCount(0);
+
+  pending = false;
+  await pendingStrip.getByRole("button", { name: "Abrir Fallos" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Fallos" })).toBeVisible();
+
+  await openView(page, "Analítica");
+  await expect(pendingStrip).toContainText("Sin fallos pendientes. Todo en orden.");
+  await expect(pendingStrip.getByRole("button")).toHaveCount(0);
 });
 
 test("shows donor names in Analítica only when the API sends donor detail", async ({ page }) => {
