@@ -3114,13 +3114,23 @@ td {
   line-height: 1.28;
 }
 
-tbody tr {
+tbody tr:hover {
+  background: var(--surface-muted);
+}
+
+tbody tr.selected {
+  background: var(--accent-tint);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* Only rows that open something can take focus, so only they show the pointer. */
+tbody tr[tabindex] {
   cursor: pointer;
 }
 
-tbody tr:hover,
-tbody tr.selected {
-  background: var(--accent-tint);
+tbody tr[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .mono {
@@ -3164,7 +3174,7 @@ td.numeric, th.numeric {
 
 .audit-expand-cell {
   width: 34px;
-  padding-right: 0;
+  padding: 0 0 0 10px;
 }
 
 .audit-expand-toggle {
@@ -3173,6 +3183,7 @@ td.numeric, th.numeric {
   justify-content: center;
   width: 24px;
   height: 24px;
+  min-height: 0;
   padding: 0;
   border: none;
   border-radius: 6px;
@@ -3389,6 +3400,11 @@ dd {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.detail-panel > dl > dd:not(.mono) {
+  font-size: 14px;
+  line-height: 1.35;
 }
 
 .editable-readonly {
@@ -6566,10 +6582,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   padding: 12px 16px;
 }
 
-.donor-table-scroll tbody tr.selected {
-  box-shadow: inset 3px 0 0 var(--accent);
-}
-
 .donor-table-scroll td strong {
   color: var(--ink);
 }
@@ -6758,5 +6770,150 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 @media (prefers-reduced-motion: reduce) {
   .donor-filter-actions .spin {
     animation: none;
+  }
+}
+
+/* Documentos list. The donor column takes whatever the fixed columns leave and cuts
+   its text to one line; the list then sheds the shortened Sello, then the Código, and
+   finally becomes one card per CDE as its own width shrinks. */
+.document-table-scroll {
+  container-type: inline-size;
+}
+
+.document-table {
+  min-width: 0;
+}
+
+.document-table .stacked-cell {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.document-table .stacked-cell > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.document-table .stacked-cell > span:first-child {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+td.document-col-donor {
+  width: 100%;
+  max-width: 0;
+}
+
+td.document-col-status {
+  white-space: nowrap;
+}
+
+td.document-col-code,
+td.document-col-sello,
+td.document-col-date {
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+td.document-col-amount {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+@container (max-width: 820px) {
+  .document-col-sello {
+    display: none;
+  }
+}
+
+@container (max-width: 600px) {
+  .document-col-code {
+    display: none;
+  }
+}
+
+@container (max-width: 460px) {
+  .document-table,
+  .document-table tbody {
+    display: block;
+  }
+
+  /* Out of sight, still announced. */
+  .document-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .document-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "donor amount"
+      "status date";
+    align-items: center;
+    gap: 6px 12px;
+    padding: 12px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .document-table td {
+    display: block;
+    padding: 0;
+    border-bottom: 0;
+  }
+
+  .document-table td.document-col-code,
+  .document-table td.document-col-sello {
+    display: none;
+  }
+
+  td.document-col-donor {
+    grid-area: donor;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+  }
+
+  td.document-col-amount {
+    grid-area: amount;
+  }
+
+  td.document-col-status {
+    grid-area: status;
+  }
+
+  td.document-col-date {
+    grid-area: date;
+  }
+
+  .document-table .document-status-stack {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+}
+
+@media (max-width: 720px) {
+  .document-toolbar {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .document-toolbar .search,
+  .document-toolbar > select {
+    flex: 1 1 0;
+    width: auto;
+  }
+
+  /* With a status filter the search takes the first row alone. */
+  .document-toolbar:has(> select) .search {
+    flex-basis: 100%;
   }
 }

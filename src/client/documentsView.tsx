@@ -185,22 +185,37 @@ export function DocumentTable({
   onSelect: (id: string) => void;
 }) {
   return (
-    <div className="table-scroll">
-      <table>
+    <div className="table-scroll document-table-scroll">
+      {/* The narrow layout turns the body rows into cards with CSS; the explicit roles
+          keep them a table for assistive technology when it does. */}
+      <table className="document-table" role="table">
         <thead>
           <tr>
             <th>Estado</th>
-            <th>Código</th>
+            <th className="document-col-code">Código</th>
             <th>Donante</th>
             <th className="numeric">Monto</th>
-            <th>Sello</th>
-            <th>Fecha</th>
+            <th className="document-col-sello">Sello</th>
+            <th className="numeric">Fecha</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {documents.map((document) => (
-            <tr key={document.id} className={selectedId === document.id ? "selected" : ""} onClick={() => onSelect(document.id)}>
-              <td>
+            <tr
+              key={document.id}
+              role="row"
+              className={selectedId === document.id ? "selected" : ""}
+              aria-selected={selectedId === document.id}
+              tabIndex={0}
+              onClick={() => onSelect(document.id)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onSelect(document.id);
+                }
+              }}
+            >
+              <td role="cell" className="document-col-status">
                 <span className="document-status-stack">
                   <StatusPill status={documentDisplayStatus(document)} />
                   {(document.receipt_email_status === "FAILED" || document.receipt_email_requires_review === 1) && (
@@ -215,11 +230,11 @@ export function DocumentTable({
                   )}
                 </span>
               </td>
-              <td className="mono">{shortCode(document.codigo_generacion)}</td>
-              <td><StackedCell primary={document.donor_name ?? "—"} secondary={document.donor_email ?? ""} /></td>
-              <td className="numeric">{formatCents(document.amount_cents)}</td>
-              <td className="mono">{document.sello_recibido ? shortCode(document.sello_recibido) : "—"}</td>
-              <td className="numeric">{formatElSalvadorDate(document.created_at)}</td>
+              <td role="cell" className="mono document-col-code">{shortCode(document.codigo_generacion)}</td>
+              <td role="cell" className="document-col-donor"><StackedCell primary={document.donor_name ?? "—"} secondary={document.donor_email ?? ""} /></td>
+              <td role="cell" className="numeric document-col-amount">{formatCents(document.amount_cents)}</td>
+              <td role="cell" className="mono document-col-sello">{document.sello_recibido ? shortCode(document.sello_recibido) : "—"}</td>
+              <td role="cell" className="numeric document-col-date">{formatElSalvadorDate(document.created_at)}</td>
             </tr>
           ))}
         </tbody>
@@ -257,8 +272,8 @@ export function DocumentListFooter({
 export function StackedCell({ primary, secondary }: { primary: string; secondary?: string | null }) {
   return (
     <span className="stacked-cell">
-      <span>{primary}</span>
-      {secondary && <span className="secondary">{secondary}</span>}
+      <span title={primary}>{primary}</span>
+      {secondary && <span className="secondary" title={secondary}>{secondary}</span>}
     </span>
   );
 }
