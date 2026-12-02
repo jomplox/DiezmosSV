@@ -3027,7 +3027,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             )}
             <section className="document-layout">
               <div className="table-panel">
-              <div className="toolbar">
+              <div className="toolbar document-toolbar">
                 <label className="search">
                   <Search size={16} />
                   <input
@@ -4119,7 +4119,7 @@ function AuditTable({ rows }: { rows: AuditRow[] }) {
   return (
     <div className="table-scroll">
       <table>
-        <thead><tr><th></th><th>Usuario</th><th>Acción</th><th>Entidad</th><th>Resumen</th><th>IP</th><th>Fecha</th></tr></thead>
+        <thead><tr><th></th><th>Usuario</th><th>Acción</th><th>Entidad</th><th>Resumen</th><th>IP</th><th className="numeric">Fecha</th></tr></thead>
         <tbody>
           {rows.map((row) => {
             const context = parseAuditContext(row.actor_context);
