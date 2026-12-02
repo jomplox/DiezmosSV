@@ -57,6 +57,8 @@ const GIFT_FILTERS: Array<{ id: GiftTypeFilter; label: string }> = [
   { id: "ofrenda", label: "Ofrenda" }
 ];
 
+const DONOR_NAMES_RESTRICTED = "Los nombres de donantes son visibles solo para administradores.";
+
 const SECTIONS = [
   { id: "tendencias", label: "Tendencias de donación" },
   { id: "operacion", label: "Embudo y operación" },
@@ -327,7 +329,9 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
         )}
       </ChartCard>
       <ChartCard title="Top 10 donantes recurrentes" summary="Donantes con más donaciones aceptadas; solo nombre y correo." span={3} tall>
-        {analytics.giving.topDonors.length === 0 ? (
+        {!analytics.donorDetail ? (
+          <p className="analytics-stat analytics-muted">{DONOR_NAMES_RESTRICTED}</p>
+        ) : analytics.giving.topDonors.length === 0 ? (
           <Empty />
         ) : (
           <div className="analytics-table-scroll">
@@ -522,6 +526,9 @@ function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
                 <dd>{formatCount(analytics.lapsed.count)}</dd>
               </div>
             </dl>
+            {!analytics.donorDetail ? (
+              <p className="analytics-stat analytics-muted">{DONOR_NAMES_RESTRICTED}</p>
+            ) : (
             <div className="analytics-table-scroll">
               <table className="analytics-table">
                 <thead>
@@ -543,6 +550,7 @@ function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
                 </tbody>
               </table>
             </div>
+            )}
           </>
         )}
       </ChartCard>

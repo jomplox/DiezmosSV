@@ -370,6 +370,24 @@ describe("buildAnalytics — lapsed donors", () => {
     expect(analytics.lapsed.count).toBe(1);
     expect(analytics.lapsed.donors[0]).toMatchObject({ donorName: "Lapsed", totalCents: 5000 });
   });
+
+  it("withholds donor names and keeps the lapsed count when donor detail is off", () => {
+    const analytics = buildAnalytics({
+      documents: [
+        doc({ id: "a", donor_email: "legacy-email-111@example.com", donor_name: "Lapsed", amount_cents: 5000, issued_at: "2026-05-15T18:00:00.000Z" }),
+        doc({ id: "b", donor_email: "legacy-email-102@example.com", issued_at: "2026-06-20T18:00:00.000Z" })
+      ],
+      intents: [],
+      emails: [],
+      range: FULL_RANGE,
+      now: NOW,
+      donorDetail: false
+    });
+    expect(analytics.donorDetail).toBe(false);
+    expect(analytics.lapsed).toEqual({ count: 1, donors: [] });
+    expect(analytics.giving.topDonors).toEqual([]);
+    expect(JSON.stringify(analytics)).not.toContain("legacy-email");
+  });
 });
 
 describe("buildAnalytics — giving heatmap", () => {

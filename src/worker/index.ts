@@ -3647,9 +3647,11 @@ async function handleAudit(ctx: ApiRouteContext): Promise<Response> {
 // GET /api/analytics?from=YYYY-MM-DD&to=YYYY-MM-DD&environment=00 — Analítica del
 // carril Wompi (solo lectura, rol VIEWER como /api/audit). Devuelve un único objeto
 // con todas las secciones. Defaults: los últimos 90 días (El Salvador local) y el
-// ambiente de emisión ACTIVO cuando no se especifica environment.
+// ambiente de emisión ACTIVO cuando no se especifica environment. Los nombres de
+// donantes solo viajan para ADMIN y OWNER, igual que /api/donors.
 async function handleAnalytics(ctx: ApiRouteContext): Promise<Response> {
   const now = new Date();
+  const role = ctx.actor!.role;
   const environment = ambienteValue(ctx.url.searchParams.get("environment")) ?? (await activeEmissionEnvironment(ctx.repo, ctx.env));
   const range = analyticsRange(ctx.url.searchParams.get("from"), ctx.url.searchParams.get("to"), now);
   if (!range) {
@@ -3664,7 +3666,7 @@ async function handleAnalytics(ctx: ApiRouteContext): Promise<Response> {
         return option ? municipalityDisplayLabel(option.label, departmentLabel) : `${department}-${code}`;
       },
       country: (code) => findCatalogOption(CAT020_COUNTRIES, code)?.label ?? code
-    });
+    }, { donorDetail: role === "ADMIN" || role === "OWNER" });
     return jsonResponse({ analytics });
   } catch (error) {
     if (error instanceof AnalyticsCapacityError) {

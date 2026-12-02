@@ -293,6 +293,8 @@ export interface AnalyticsResult {
   range: AnalyticsRange;
   environment: Ambiente | null;
   hasData: boolean;
+  // False when the caller may not see who gave: topDonors and lapsed.donors are then empty.
+  donorDetail: boolean;
   giving: {
     monthly: MonthlyPoint[];
     weekly: WeeklyPoint[];
@@ -369,6 +371,7 @@ export interface BuildAnalyticsInput {
   now: Date;
   environment?: Ambiente | null;
   labels?: LabelResolvers;
+  donorDetail?: boolean;
 }
 
 // Pure aggregation: rows in -> metrics out. Every date bucket is El Salvador local.
@@ -384,25 +387,28 @@ export function buildAnalytics(input: BuildAnalyticsInput): AnalyticsResult {
 
   const giftTypeOf = (doc: AnalyticsDocumentRow): DonationGiftType | null =>
     doc.gift_type ?? intentByDoc.get(doc.id)?.gift_type ?? null;
+  const donorDetail = input.donorDetail ?? true;
+  const lapsed = lapsedDonors(accepted, input.now);
 
   return {
     range: input.range,
     environment: input.environment ?? null,
     hasData: accepted.length > 0 || input.intents.length > 0 || input.emails.length > 0,
+    donorDetail,
     giving: {
       monthly: monthlySeries(accepted),
       weekly: weeklySeries(accepted),
       giftSplit: giftSplitSeries(accepted, giftTypeOf),
       donorMix: donorMixSeries(accepted),
       yoy: yoySeries(accepted, input.now),
-      topDonors: topDonors(accepted)
+      topDonors: donorDetail ? topDonors(accepted) : []
     },
     geography: geography(accepted, intentByDoc, labels),
     funnel: funnel(input.intents),
     mhHealth: mhHealth(accepted, input.documents),
     email: { weekly: emailWeekly(input.emails, accepted) },
     cohorts: cohorts(accepted),
-    lapsed: lapsedDonors(accepted, input.now),
+    lapsed: donorDetail ? lapsed : { count: lapsed.count, donors: [] },
     heatmap: heatmap(accepted),
     projection: projection(accepted, input.now)
   };
@@ -800,14 +806,15 @@ export async function computeAnalytics(
   range: AnalyticsRange,
   environment: Ambiente,
   now: Date,
-  labels: LabelResolvers
+  labels: LabelResolvers,
+  options: { donorDetail: boolean }
 ): Promise<AnalyticsResult> {
   const window = elSalvadorRangeWindow(range);
   const budget = new AnalyticsBudget();
   const documents = await readAnalyticsDocuments(repo, window, environment, budget);
   const intents = await readAnalyticsIntents(repo, window, environment, budget);
   const emails = await readAnalyticsEmails(repo, window, environment, budget);
-  return buildAnalytics({ documents, intents, emails, range, now, environment, labels });
+  return buildAnalytics({ documents, intents, emails, range, now, environment, labels, donorDetail: options.donorDetail });
 }
 
 async function readAnalyticsDocuments(
