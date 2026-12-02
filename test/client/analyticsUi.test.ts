@@ -113,11 +113,6 @@ describe("Analítica data on the charts", () => {
     expect(viewSource).toContain("niceScale(");
   });
 
-  it("keeps cohort percentages legible on dark cells", () => {
-    expect(viewSource).toContain("analytics-cohort-cell-strong");
-    expect(stylesSource).toMatch(/\.analytics-cohort-cell-strong \{[^}]*color: var\(--surface\);/);
-  });
-
   it("formats every count with a thousands separator", () => {
     expect(viewSource).toContain("formatCount(stage.count)");
     expect(viewSource).toContain("formatCount(donor.count)");

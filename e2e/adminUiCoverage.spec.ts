@@ -250,6 +250,13 @@ test("covers every owner navigation surface with accessible filters and no app r
   });
   const harness = await installOwnerAdmin(page);
 
+  await expect(page.getByTitle("Ambiente de emisión activo")).toContainText("Pruebas");
+  await expect(page.locator(".topbar").getByText(OWNER.name)).toBeVisible();
+  const mainNavigation = page.getByRole("navigation", { name: "Navegación principal" });
+  await expect(mainNavigation.getByRole("group", { name: "Operación" }).getByRole("button", { name: "Documentos" })).toBeVisible();
+  await expect(mainNavigation.getByRole("group", { name: "Análisis" }).getByRole("button", { name: "Analítica" })).toBeVisible();
+  await expect(mainNavigation.getByRole("group", { name: "Administración" }).getByRole("button", { name: "Configuración" })).toBeVisible();
+
   await expect(page.getByRole("heading", { name: "CDE rápido" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Buscar código, donante o correo" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Estado del documento" })).toBeVisible();
@@ -277,7 +284,7 @@ test("covers every owner navigation surface with accessible filters and no app r
   await expect(page.getByText("0 registros cargados.")).toBeVisible();
 
   await openView(page, "Analítica");
-  await expect(page.getByRole("heading", { name: "Filtros" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Filtros" })).toBeVisible();
   await expect(page.getByRole("group", { name: "Filtrar por tipo de donación" })).toBeVisible();
 
   await openView(page, "Usuarios");

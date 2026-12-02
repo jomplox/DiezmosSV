@@ -1,4 +1,3 @@
-import { BarChart3, TrendingUp, Filter } from "lucide-react";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { formatCents, formatCount } from "../shared/money";
 import {
@@ -12,20 +11,20 @@ import {
   heatmapMax,
   monthlyChartModel,
   niceScale,
+  sequentialFillPct,
   weeklyStats,
   yoyChartModel,
   type AnalyticsRangePreset,
   type ClientAnalytics,
   type GiftTypeFilter,
-  type MonthlyChartModel,
   type ValueScale,
   type YoyChartModel
 } from "./analytics";
 import type { AnalyticsCohortRow } from "./types";
 
 // Analítica: tendencias del carril Wompi EXCLUSIVAMENTE. Charts are hand-rolled SVG —
-// no chart dependency — themed with the existing CSS variables (var(--accent), --ok,
-// --danger, etc.). Each chart is drawn at its measured pixel width so axis text stays
+// no chart dependency — themed with the chart tokens (--chart-1 and its shades) and the
+// semantic variables (--ok, --danger, --warn-accent). Each chart is drawn at its measured pixel width so axis text stays
 // at its real size. Every chart carries an aria-label with a one-sentence Spanish
 // summary; no animations (prefers-reduced-motion is respected by having none).
 
@@ -60,22 +59,12 @@ export function AnalyticsView(props: AnalyticsViewProps) {
     <div className="analytics-view">
       <AnalyticsFilters {...props} />
       {props.loading && !analytics ? (
-        <section className="single-panel analytics-panel">
-          <p className="analytics-empty">Cargando analítica…</p>
-        </section>
+        <p className="analytics-card analytics-empty">Cargando analítica…</p>
       ) : !analytics || !analytics.hasData ? (
-        <section className="single-panel analytics-panel">
-          <div className="panel-head">
-            <div>
-              <h2>Analítica</h2>
-              <p>Tendencias de las donaciones en línea (carril Wompi).</p>
-            </div>
-            <BarChart3 size={20} />
-          </div>
-          <p className="analytics-empty">{EMPTY}</p>
-        </section>
+        <p className="analytics-card analytics-empty">{EMPTY}</p>
       ) : (
         <>
+          <KpiRow weekly={analytics.giving.weekly} />
           <GivingTrendsPanel analytics={analytics} giftFilter={props.giftFilter} />
           <FunnelOperationsPanel analytics={analytics} />
           <DeepAnalysisPanel analytics={analytics} />
@@ -88,14 +77,7 @@ export function AnalyticsView(props: AnalyticsViewProps) {
 function AnalyticsFilters(props: AnalyticsViewProps) {
   const showCustom = props.presetId === "personalizado";
   return (
-    <section className="single-panel analytics-filters">
-      <div className="panel-head">
-        <div>
-          <h2>Filtros</h2>
-          <p>Solo donaciones en línea (carril Wompi); los CDE emitidos a mano no se incluyen.</p>
-        </div>
-        <TrendingUp size={20} />
-      </div>
+    <section className="analytics-filters" aria-label="Filtros">
       <div className="analytics-filter-row">
         <label className="analytics-field">
           <span>Ambiente</span>
@@ -127,9 +109,7 @@ function AnalyticsFilters(props: AnalyticsViewProps) {
           </>
         )}
         <div className="analytics-field">
-          <span>
-            <Filter size={13} /> Tipo
-          </span>
+          <span>Tipo</span>
           <div className="analytics-segmented" role="group" aria-label="Filtrar por tipo de donación">
             {GIFT_FILTERS.map((filter) => (
               <button
@@ -144,6 +124,7 @@ function AnalyticsFilters(props: AnalyticsViewProps) {
             ))}
           </div>
         </div>
+        <p className="analytics-note">Solo donaciones en línea (carril Wompi); los CDE emitidos a mano no se incluyen.</p>
       </div>
       {props.activeEnvironment && props.environment !== props.activeEnvironment && (
         <p className="analytics-note">
@@ -155,6 +136,48 @@ function AnalyticsFilters(props: AnalyticsViewProps) {
   );
 }
 
+// Headline figures for the selected period, ahead of every chart.
+function KpiRow({ weekly }: { weekly: ClientAnalytics["giving"]["weekly"] }) {
+  const stats = weeklyStats(weekly.map((point) => ({ key: point.key, value: point.totalCents })));
+  const count = weekly.reduce((sum, point) => sum + point.count, 0);
+  return (
+    <dl className="analytics-kpis">
+      <div>
+        <dt>Total del período</dt>
+        <dd>{formatCents(stats.total)}</dd>
+      </div>
+      <div>
+        <dt>Donaciones aceptadas</dt>
+        <dd>{formatCount(count)}</dd>
+      </div>
+      <div>
+        <dt>Promedio semanal</dt>
+        <dd>{formatCents(stats.average)}</dd>
+      </div>
+      {stats.peak && (
+        <div>
+          <dt>Mejor semana</dt>
+          <dd>
+            {formatCents(stats.peak.value)} <small>semana del {formatWeekLabel(stats.peak.key)}</small>
+          </dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+
+function Section({ title, summary, children }: { title: string; summary: string; children: ReactNode }) {
+  return (
+    <section className="analytics-panel">
+      <div className="analytics-section-head">
+        <h2>{title}</h2>
+        <p>{summary}</p>
+      </div>
+      <div className="analytics-grid">{children}</div>
+    </section>
+  );
+}
+
 // ----- Giving trends -----
 
 function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalytics; giftFilter: GiftTypeFilter }) {
@@ -162,144 +185,141 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
   const monthly = monthlyChartModel(series);
   const yoy = yoyChartModel(analytics.giving.yoy);
   const giftLabel = giftFilter === "todos" ? "todas las donaciones" : giftFilter === "diezmo" ? "los diezmos" : "las ofrendas";
+  // The month still in progress is drawn muted: its total is partial, not a drop.
+  const currentMonthKey = analytics.projection.currentMonthKey;
+  const hasCurrentMonth = monthly.points.some((point) => point.key === currentMonthKey);
   return (
-    <section className="single-panel analytics-panel">
-      <div className="panel-head">
-        <div>
-          <h2>Tendencias de donación</h2>
-          <p>Totales aceptados por mes y por semana, comparativo interanual y donantes.</p>
-        </div>
-        <BarChart3 size={20} />
-      </div>
-      <div className="analytics-grid">
-        <ChartCard title="Total mensual" summary={`Total mensual de ${giftLabel} aceptadas en el período.`} span={4}>
-          {monthly.points.length === 0 ? <Empty /> : <MonthlyLineChart model={monthly} />}
-        </ChartCard>
+    <Section title="Tendencias de donación" summary="Totales aceptados por mes y por semana, comparativo interanual y donantes.">
+      <ChartCard
+        title="Total mensual"
+        summary={`Total mensual de ${giftLabel} aceptadas en el período.${hasCurrentMonth ? " El mes en curso aparece atenuado." : ""}`}
+        span={yoy.hasPrior ? 4 : 6}
+      >
+        {monthly.points.length === 0 ? (
+          <Empty />
+        ) : (
+          <BarChart
+            data={monthly.points.map((point) => ({ key: point.key, values: [point.totalCents] }))}
+            axis={monthAxis(monthly.points.map((point) => point.key))}
+            series={[{ label: "total" }]}
+            formatAxis={formatChartCents}
+            mutedKey={currentMonthKey}
+            describe={(key, values) => {
+              const count = monthly.points.find((point) => point.key === key)?.count ?? 0;
+              return `${formatMonthLabel(key)}: ${formatCents(values[0])}${count > 0 ? ` (${formatCount(count)} donaciones)` : ""}${key === currentMonthKey ? ", mes en curso" : ""}`;
+            }}
+            ariaLabel={`Total mensual; el mes más alto suma ${formatCents(monthly.maxCents)}.`}
+          />
+        )}
+      </ChartCard>
+      {yoy.hasPrior ? (
         <ChartCard
           title="Interanual"
           summary="Año en curso contra el año anterior, mes a mes."
           span={2}
           legend={<Legend items={[{ label: "Año en curso", tone: "line" }, { label: "Año anterior", tone: "prior" }]} />}
         >
-          {yoy.maxCents === 0 ? <Empty /> : <YoyChart model={yoy} />}
+          <YoyChart model={yoy} />
         </ChartCard>
-        <ChartCard title="Recaudo semanal" summary="Total aceptado por semana, de lunes a domingo." span={6}>
-          {analytics.giving.weekly.length === 0 ? <Empty /> : <WeeklyGiving weekly={analytics.giving.weekly} />}
-        </ChartCard>
-        <ChartCard
-          title="Diezmo vs. Ofrenda"
-          summary="Reparto mensual entre diezmos y ofrendas."
-          span={3}
-          legend={<Legend items={[{ label: "Diezmo", tone: "accent" }, { label: "Ofrenda", tone: "soft" }]} />}
-        >
-          {analytics.giving.giftSplit.length === 0 ? (
-            <Empty />
-          ) : (
-            <BarChart
-              data={analytics.giving.giftSplit.map((point) => ({ key: point.key, values: [point.diezmoCents, point.ofrendaCents] }))}
-              axis={monthAxis(analytics.giving.giftSplit.map((point) => point.key))}
-              series={[{ label: "diezmo" }, { label: "ofrenda", tone: "soft" }]}
-              formatAxis={formatChartCents}
-              describe={(key, values) => `${formatMonthLabel(key)}: diezmo ${formatCents(values[0])}, ofrenda ${formatCents(values[1])}`}
-              ariaLabel="Reparto mensual entre diezmos y ofrendas (barras apiladas)."
-            />
-          )}
-        </ChartCard>
-        <ChartCard title="Top 10 donantes recurrentes" summary="Donantes con más donaciones aceptadas; solo nombre y correo." span={3} tall>
-          {analytics.giving.topDonors.length === 0 ? (
-            <Empty />
-          ) : (
-            <div className="analytics-table-scroll">
-              <table className="analytics-table">
-                <thead>
-                  <tr>
-                    <th>Donante</th>
-                    <th className="numeric">Donaciones</th>
-                    <th className="numeric">Total</th>
+      ) : (
+        <p className="analytics-collapsed-note">Interanual: disponible cuando exista un año anterior para comparar.</p>
+      )}
+      <ChartCard title="Recaudo semanal" summary="Total aceptado por semana, de lunes a domingo." span={6}>
+        {analytics.giving.weekly.length === 0 ? <Empty /> : <WeeklyGiving weekly={analytics.giving.weekly} />}
+      </ChartCard>
+      <ChartCard
+        title="Diezmo vs. Ofrenda"
+        summary="Reparto mensual entre diezmos y ofrendas."
+        span={3}
+        legend={<Legend items={[{ label: "Diezmo", tone: "accent" }, { label: "Ofrenda", tone: "soft" }]} />}
+      >
+        {analytics.giving.giftSplit.length === 0 ? (
+          <Empty />
+        ) : (
+          <BarChart
+            data={analytics.giving.giftSplit.map((point) => ({ key: point.key, values: [point.diezmoCents, point.ofrendaCents] }))}
+            axis={monthAxis(analytics.giving.giftSplit.map((point) => point.key))}
+            series={[{ label: "diezmo" }, { label: "ofrenda", tone: "soft" }]}
+            formatAxis={formatChartCents}
+            describe={(key, values) => `${formatMonthLabel(key)}: diezmo ${formatCents(values[0])}, ofrenda ${formatCents(values[1])}`}
+            ariaLabel="Reparto mensual entre diezmos y ofrendas (barras apiladas)."
+          />
+        )}
+      </ChartCard>
+      <ChartCard title="Top 10 donantes recurrentes" summary="Donantes con más donaciones aceptadas; solo nombre y correo." span={3} tall>
+        {analytics.giving.topDonors.length === 0 ? (
+          <Empty />
+        ) : (
+          <div className="analytics-table-scroll">
+            <table className="analytics-table">
+              <thead>
+                <tr>
+                  <th>Donante</th>
+                  <th className="numeric">Donaciones</th>
+                  <th className="numeric">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {analytics.giving.topDonors.map((donor) => (
+                  <tr key={`${donor.donorName}:${donor.donorEmail ?? ""}`}>
+                    <td>
+                      <div className="analytics-donor-name">{donor.donorName}</div>
+                      {donor.donorEmail && <div className="analytics-donor-email">{donor.donorEmail}</div>}
+                    </td>
+                    <td className="numeric">{formatCount(donor.count)}</td>
+                    <td className="numeric">{formatCents(donor.totalCents)}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {analytics.giving.topDonors.map((donor) => (
-                    <tr key={`${donor.donorName}:${donor.donorEmail ?? ""}`}>
-                      <td>
-                        <div className="analytics-donor-name">{donor.donorName}</div>
-                        {donor.donorEmail && <div className="analytics-donor-email">{donor.donorEmail}</div>}
-                      </td>
-                      <td className="numeric">{formatCount(donor.count)}</td>
-                      <td className="numeric">{formatCents(donor.totalCents)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </ChartCard>
-        <ChartCard
-          title="Nuevos vs. recurrentes"
-          summary="Donantes nuevos y recurrentes por mes."
-          span={3}
-          legend={<Legend items={[{ label: "Nuevos", tone: "accent" }, { label: "Recurrentes", tone: "soft" }]} />}
-        >
-          {analytics.giving.donorMix.length === 0 ? (
-            <Empty />
-          ) : (
-            <BarChart
-              data={analytics.giving.donorMix.map((point) => ({ key: point.key, values: [point.returningDonors, point.newDonors] }))}
-              axis={monthAxis(analytics.giving.donorMix.map((point) => point.key))}
-              series={[{ label: "recurrentes", tone: "soft" }, { label: "nuevos" }]}
-              formatAxis={formatCount}
-              integer
-              describe={(key, values) => `${formatMonthLabel(key)}: ${formatCount(values[1])} nuevos, ${formatCount(values[0])} recurrentes`}
-              ariaLabel="Donantes nuevos y recurrentes por mes (barras apiladas)."
-            />
-          )}
-        </ChartCard>
-        <ChartCard
-          title="Distribución geográfica"
-          summary="Donaciones por departamento (CAT-012), municipio (CAT-013) y país para el extranjero."
-          span={6}
-        >
-          <GeographyLists analytics={analytics} />
-        </ChartCard>
-      </div>
-    </section>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </ChartCard>
+      <ChartCard
+        title="Nuevos vs. recurrentes"
+        summary="Donantes nuevos y recurrentes por mes."
+        span={3}
+        legend={<Legend items={[{ label: "Nuevos", tone: "accent" }, { label: "Recurrentes", tone: "soft" }]} />}
+      >
+        {analytics.giving.donorMix.length === 0 ? (
+          <Empty />
+        ) : (
+          <BarChart
+            data={analytics.giving.donorMix.map((point) => ({ key: point.key, values: [point.returningDonors, point.newDonors] }))}
+            axis={monthAxis(analytics.giving.donorMix.map((point) => point.key))}
+            series={[{ label: "recurrentes", tone: "soft" }, { label: "nuevos" }]}
+            formatAxis={formatCount}
+            integer
+            describe={(key, values) => `${formatMonthLabel(key)}: ${formatCount(values[1])} nuevos, ${formatCount(values[0])} recurrentes`}
+            ariaLabel="Donantes nuevos y recurrentes por mes (barras apiladas)."
+          />
+        )}
+      </ChartCard>
+      <ChartCard
+        title="Distribución geográfica"
+        summary="Donaciones por departamento (CAT-012), municipio (CAT-013) y país para el extranjero."
+        span={6}
+      >
+        <GeographyLists analytics={analytics} />
+      </ChartCard>
+    </Section>
   );
 }
 
 function WeeklyGiving({ weekly }: { weekly: ClientAnalytics["giving"]["weekly"] }) {
   const stats = weeklyStats(weekly.map((point) => ({ key: point.key, value: point.totalCents })));
   return (
-    <>
-      <dl className="analytics-figures">
-        <div>
-          <dt>Total del período</dt>
-          <dd>{formatCents(stats.total)}</dd>
-        </div>
-        <div>
-          <dt>Promedio semanal</dt>
-          <dd>{formatCents(stats.average)}</dd>
-        </div>
-        {stats.peak && (
-          <div>
-            <dt>Mejor semana</dt>
-            <dd>
-              {formatCents(stats.peak.value)} <small>semana del {formatWeekLabel(stats.peak.key)}</small>
-            </dd>
-          </div>
-        )}
-      </dl>
-      <BarChart
-        data={weekly.map((point) => ({ key: point.key, values: [point.totalCents] }))}
-        axis={weekAxis(weekly.map((point) => point.key))}
-        series={[{ label: "total" }]}
-        formatAxis={formatChartCents}
-        describe={(key, values) => {
-          const count = weekly.find((point) => point.key === key)?.count ?? 0;
-          return `Semana del ${formatWeekLabel(key)}: ${formatCents(values[0])} (${formatCount(count)} ${count === 1 ? "donación" : "donaciones"})`;
-        }}
-        ariaLabel={`Recaudo semanal; promedio ${formatCents(stats.average)} por semana.`}
-      />
-    </>
+    <BarChart
+      data={weekly.map((point) => ({ key: point.key, values: [point.totalCents] }))}
+      axis={weekAxis(weekly.map((point) => point.key))}
+      series={[{ label: "total" }]}
+      formatAxis={formatChartCents}
+      describe={(key, values) => {
+        const count = weekly.find((point) => point.key === key)?.count ?? 0;
+        return `Semana del ${formatWeekLabel(key)}: ${formatCents(values[0])} (${formatCount(count)} ${count === 1 ? "donación" : "donaciones"})`;
+      }}
+      ariaLabel={`Recaudo semanal; promedio ${formatCents(stats.average)} por semana.`}
+    />
   );
 }
 
@@ -309,100 +329,91 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
   const stages = funnelStages(analytics.funnel);
   const maxCount = stages.reduce((max, stage) => Math.max(max, stage.count), 0);
   return (
-    <section className="single-panel analytics-panel">
-      <div className="panel-head">
-        <div>
-          <h2>Embudo y operación</h2>
-          <p>Conversión del checkout, salud del Ministerio de Hacienda y entregabilidad de correo.</p>
-        </div>
-        <Filter size={20} />
-      </div>
-      <div className="analytics-grid">
-        <ChartCard title="Embudo de conversión" summary="Intenciones creadas, con datos, pagadas y completadas, con su caída por etapa." span={2}>
-          {analytics.funnel.created === 0 ? (
-            <Empty />
-          ) : (
-            <div className="analytics-funnel" role="img" aria-label="Embudo de conversión del checkout de donación.">
-              {stages.map((stage) => (
-                <div key={stage.label} className="analytics-funnel-row">
-                  <div className="analytics-funnel-label">{stage.label}</div>
-                  <div className="analytics-funnel-track">
-                    <div className="analytics-funnel-bar" style={{ width: `${maxCount > 0 ? (stage.count / maxCount) * 100 : 0}%` }} />
-                    <span className="analytics-funnel-count">{formatCount(stage.count)}</span>
-                  </div>
-                  <div className="analytics-funnel-drop">{stage.dropPct > 0 ? `−${stage.dropPct}%` : ""}</div>
+    <Section title="Embudo y operación" summary="Conversión del checkout, salud del Ministerio de Hacienda y entregabilidad de correo.">
+      <ChartCard title="Embudo de conversión" summary="Intenciones creadas, con datos, pagadas y completadas, con su caída por etapa." span={2}>
+        {analytics.funnel.created === 0 ? (
+          <Empty />
+        ) : (
+          <div className="analytics-funnel" role="img" aria-label="Embudo de conversión del checkout de donación.">
+            {stages.map((stage) => (
+              <div key={stage.label} className="analytics-funnel-row">
+                <div className="analytics-funnel-label">{stage.label}</div>
+                <div className="analytics-funnel-track">
+                  <div className="analytics-funnel-bar" style={{ width: `${maxCount > 0 ? (stage.count / maxCount) * 100 : 0}%` }} />
+                  <span className="analytics-funnel-count">{formatCount(stage.count)}</span>
                 </div>
-              ))}
-              <p className="analytics-stat">
-                Mediana de creada a pagada: <strong>{formatCount(analytics.funnel.medianMinutesToPay)} min</strong>
-              </p>
-            </div>
-          )}
-        </ChartCard>
-        <ChartCard title="Salud del Ministerio de Hacienda" summary="Tiempo de emisión a aceptación, rechazos y transmisiones diferidas." span={2}>
-          <dl className="analytics-figures">
-            <div>
-              <dt>Latencia mediana</dt>
-              <dd>{formatCount(analytics.mhHealth.medianLatencySeconds)} s</dd>
-            </div>
-            <div>
-              <dt>Percentil 90</dt>
-              <dd>{formatCount(analytics.mhHealth.p90LatencySeconds)} s</dd>
-            </div>
-          </dl>
-          <h4 className="analytics-subtitle">Rechazos por semana</h4>
-          {analytics.mhHealth.weeklyRejections.length > 0 ? (
+                <div className="analytics-funnel-drop">{stage.dropPct > 0 ? `−${stage.dropPct}%` : ""}</div>
+              </div>
+            ))}
+            <p className="analytics-stat">
+              Mediana de creada a pagada: <strong>{formatCount(analytics.funnel.medianMinutesToPay)} min</strong>
+            </p>
+          </div>
+        )}
+      </ChartCard>
+      <ChartCard title="Salud del Ministerio de Hacienda" summary="Tiempo de emisión a aceptación, rechazos y transmisiones diferidas." span={2}>
+        <dl className="analytics-figures">
+          <div>
+            <dt>Latencia mediana</dt>
+            <dd>{formatCount(analytics.mhHealth.medianLatencySeconds)} s</dd>
+          </div>
+          <div>
+            <dt>Percentil 90</dt>
+            <dd>{formatCount(analytics.mhHealth.p90LatencySeconds)} s</dd>
+          </div>
+        </dl>
+        <h4 className="analytics-subtitle">Rechazos por semana</h4>
+        {analytics.mhHealth.weeklyRejections.length > 0 ? (
+          <BarChart
+            data={analytics.mhHealth.weeklyRejections.map((point) => ({ key: point.key, values: [point.count] }))}
+            axis={weekAxis(analytics.mhHealth.weeklyRejections.map((point) => point.key))}
+            series={[{ label: "rechazos", tone: "danger" }]}
+            formatAxis={formatCount}
+            integer
+            height={COMPACT_CHART_HEIGHT}
+            describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} rechazos`}
+            ariaLabel="Rechazos por semana."
+          />
+        ) : (
+          <p className="analytics-stat analytics-muted">Sin rechazos en el período.</p>
+        )}
+        {analytics.mhHealth.weeklyDeferred.length > 0 && (
+          <>
+            <h4 className="analytics-subtitle">Transmisiones diferidas por semana</h4>
             <BarChart
-              data={analytics.mhHealth.weeklyRejections.map((point) => ({ key: point.key, values: [point.count] }))}
-              axis={weekAxis(analytics.mhHealth.weeklyRejections.map((point) => point.key))}
-              series={[{ label: "rechazos", tone: "danger" }]}
+              data={analytics.mhHealth.weeklyDeferred.map((point) => ({ key: point.key, values: [point.count] }))}
+              axis={weekAxis(analytics.mhHealth.weeklyDeferred.map((point) => point.key))}
+              series={[{ label: "diferidas", tone: "warn" }]}
               formatAxis={formatCount}
               integer
               height={COMPACT_CHART_HEIGHT}
-              describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} rechazos`}
-              ariaLabel="Rechazos por semana."
+              describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} diferidas`}
+              ariaLabel="Transmisiones diferidas por semana."
             />
-          ) : (
-            <p className="analytics-stat analytics-muted">Sin rechazos en el período.</p>
-          )}
-          {analytics.mhHealth.weeklyDeferred.length > 0 && (
-            <>
-              <h4 className="analytics-subtitle">Transmisiones diferidas por semana</h4>
-              <BarChart
-                data={analytics.mhHealth.weeklyDeferred.map((point) => ({ key: point.key, values: [point.count] }))}
-                axis={weekAxis(analytics.mhHealth.weeklyDeferred.map((point) => point.key))}
-                series={[{ label: "diferidas", tone: "warn" }]}
-                formatAxis={formatCount}
-                integer
-                height={COMPACT_CHART_HEIGHT}
-                describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} diferidas`}
-                ariaLabel="Transmisiones diferidas por semana."
-              />
-            </>
-          )}
-        </ChartCard>
-        <ChartCard
-          title="Entregabilidad de correo"
-          summary="Correos enviados y fallidos por semana."
-          span={2}
-          legend={<Legend items={[{ label: "Enviados", tone: "ok" }, { label: "Fallidos", tone: "danger" }]} />}
-        >
-          {analytics.email.weekly.length === 0 ? (
-            <p className="analytics-empty-small">Sin correos en este período.</p>
-          ) : (
-            <BarChart
-              data={analytics.email.weekly.map((point) => ({ key: point.key, values: [point.sent, point.failed] }))}
-              axis={weekAxis(analytics.email.weekly.map((point) => point.key))}
-              series={[{ label: "enviados", tone: "ok" }, { label: "fallidos", tone: "danger" }]}
-              formatAxis={formatCount}
-              integer
-              describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} enviados, ${formatCount(values[1])} fallidos`}
-              ariaLabel="Correos enviados y fallidos por semana."
-            />
-          )}
-        </ChartCard>
-      </div>
-    </section>
+          </>
+        )}
+      </ChartCard>
+      <ChartCard
+        title="Entregabilidad de correo"
+        summary="Correos enviados y fallidos por semana."
+        span={2}
+        legend={<Legend items={[{ label: "Enviados", tone: "ok" }, { label: "Fallidos", tone: "danger" }]} />}
+      >
+        {analytics.email.weekly.length === 0 ? (
+          <p className="analytics-empty-small">Sin correos en este período.</p>
+        ) : (
+          <BarChart
+            data={analytics.email.weekly.map((point) => ({ key: point.key, values: [point.sent, point.failed] }))}
+            axis={weekAxis(analytics.email.weekly.map((point) => point.key))}
+            series={[{ label: "enviados", tone: "ok" }, { label: "fallidos", tone: "danger" }]}
+            formatAxis={formatCount}
+            integer
+            describe={(key, values) => `Semana del ${formatWeekLabel(key)}: ${formatCount(values[0])} enviados, ${formatCount(values[1])} fallidos`}
+            ariaLabel="Correos enviados y fallidos por semana."
+          />
+        )}
+      </ChartCard>
+    </Section>
   );
 }
 
@@ -410,75 +421,66 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
 
 function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
   return (
-    <section className="single-panel analytics-panel">
-      <div className="panel-head">
-        <div>
-          <h2>Análisis profundo</h2>
-          <p>Retención por cohortes, mapa de calor, donantes inactivos y proyección.</p>
-        </div>
-        <TrendingUp size={20} />
-      </div>
-      <div className="analytics-grid">
-        <ChartCard title="Retención por cohortes" summary="Porcentaje de cada cohorte de primer mes que vuelve a donar en meses posteriores." span={6}>
-          {analytics.cohorts.length === 0 ? <Empty /> : <CohortGrid cohorts={analytics.cohorts} />}
-        </ChartCard>
-        <ChartCard title="Mapa de calor (día × hora)" summary="Donaciones aceptadas por día de la semana y hora, en hora de El Salvador." span={6}>
-          {analytics.heatmap.length === 0 ? <Empty /> : <Heatmap cells={analytics.heatmap} />}
-        </ChartCard>
-        <ChartCard title="Donantes inactivos" summary="Donaron en los 90 días previos pero no en los últimos 30." span={3}>
-          {analytics.lapsed.count === 0 ? (
-            <p className="analytics-stat analytics-muted">Sin donantes inactivos en el período.</p>
-          ) : (
-            <>
-              <dl className="analytics-figures">
-                <div>
-                  <dt>Inactivos</dt>
-                  <dd>{formatCount(analytics.lapsed.count)}</dd>
-                </div>
-              </dl>
-              <div className="analytics-table-scroll">
-                <table className="analytics-table">
-                  <thead>
-                    <tr>
-                      <th>Donante</th>
-                      <th className="numeric">Total histórico</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {analytics.lapsed.donors.map((donor) => (
-                      <tr key={`${donor.donorName}:${donor.donorEmail ?? ""}`}>
-                        <td>
-                          <div className="analytics-donor-name">{donor.donorName}</div>
-                          {donor.donorEmail && <div className="analytics-donor-email">{donor.donorEmail}</div>}
-                        </td>
-                        <td className="numeric">{formatCents(donor.totalCents)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+    <Section title="Análisis profundo" summary="Retención por cohortes, mapa de calor, donantes inactivos y proyección.">
+      <ChartCard title="Retención por cohortes" summary="Porcentaje de cada cohorte de primer mes que vuelve a donar en meses posteriores." span={6}>
+        {analytics.cohorts.length === 0 ? <Empty /> : <CohortGrid cohorts={analytics.cohorts} />}
+      </ChartCard>
+      <ChartCard title="Mapa de calor (día × hora)" summary="Donaciones aceptadas por día de la semana y hora, en hora de El Salvador." span={6}>
+        {analytics.heatmap.length === 0 ? <Empty /> : <Heatmap cells={analytics.heatmap} />}
+      </ChartCard>
+      <ChartCard title="Donantes inactivos" summary="Donaron en los 90 días previos pero no en los últimos 30." span={3}>
+        {analytics.lapsed.count === 0 ? (
+          <p className="analytics-stat analytics-muted">Sin donantes inactivos en el período.</p>
+        ) : (
+          <>
+            <dl className="analytics-figures">
+              <div>
+                <dt>Inactivos</dt>
+                <dd>{formatCount(analytics.lapsed.count)}</dd>
               </div>
-            </>
-          )}
-        </ChartCard>
-        <ChartCard title="Proyección" summary="Ritmo del mes en curso, promedio móvil de 3 meses y proyección simple." span={3}>
-          <dl className="analytics-figures analytics-figures-stacked">
-            <div>
-              <dt>Mes en curso</dt>
-              <dd>{formatCents(analytics.projection.currentMonthCents)}</dd>
+            </dl>
+            <div className="analytics-table-scroll">
+              <table className="analytics-table">
+                <thead>
+                  <tr>
+                    <th>Donante</th>
+                    <th className="numeric">Total histórico</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {analytics.lapsed.donors.map((donor) => (
+                    <tr key={`${donor.donorName}:${donor.donorEmail ?? ""}`}>
+                      <td>
+                        <div className="analytics-donor-name">{donor.donorName}</div>
+                        {donor.donorEmail && <div className="analytics-donor-email">{donor.donorEmail}</div>}
+                      </td>
+                      <td className="numeric">{formatCents(donor.totalCents)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <div>
-              <dt>Promedio móvil (3 meses)</dt>
-              <dd>{formatCents(analytics.projection.movingAverageCents)}</dd>
-            </div>
-            <div className="analytics-projection">
-              <dt>Proyección simple del mes</dt>
-              <dd>{formatCents(analytics.projection.runRateCents)}</dd>
-            </div>
-          </dl>
-          <p className="analytics-note">Proyección simple basada en el ritmo diario; no es un pronóstico.</p>
-        </ChartCard>
-      </div>
-    </section>
+          </>
+        )}
+      </ChartCard>
+      <ChartCard title="Proyección" summary="Ritmo del mes en curso, promedio móvil de 3 meses y proyección simple." span={3}>
+        <dl className="analytics-figures analytics-figures-stacked">
+          <div>
+            <dt>Mes en curso</dt>
+            <dd>{formatCents(analytics.projection.currentMonthCents)}</dd>
+          </div>
+          <div>
+            <dt>Promedio móvil (3 meses)</dt>
+            <dd>{formatCents(analytics.projection.movingAverageCents)}</dd>
+          </div>
+          <div className="analytics-projection">
+            <dt>Proyección simple del mes</dt>
+            <dd>{formatCents(analytics.projection.runRateCents)}</dd>
+          </div>
+        </dl>
+        <p className="analytics-note">Proyección simple basada en el ritmo diario; no es un pronóstico.</p>
+      </ChartCard>
+    </Section>
   );
 }
 
@@ -666,59 +668,6 @@ function CategoryAxis({ plot, labels }: { plot: Plot; labels: AxisLabel[] }) {
   );
 }
 
-function MonthlyLineChart({ model }: { model: MonthlyChartModel }) {
-  const summary = `Total mensual; el mes más alto suma ${formatCents(model.maxCents)}.`;
-  const axis = monthAxis(model.points.map((point) => point.key));
-  return (
-    <ChartFrame height={CHART_HEIGHT}>
-      {(width) => {
-        const scale = niceScale(model.maxCents);
-        const plot = plotArea(width, CHART_HEIGHT, scale, formatChartCents, axis);
-        const { slot, center } = bands(plot, model.points.length);
-        const coords = model.points.map((point, index) => ({ point, x: center(index), y: yAt(plot, scale, point.totalCents) }));
-        const line = coords.map((coord, index) => `${index === 0 ? "M" : "L"}${coord.x.toFixed(1)},${coord.y.toFixed(1)}`).join(" ");
-        const area = `${line} L${coords[coords.length - 1].x.toFixed(1)},${plot.bottom} L${coords[0].x.toFixed(1)},${plot.bottom} Z`;
-        const labelled = barLabelIndices(
-          model.points.map((point) => point.totalCents),
-          slot,
-          (index) => textWidth(formatChartCents(model.points[index].totalCents))
-        );
-        return (
-          <svg width={width} height={CHART_HEIGHT} viewBox={`0 0 ${width} ${CHART_HEIGHT}`} className="analytics-svg" role="img" aria-label={summary}>
-            <title>{summary}</title>
-            <ValueAxis plot={plot} scale={scale} format={formatChartCents} />
-            <path d={area} className="analytics-area" />
-            <path d={line} className="analytics-line" fill="none" />
-            {coords.map((coord, index) => (
-              <g key={coord.point.key}>
-                <circle cx={coord.x} cy={coord.y} r={3.5} className="analytics-dot">
-                  <title>
-                    {`${coord.point.label}: ${formatCents(coord.point.totalCents)}${coord.point.count > 0 ? ` (${formatCount(coord.point.count)} donaciones)` : ""}`}
-                  </title>
-                </circle>
-                {labelled.has(index) && (
-                  <text x={coord.x} y={valueLabelY(coords, index, plot)} textAnchor="middle" className="analytics-bar-value">
-                    {formatChartCents(coord.point.totalCents)}
-                  </text>
-                )}
-              </g>
-            ))}
-            <CategoryAxis plot={plot} labels={axis} />
-          </svg>
-        );
-      }}
-    </ChartFrame>
-  );
-}
-
-// A point lower than its neighbours takes its label underneath, away from the segments
-// that rise out of it; every other point is labelled above.
-function valueLabelY(coords: Array<{ y: number }>, index: number, plot: Plot): number {
-  const neighbours = [coords[index - 1], coords[index + 1]].filter((coord) => coord !== undefined);
-  const isLow = neighbours.length > 0 && neighbours.every((coord) => coord.y < coords[index].y);
-  return isLow && coords[index].y + 22 <= plot.bottom ? coords[index].y + 19 : coords[index].y - 10;
-}
-
 function YoyChart({ model }: { model: YoyChartModel }) {
   // The current year is drawn only across its months with gifts, instead of sitting at
   // zero for months outside the range or not yet reached.
@@ -746,7 +695,7 @@ function YoyChart({ model }: { model: YoyChartModel }) {
             {lastMonth >= firstMonth && <path d={path(model.current, firstMonth, lastMonth)} className="analytics-line" fill="none" />}
             {model.current.map((value, index) =>
               index >= firstMonth && index <= lastMonth ? (
-                <circle key={model.months[index]} cx={center(index)} cy={yAt(plot, scale, value)} r={3} className="analytics-dot">
+                <circle key={model.months[index]} cx={center(index)} cy={yAt(plot, scale, value)} r={4} className="analytics-dot">
                   <title>{`${axis[index].text}: año en curso ${formatCents(value)}, año anterior ${formatCents(model.prior[index] ?? 0)}`}</title>
                 </circle>
               ) : null
@@ -768,6 +717,7 @@ function BarChart({
   formatAxis,
   integer,
   height = CHART_HEIGHT,
+  mutedKey,
   describe,
   ariaLabel
 }: {
@@ -777,6 +727,8 @@ function BarChart({
   formatAxis: (value: number) => string;
   integer?: boolean;
   height?: number;
+  // Category drawn muted because its value is still accumulating.
+  mutedKey?: string;
   describe: (key: string, values: number[]) => string;
   ariaLabel: string;
 }) {
@@ -787,7 +739,7 @@ function BarChart({
         const scale = niceScale(Math.max(0, ...totals), { integer });
         const plot = plotArea(width, height, scale, formatAxis, axis);
         const { slot, center } = bands(plot, data.length);
-        const barWidth = Math.max(2, Math.min(slot * 0.68, 44));
+        const barWidth = Math.max(2, Math.min(slot * 0.62, 28));
         const labelled = barLabelIndices(totals, slot, (index) => textWidth(formatAxis(totals[index])));
         return (
           <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="analytics-svg" role="img" aria-label={ariaLabel}>
@@ -813,7 +765,8 @@ function BarChart({
                         y={top}
                         width={barWidth}
                         height={Math.max(base - top, 1)}
-                        className={`analytics-bar${tone ? ` analytics-bar-${tone}` : ""}`}
+                        rx={datum.values.length === 1 ? Math.min(2, barWidth / 2) : 0}
+                        className={`analytics-bar${tone ? ` analytics-bar-${tone}` : ""}${datum.key === mutedKey ? " analytics-bar-partial" : ""}`}
                       >
                         <title>{description}</title>
                       </rect>
@@ -899,9 +852,8 @@ function CohortGrid({ cohorts }: { cohorts: AnalyticsCohortRow[] }) {
                 return (
                   <td
                     key={offset}
-                    // Past ~60% accent the fill is dark enough that the figure needs light text.
-                    className={`numeric analytics-cohort-cell${value >= 60 ? " analytics-cohort-cell-strong" : ""}`}
-                    style={{ backgroundColor: `color-mix(in srgb, var(--accent) ${Math.round(value)}%, var(--surface))` }}
+                    className="numeric analytics-cohort-cell"
+                    style={{ backgroundColor: `color-mix(in srgb, var(--chart-1) ${sequentialFillPct(value)}%, var(--surface))` }}
                     title={`${formatMonthLabel(cohort.cohort)}, mes +${offset}: ${value}% volvió a donar`}
                   >
                     {value > 0 ? `${value}%` : ""}
@@ -950,7 +902,7 @@ function Heatmap({ cells }: { cells: ClientAnalytics["heatmap"] }) {
                     <td
                       key={hour}
                       className="analytics-heatmap-cell"
-                      style={{ backgroundColor: count > 0 ? `color-mix(in srgb, var(--accent) ${intensity}%, var(--surface))` : undefined }}
+                      style={{ backgroundColor: count > 0 ? `color-mix(in srgb, var(--chart-1) ${sequentialFillPct(intensity)}%, var(--surface))` : undefined }}
                     >
                       <button type="button" className="analytics-heatmap-button" aria-label={heatmapLabel} title={heatmapLabel}>
                         <span className="analytics-heatmap-value" aria-hidden="true">

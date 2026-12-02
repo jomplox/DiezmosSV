@@ -9,6 +9,7 @@ import {
   formatWeekLabel,
   monthlyChartModel,
   yoyChartModel,
+  sequentialFillPct,
   filterGiftType,
   heatmapMax,
   funnelStages,
@@ -71,6 +72,32 @@ describe("yoyChartModel", () => {
     ]);
     expect(model.maxCents).toBe(4000);
     expect(model.current).toHaveLength(12 > 2 ? 2 : 2);
+  });
+});
+
+describe("yoyChartModel prior-year availability", () => {
+  it("reports no prior year while every prior month is empty", () => {
+    const model = yoyChartModel([
+      { month: "07", currentCents: 68700, priorCents: 0 },
+      { month: "08", currentCents: 342700, priorCents: 0 }
+    ]);
+    expect(model.hasPrior).toBe(false);
+  });
+
+  it("reports a prior year as soon as one prior month has gifts", () => {
+    const model = yoyChartModel([
+      { month: "07", currentCents: 68700, priorCents: 0 },
+      { month: "08", currentCents: 0, priorCents: 1200 }
+    ]);
+    expect(model.hasPrior).toBe(true);
+  });
+});
+
+describe("sequentialFillPct", () => {
+  it("scales a 0-100 share onto a fill that tops out at 60%", () => {
+    expect(sequentialFillPct(0)).toBe(0);
+    expect(sequentialFillPct(50)).toBe(30);
+    expect(sequentialFillPct(100)).toBe(60);
   });
 });
 

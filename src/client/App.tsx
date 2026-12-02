@@ -229,6 +229,23 @@ const navItems: Array<{ id: View; label: string; icon: typeof FileText; minRole?
   { id: "credentials", label: "Configuración", icon: Settings, minRole: "OWNER" }
 ];
 
+// Sidebar sections, in display order. Record<View, …> makes the compiler reject a view
+// with no section, so a new nav item can never silently drop out of the sidebar.
+const NAV_GROUP_LABELS = { operacion: "Operación", analisis: "Análisis", administracion: "Administración" } as const;
+type NavGroup = keyof typeof NAV_GROUP_LABELS;
+const navGroupByView: Record<View, NavGroup> = {
+  documents: "operacion",
+  donations: "operacion",
+  donors: "operacion",
+  failures: "operacion",
+  contingency: "operacion",
+  analytics: "analisis",
+  exports: "analisis",
+  audit: "administracion",
+  users: "administracion",
+  credentials: "administracion"
+};
+
 export const credentialSettingsSectionIcons: Record<CredentialSettingsSectionId, typeof FileText> = {
   ambiente: Settings,
   mh: KeyRound,
@@ -687,6 +704,23 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     const preset = analyticsPresets.find((candidate) => candidate.id === analyticsPresetId);
     return preset ? { from: preset.from, to: preset.to } : { from: analyticsFrom, to: analyticsTo };
   }, [analyticsPresetId, analyticsPresets, analyticsFrom, analyticsTo]);
+
+  // The header badge names the active emission environment on every view, so it loads
+  // once per session. Best-effort: on failure the badge is simply not shown.
+  useEffect(() => {
+    if (!token || emissionEnvironment) {
+      return;
+    }
+    let cancelled = false;
+    void accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment")
+      .then((result) => {
+        if (!cancelled) setEmissionEnvironment(result.emissionEnvironment);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [token, emissionEnvironment]);
 
   // Default the ambiente selector to the ACTIVE emission environment the first time the
   // Analítica view is opened (loaded lazily so the rest of the app never pays for it).
@@ -2899,31 +2933,51 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
           </button>
         </div>
-        <nav>
-          {visibleNavItems.map((item) => {
-            const Icon = item.icon;
+        <nav aria-label="Navegación principal">
+          {(Object.keys(NAV_GROUP_LABELS) as NavGroup[]).map((group) => {
+            const items = visibleNavItems.filter((item) => navGroupByView[item.id] === group);
+            if (items.length === 0) return null;
             return (
-              <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => changeView(item.id)} aria-label={item.label} title={item.label}>
-                <Icon size={18} />
-                <span className="nav-label">{item.label}</span>
-              </button>
+              <div key={group} className="nav-group" role="group" aria-labelledby={`nav-group-${group}`}>
+                <span id={`nav-group-${group}`} className="nav-group-label">{NAV_GROUP_LABELS[group]}</span>
+                {items.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => changeView(item.id)} aria-label={item.label} title={item.label}>
+                      <Icon size={18} />
+                      <span className="nav-label">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
-        <div className="profile">
-          <span>{user.name}</span>
-          <strong>{roleLabel(user.role)}</strong>
-        </div>
       </aside>
 
       <main className="workspace">
         <header className="topbar">
           <div>
-            <h1>{navItems.find((item) => item.id === view)?.label}</h1>
+            <div className="topbar-heading">
+              <h1>{navItems.find((item) => item.id === view)?.label}</h1>
+              {emissionEnvironment && (
+                <span
+                  className={emissionEnvironment.environment === "01" ? "environment-badge production" : "environment-badge test"}
+                  title="Ambiente de emisión activo"
+                >
+                  <span className="visually-hidden">Ambiente de emisión activo: </span>
+                  {environmentLabel(emissionEnvironment.environment)}
+                </span>
+              )}
+            </div>
             <p>{viewSubtitle(view)}</p>
           </div>
           <div className="topbar-actions">
-            <button className="icon-button" onClick={logout} title="Cerrar sesión">
+            <div className="topbar-user">
+              <strong>{user.name}</strong>
+              <span>{roleLabel(user.role)}</span>
+            </div>
+            <button className="icon-button" onClick={logout} title="Cerrar sesión" aria-label="Cerrar sesión">
               <LogOut size={17} />
             </button>
           </div>

@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { sequentialFillPct } from "../../src/client/analytics";
 
 const stylesSource = readFileSync(resolve(import.meta.dirname, "../../src/client/styles.css"), "utf8");
+const analyticsViewSource = readFileSync(resolve(import.meta.dirname, "../../src/client/analyticsView.tsx"), "utf8");
 
 // The admin reskin funnels the whole UI through ONE Marca color (--accent) plus a
 // small derived layer, keeps the semantic ok/danger/warn palettes independent of
@@ -54,6 +56,46 @@ describe("semantic palette stays independent of the accent", () => {
     expect(stylesSource).toMatch(/--danger:\s*#a93530/);
     expect(stylesSource).toMatch(/--warn:\s*#855900/);
     expect(stylesSource).toMatch(/--warn-accent:\s*#f2c94c/);
+  });
+});
+
+describe("chart palette stays independent of the accent", () => {
+  // A black Marca color once collapsed every chart to black and gray. Data marks now
+  // read their own --chart-* tokens; only interactive controls keep the brand accent.
+  const tokenValue = (name: string) => stylesSource.match(new RegExp(`${name}:\\s*([^;]*);`))?.[1] ?? "";
+  const rgb = (hex: string) => [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16));
+  const luminance = (channels: number[]) => {
+    const [r, g, b] = channels.map((channel) => {
+      const value = channel / 255;
+      return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  it("defines the chart tokens with no var(--accent) in their values", () => {
+    for (const name of ["--chart-1", "--chart-1-soft", "--chart-1-tint", "--chart-1-ink"]) {
+      expect(tokenValue(name), `${name} must be defined`).not.toBe("");
+      expect(tokenValue(name), `${name} must not reference the accent`).not.toContain("var(--accent");
+    }
+  });
+
+  it("paints no Analítica data mark from the accent", () => {
+    const rules = (stylesSource.match(/\.analytics-[^{}]*\{[^}]*\}/g) ?? []).filter(
+      (rule) => !/analytics-(segmented|heatmap-button)/.test(rule.slice(0, rule.indexOf("{")))
+    );
+    expect(rules.length).toBeGreaterThan(20);
+    for (const rule of rules) {
+      expect(rule, rule.slice(0, rule.indexOf("{")).trim()).not.toContain("var(--accent");
+    }
+    expect(analyticsViewSource).not.toContain("var(--accent");
+  });
+
+  it("keeps dark ink at AA contrast on the darkest cohort and heatmap cell", () => {
+    const chart = rgb(tokenValue("--chart-1"));
+    const share = sequentialFillPct(100) / 100;
+    const darkestCell = chart.map((channel) => channel * share + 255 * (1 - share));
+    const ratio = (luminance(darkestCell) + 0.05) / (luminance(rgb(tokenValue("--ink"))) + 0.05);
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
   });
 });
 

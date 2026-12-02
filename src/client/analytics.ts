@@ -104,6 +104,8 @@ export interface YoyChartModel {
   current: number[];
   prior: number[];
   maxCents: number;
+  // False until some prior-year month has gifts; the overlay is not drawn before then.
+  hasPrior: boolean;
 }
 
 // Current vs prior-year overlay on a shared scale for the YoY line chart.
@@ -113,8 +115,15 @@ export function yoyChartModel(series: AnalyticsYoyPoint[]): YoyChartModel {
     months: series.map((point) => point.month),
     current: series.map((point) => point.currentCents),
     prior: series.map((point) => point.priorCents),
-    maxCents
+    maxCents,
+    hasPrior: series.some((point) => point.priorCents > 0)
   };
+}
+
+// Cohort and heatmap cells mix the chart color into the surface by this percentage. A
+// 0-100 share tops out at 60% so the dark figure printed on the darkest cell stays legible.
+export function sequentialFillPct(share: number): number {
+  return Math.round(share * 0.6);
 }
 
 // The giving series shown for a gift-type filter. "Todos" is the full monthly total;
