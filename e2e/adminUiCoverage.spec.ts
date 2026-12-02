@@ -313,6 +313,7 @@ function analyticsWithData() {
     range: { from: "2026-06-01", to: "2026-08-09" },
     environment: "00",
     hasData: true,
+    donorDetail: true,
     giving: {
       monthly: months.map((month) => ({ ...month, averageCents: Math.round(month.totalCents / month.count) })),
       weekly: [
@@ -387,6 +388,42 @@ test("shows one Analítica section at a time and reveals exact chart values on k
   await expect(heatmap.getByRole("columnheader", { name: "20", exact: true })).toBeVisible();
   await expect(heatmap.getByRole("columnheader", { name: "7", exact: true })).toHaveCount(0);
   await expect(heatmap.getByRole("columnheader", { name: "21", exact: true })).toHaveCount(0);
+});
+
+test("shows donor names in Analítica only when the API sends donor detail", async ({ page }) => {
+  let donorDetail = false;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/analytics") return false;
+    const analytics = analyticsWithData();
+    const donor = { donorName: "Donante Ejemplo", donorEmail: "donante@example.org", totalCents: 50000 };
+    await fulfillJson(route, {
+      analytics: {
+        ...analytics,
+        donorDetail,
+        giving: { ...analytics.giving, topDonors: donorDetail ? [{ ...donor, count: 4 }] : [] },
+        lapsed: { count: 1, donors: donorDetail ? [{ ...donor, lastGiftAt: "2026-06-02T18:00:00.000Z" }] : [] }
+      }
+    });
+    return true;
+  });
+  await openView(page, "Analítica");
+  const sections = page.getByRole("tablist", { name: "Secciones de analítica" });
+  const topDonors = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Top 10 donantes recurrentes" }) });
+  const lapsed = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Donantes inactivos" }) });
+
+  await expect(topDonors).toContainText("Los nombres de donantes son visibles solo para administradores.");
+  await expect(topDonors.getByRole("table")).toHaveCount(0);
+  await sections.getByRole("tab", { name: "Análisis profundo" }).click();
+  await expect(lapsed.locator("dd")).toHaveText("1");
+  await expect(lapsed).toContainText("Los nombres de donantes son visibles solo para administradores.");
+  await expect(lapsed.getByRole("table")).toHaveCount(0);
+
+  donorDetail = true;
+  await page.reload();
+  await openView(page, "Analítica");
+  await expect(topDonors.getByRole("table")).toContainText("Donante Ejemplo");
+  await sections.getByRole("tab", { name: "Análisis profundo" }).click();
+  await expect(lapsed.getByRole("table")).toContainText("donante@example.org");
 });
 
 test("edits Salvadoran and U.S. email templates separately while identifying the fixed U.S. PDFs", async ({ page }) => {

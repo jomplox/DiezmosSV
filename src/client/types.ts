@@ -465,6 +465,7 @@ export interface AnalyticsResponse {
   range: { from: string; to: string };
   environment: "00" | "01" | null;
   hasData: boolean;
+  donorDetail: boolean;
   giving: {
     monthly: AnalyticsMonthlyPoint[];
     weekly: AnalyticsWeeklyPoint[];

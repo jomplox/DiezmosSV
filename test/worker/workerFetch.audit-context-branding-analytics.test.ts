@@ -972,6 +972,40 @@ describe("analytics endpoint (Wompi lane)", () => {
     expect(JSON.stringify(analytics.giving.topDonors)).not.toContain("numero_control");
   });
 
+  it.each([
+    ["VIEWER", false],
+    ["OPERATOR", false],
+    ["ADMIN", true],
+    ["OWNER", true]
+  ] as const)("shows donor names in analytics to %s: %s", async (role, visible) => {
+    const db = new InMemoryD1();
+    db.sessionUser = { id: "user_role", email: "panel@example.org", name: "Panel", role };
+    db.documents.push(
+      testDocument({
+        id: "doc_wompi",
+        wompi_event_id: "wompi_lane",
+        environment: "00",
+        status: "ACCEPTED",
+        donor_email: "lane@example.org",
+        donor_name: "Lane Donor",
+        amount_cents: 5000,
+        issued_at: "2026-06-10T18:00:00.000Z",
+        accepted_at: "2026-06-10T18:00:20.000Z"
+      })
+    );
+    const response = await worker.fetch(
+      new Request("https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00", {
+        headers: { Authorization: "Bearer test-token" }
+      }),
+      env(db)
+    );
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect((JSON.parse(text) as { analytics: { donorDetail: boolean } }).analytics.donorDetail).toBe(visible);
+    expect(text.includes("lane@example.org")).toBe(visible);
+    expect(text.includes("Lane Donor")).toBe(visible);
+  });
+
   it("returns 422 before materializing more than ten thousand analytics rows", async () => {
     const db = new InMemoryD1();
     db.sessionUser = {
