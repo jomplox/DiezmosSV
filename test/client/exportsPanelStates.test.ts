@@ -5,7 +5,10 @@ import {
   AnnualCertificatePanel,
   BackupsPanel,
   ExportPanel,
-  StripeAnnualStatementPanel
+  StripeAnnualStatementPanel,
+  certificatePreviewPath,
+  statementCursorOptions,
+  stripeStatementPreviewPath
 } from "../../src/client/exportsPanel";
 
 const noop = async () => {};
@@ -148,5 +151,16 @@ describe("Exportar copy and controls", () => {
     const markup = renderToStaticMarkup(createElement(StripeAnnualStatementPanel, { ...annualProps, preview: null }));
     expect(markup).toContain("Es una constancia 501(c)(3) de EE. UU.; no es un expediente CDE salvadoreño.");
     expect(markup).not.toContain("acknowledgment");
+  });
+});
+
+describe("statement list requests", () => {
+  it("sends the continuation cursor, a donor's email or name, in a header and never in the URL", () => {
+    expect(certificatePreviewPath("2026", " ana ")).toBe("/api/certificates/annual?year=2026&q=ana");
+    expect(stripeStatementPreviewPath("2026", "")).toBe("/api/statements/stripe/annual?year=2026");
+    expect(statementCursorOptions("ana@example.org")).toEqual({ headers: { "X-Statement-After": "ana%40example.org" } });
+    // A donor without an email is keyed by name, which a header cannot carry unencoded.
+    expect(statementCursorOptions("José Álvarez")).toEqual({ headers: { "X-Statement-After": "Jos%C3%A9%20%C3%81lvarez" } });
+    expect(statementCursorOptions(null)).toEqual({});
   });
 });

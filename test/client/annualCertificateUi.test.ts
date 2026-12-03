@@ -69,7 +69,10 @@ describe("annual certificate UI contract", () => {
     expect(appSource).toContain('placeholder="Buscar donante o correo"');
     // Debounced search state threaded into the preview endpoint via q.
     expect(appSource).toContain("debouncedCertificateSearch");
-    expect(appSource).toContain("certificatePreviewPath(request.year, request.search, request.cursor)");
+    expect(appSource).toContain("certificatePreviewPath(request.year, request.search)");
+    expect(appSource).toContain("statementCursorOptions(request.cursor)");
+    // The cursor is a recipient key: no request URL may carry it.
+    expect(appSource).not.toContain("&after=");
     expect(appSource).toContain("&q=${encodeURIComponent(trimmed)}");
     expect(appSource).toContain("Ver más donantes");
     expect(appSource).toContain("setCertificatePreviewCursor(null)");

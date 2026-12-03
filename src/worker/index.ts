@@ -3399,17 +3399,38 @@ async function handleContactsExport(ctx: ApiRouteContext): Promise<Response> {
   });
 }
 
+// The continuation cursor of the two statement lists is a recipient key: a donor's email
+// or name. It travels percent-encoded in this header and is refused in the URL, because a
+// URL is written to request logs and CSP reports. Null when there is no cursor, undefined
+// when it is malformed or arrived in the URL.
+const STATEMENT_CURSOR_HEADER = "X-Statement-After";
+
+function statementCursor(ctx: ApiRouteContext): string | null | undefined {
+  if (ctx.url.searchParams.has("after")) return undefined;
+  const encoded = ctx.request.headers.get(STATEMENT_CURSOR_HEADER);
+  if (encoded === null) return null;
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return undefined;
+  }
+}
+
 async function handleAnnualCertificatePreview(ctx: ApiRouteContext): Promise<Response> {
   const yearParam = ctx.url.searchParams.get("year");
   const yearError = certificateYearError(yearParam, new Date());
   if (yearError) {
     return jsonResponse({ error: "invalid_certificate_year", message: yearError }, { status: 400 });
   }
+  const after = statementCursor(ctx);
+  if (after === undefined) {
+    return jsonResponse({ error: "invalid_certificate_cursor" }, { status: 400 });
+  }
   return jsonResponse(await buildAnnualCertificatePreview(
     ctx.repo,
     Number(yearParam),
     ctx.url.searchParams.get("q"),
-    ctx.url.searchParams.get("after")
+    after
   ));
 }
 
@@ -3515,8 +3536,8 @@ async function handleStripeAnnualStatementPreview(ctx: ApiRouteContext): Promise
   if (yearError) {
     return jsonResponse({ error: "invalid_stripe_annual_statement_year", message: yearError }, { status: 400 });
   }
-  const afterParam = ctx.url.searchParams.get("after");
-  if (afterParam !== null && !stripeAnnualStatementParameter(afterParam)) {
+  const afterParam = statementCursor(ctx);
+  if (afterParam === undefined || (afterParam !== null && !stripeAnnualStatementParameter(afterParam))) {
     return jsonResponse({ error: "invalid_stripe_annual_statement_cursor" }, { status: 400 });
   }
   const searchParam = ctx.url.searchParams.get("q");

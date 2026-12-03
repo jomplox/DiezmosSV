@@ -141,8 +141,8 @@ describe("annual donor certificates", () => {
     expect(first.nextCursor).toBe("preview049@example.org");
 
     const secondResponse = await worker.fetch(
-      new Request(`https://example.org/api/certificates/annual?year=2025&after=${encodeURIComponent(first.nextCursor!)}`, {
-        headers: { Authorization: "Bearer test-token" }
+      new Request("https://example.org/api/certificates/annual?year=2025", {
+        headers: { Authorization: "Bearer test-token", "X-Statement-After": encodeURIComponent(first.nextCursor!) }
       }),
       env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
@@ -151,6 +151,30 @@ describe("annual donor certificates", () => {
     expect(second.hasMore).toBe(false);
     expect(second.nextCursor).toBeNull();
     expect(second.donors.map((donor) => donor.groupKey)).not.toContain(first.nextCursor);
+  });
+
+  it("refuses a continuation cursor in the URL, where a donor's email would be logged", async () => {
+    const db = new InMemoryD1();
+    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const workerEnv = env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) });
+
+    const inUrl = await worker.fetch(
+      new Request("https://example.org/api/certificates/annual?year=2025&after=ana%40example.org", {
+        headers: { Authorization: "Bearer test-token" }
+      }),
+      workerEnv
+    );
+    expect(inUrl.status).toBe(400);
+    await expect(inUrl.json()).resolves.toMatchObject({ error: "invalid_certificate_cursor" });
+
+    const malformed = await worker.fetch(
+      new Request("https://example.org/api/certificates/annual?year=2025", {
+        headers: { Authorization: "Bearer test-token", "X-Statement-After": "%E0%A4%A" }
+      }),
+      workerEnv
+    );
+    expect(malformed.status).toBe(400);
+    await expect(malformed.json()).resolves.toMatchObject({ error: "invalid_certificate_cursor" });
   });
 
   it("rejects future years", async () => {

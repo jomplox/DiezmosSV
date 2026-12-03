@@ -55,12 +55,23 @@ describe("Stripe annual statement routes", () => {
     expect(invalidYear.status).toBe(400);
 
     const invalidCursor = await worker.fetch(
-      new Request(`https://example.org/api/statements/stripe/annual?year=2025&after=${"x".repeat(321)}`, {
-        headers: { Authorization: "Bearer test-token" }
+      new Request("https://example.org/api/statements/stripe/annual?year=2025", {
+        headers: { Authorization: "Bearer test-token", "X-Statement-After": "x".repeat(321) }
       }),
       workerEnv
     );
     expect(invalidCursor.status).toBe(400);
+    await expect(invalidCursor.json()).resolves.toMatchObject({ error: "invalid_stripe_annual_statement_cursor" });
+
+    // A cursor is a donor key (an email); in the URL it would be written to request logs.
+    const cursorInUrl = await worker.fetch(
+      new Request("https://example.org/api/statements/stripe/annual?year=2025&after=ana%40example.org", {
+        headers: { Authorization: "Bearer test-token" }
+      }),
+      workerEnv
+    );
+    expect(cursorInUrl.status).toBe(400);
+    await expect(cursorInUrl.json()).resolves.toMatchObject({ error: "invalid_stripe_annual_statement_cursor" });
 
     const invalidBody = await worker.fetch(
       new Request("https://example.org/api/statements/stripe/annual/send?year=2025", {

@@ -344,19 +344,23 @@ export function contactsPeriodRange(period: ContactsPeriod, from: string, to: st
 }
 
 // Preview endpoint path for a bounded recipient page. Search and continuation are
-// independent inputs; changing the search starts again without `after`.
-export function certificatePreviewPath(year: string, search: string, after?: string | null): string {
+// independent inputs; changing the search starts again without a cursor.
+export function certificatePreviewPath(year: string, search: string): string {
   const trimmed = search.trim();
   const searchParam = trimmed ? `&q=${encodeURIComponent(trimmed)}` : "";
-  const afterParam = after ? `&after=${encodeURIComponent(after)}` : "";
-  return `/api/certificates/annual?year=${year}${searchParam}${afterParam}`;
+  return `/api/certificates/annual?year=${year}${searchParam}`;
 }
 
-export function stripeStatementPreviewPath(year: string, search: string, after?: string | null): string {
+export function stripeStatementPreviewPath(year: string, search: string): string {
   const trimmed = search.trim();
   const searchParam = trimmed ? `&q=${encodeURIComponent(trimmed)}` : "";
-  const afterParam = after ? `&after=${encodeURIComponent(after)}` : "";
-  return `/api/statements/stripe/annual?year=${year}${searchParam}${afterParam}`;
+  return `/api/statements/stripe/annual?year=${year}${searchParam}`;
+}
+
+// The continuation cursor is a recipient key, a donor's email or name. It goes in a
+// header, percent-encoded, and never in the URL: a URL is written to request logs.
+export function statementCursorOptions(after?: string | null): { headers?: Record<string, string> } {
+  return after ? { headers: { "X-Statement-After": encodeURIComponent(after) } } : {};
 }
 
 export function StripeAnnualStatementPanel({
