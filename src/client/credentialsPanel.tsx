@@ -14,6 +14,7 @@ import {
   X
 } from "lucide-react";
 import { type FormEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { EmailTemplateBodyPreview } from "./EmailTemplateBodyPreview";
 import {
   STRIPE_US_LEGAL_NAME_MAX_LENGTH,
   STRIPE_US_MAILING_ADDRESS_LINE_MAX_LENGTH,
@@ -49,6 +50,7 @@ import {
   credentialSettingsSections
 } from "./credentialSettings";
 import { environmentLabel, userFacingErrorMessage } from "./displayText";
+import { formatCents } from "../shared/money";
 import {
   CAT012_DEPARTMENTS,
   CAT014_UNITS,
@@ -579,7 +581,7 @@ export function CredentialsPanel({
                                   : "Constancia original"}
                             </strong>
                             <small>
-                              Estado {acknowledgment.status} · código {acknowledgment.failureCode} · neto ${(acknowledgment.netAmountCents / 100).toFixed(2)} USD
+                              Estado {acknowledgment.status} · código {acknowledgment.failureCode} · neto {formatCents(acknowledgment.netAmountCents)} USD
                             </small>
                             <div className="stripe-rotation-actions">
                               <button
@@ -1481,6 +1483,7 @@ function EmailTemplateBodyEditor({
         placeholder={placeholder}
       />
       <small className="email-template-format-help">Formato: **negrita**, *cursiva*, ++subrayado++ y &gt; cita.</small>
+      <EmailTemplateBodyPreview bodyText={value} templateLabel={templateLabel} />
     </div>
   );
 }

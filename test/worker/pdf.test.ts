@@ -84,8 +84,21 @@ describe("DTE PDF rendering", () => {
     expect(record.plain_json).toBe(originalJson);
   });
 
-  it("versions the black currency renderer as PDF evidence v4", () => {
-    expect(DTE_PDF_RENDERER_VERSION).toBe("cde-pdf:v5");
+  it("versions the shrink-to-fit party address renderer as PDF evidence v7", () => {
+    expect(DTE_PDF_RENDERER_VERSION).toBe("cde-pdf:v7");
+  });
+
+  it("prints amounts of $1,000 and more with a thousands separator", async () => {
+    const record = testDocument();
+    const plain = JSON.parse(record.plain_json) as Record<string, any>;
+    plain.cuerpoDocumento[0].valorUni = 1500;
+    plain.cuerpoDocumento[0].valor = 1500;
+    plain.resumen.valorTotal = 1500;
+    plain.resumen.pagos[0].montoPago = 1500;
+    record.plain_json = JSON.stringify(plain);
+    const text = await renderToText(record);
+    expect(text).toContain("1,500.00");
+    expect(text).not.toContain("1500.00");
   });
 
   it("renders the currency code in black like the surrounding label", async () => {
@@ -172,6 +185,30 @@ describe("DTE PDF rendering", () => {
       (line) => line.includes("COL 1") && line.includes("AYUTUXTEPEQUE") && line.includes("SAN SALVADOR")
     );
     expect(receptorLine.length).toBeGreaterThan(0);
+  });
+
+  it("keeps the receptor phone and correo visible when a long address fills the box", async () => {
+    // The receptor box clamps at 3 rendered lines. A long complemento plus its geography
+    // labels fills them at the normal size, and the clamp cut the line right after the
+    // phone, so the donor's correo never printed.
+    const document = withReceptor(testDocument(), {
+      direccion: {
+        departamento: "06",
+        municipio: "23",
+        distrito: "14",
+        complemento: "Entre Calle Ejemplo Norte y 21 Calle Poniente, 29 Avenida Ejemplo 1127, San Salvador"
+      },
+      telefono: "70000009",
+      correo: "donante.largo@example.com"
+    });
+
+    const text = await renderToText(document);
+
+    expect(text).toContain("donante.largo@example.com");
+    expect(text).toContain("70000009");
+    expect(text).toContain("29 AVENIDA EJEMPLO 1127");
+    expect(text).toContain("SAN SALVADOR CENTRO");
+    expect(text).not.toContain("…");
   });
 
   it("renders a foreign receptor address as complemento + CAT-020 country, without the 00-code labels", async () => {

@@ -51,6 +51,7 @@ por correo — todo desde un solo Worker.
 - [Referencia de configuración](#-referencia-de-configuración)
 - [Seguridad](#-seguridad)
 - [Webhook de Wompi](#-webhook-de-wompi)
+- [Alternativa n1co](#-alternativa-n1co)
 - [Donaciones en línea (/donar)](#-donaciones-en-línea-donar)
 - [Panel de administración y roles](#-panel-de-administración-y-roles)
 - [Ciclo de vida del documento](#-ciclo-de-vida-del-documento)
@@ -141,7 +142,9 @@ La página pública `/donar` abre con una portada de dos puertas: **El Salvador 
 formulario fiscal SV (Wompi + CDE), y **EE. UU.** usa por defecto Stripe Embedded Checkout en español y dentro de la misma página sobre la
 cuenta 501(c)(3) estadounidense para entregas únicas o mensuales. Cuando el build del ambiente tiene un
 mapeo explícito de fondos para Diezmo/Ofrenda, el donante puede desmontar Stripe y usar el formulario
-existente de Givebutter en inglés (`?ruta=sv` / `?ruta=eeuu` enlaza directo a una puerta). Toda la
+existente de Givebutter en inglés (`?ruta=sv` / `?ruta=eeuu` enlaza directo a una puerta). En la puerta SV, el formulario embebido
+de Wompi sigue siendo el predeterminado y los donantes que ya están en el ecosistema n1co pueden
+elegir la página alojada de n1co ([Alternativa n1co](#-alternativa-n1co)). Toda la
 interfaz web (páginas del donante y panel de administración) usa **Gotham**, autoalojada como woff2
 del subconjunto latino en `src/client/fonts/` — los OTF licenciados nunca se versionan; solo se
 versionan los subconjuntos woff2 generados.
@@ -156,7 +159,7 @@ versionan los subconjuntos woff2 generados.
 | **D1** | `DB` | Eventos de Wompi, documentos DTE, eventos firmados, tokens, usuarios, sesiones, bitácora de auditoría, periodos de contingencia y configuración de la aplicación. |
 | **Queues** | `ISSUANCE_QUEUE` → `diezmossv-local-issuance-example` (+ `-dlq`) | Emisión asíncrona (lotes ≤ 10, hasta 3 reintentos) para tres tipos de mensaje: un webhook aprobado de Wompi, un CDE avanzado emitido a mano y una corrección fiscal — cada uno identificado por su propio token de propiedad, y un mensaje que no lleve ninguno se rechaza de plano. Los mensajes que agotan los reintentos caen en una cola de mensajes fallidos que audita y alerta por cada uno. |
 | **R2** | `ARCHIVE` → `diezmossv-<env>-archive-example` | Bucket de la exportación mensual de retención legal (instantáneas NDJSON + manifiesto SHA-256), más los objetos del logo de marca (`branding/logo`, `branding/donor-logo`). |
-| **Cron Triggers** | `*/15 * * * *` · `0 9 1 * *` | Cada 15 min, diez barridos protegidos de forma independiente: limpieza de claims vencidos de login/límite de tasa, reintento de transmisión diferida, reintento de finalización posterior a la aceptación, reintento de finalización de Wompi aceptado, barrido de eventos previos al CDE estancados, recuperación de correcciones fiscales estancadas, conciliación de webhooks no recibidos contra la API de enlaces de pago de Wompi, expiración de intentos de donación + desactivación del enlace de Wompi, y la revisión de vencimiento del certificado del firmador. Un barrido que falle nunca aborta el ciclo. Mensual (09:00 UTC del día 1): exportación de retención a R2. |
+| **Cron Triggers** | `*/15 * * * *` · `0 9 1 * *` | Cada 15 min, once barridos protegidos de forma independiente: limpieza de claims vencidos de login/límite de tasa, reintento de transmisión diferida, reintento de finalización posterior a la aceptación, reintento de finalización de Wompi aceptado, barrido de eventos previos al CDE estancados, recuperación de correcciones fiscales estancadas, conciliación de webhooks no recibidos contra la API de enlaces de pago de Wompi, conciliación de callbacks no recibidos contra la API de órdenes de n1co, expiración de intentos de donación + desactivación del enlace de Wompi, y la revisión de vencimiento del certificado del firmador. Un barrido que falle nunca aborta el ciclo. Mensual (09:00 UTC del día 1): exportación de retención a R2. |
 | **Activos estáticos** | `ASSETS` → `./dist/client` | Panel de administración de React servido desde el Worker con fallback de SPA. |
 
 `compatibility_date = 2026-06-02` con `nodejs_compat` habilitado para las operaciones de criptografía.
@@ -208,7 +211,7 @@ DiezmosSV/
 │   ├── client/                 # Panel React + Vite, /donar, fuentes, recursos
 │   └── shared/                 # Catálogos · DUI · NIT · ventanas legales · política de contraseñas
 │                               # correcciones fiscales · entrega · montos · correo
-├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0047)
+├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0048)
 ├── DTE/svfe-json-schemas/      # Esquemas JSON de MH para validación
 ├── docs/                       # Despliegue/UAT · manual del operador · restauración de retención
 │                               # cutover/conciliación de claims fiscales · recuperación previa al CDE
@@ -449,6 +452,8 @@ node scripts/run-private-wrangler.mjs secret put STRIPE_US_WEBSITE --env staging
 node scripts/run-private-wrangler.mjs secret put STRIPE_US_MAILING_ADDRESS --env staging
 node scripts/run-private-wrangler.mjs secret put STRIPE_US_SIGNER_NAME --env staging
 node scripts/run-private-wrangler.mjs secret put STRIPE_US_SIGNER_TITLE --env staging
+node scripts/run-private-wrangler.mjs secret put N1CO_CHECKOUT_SECRET_KEY --env staging   # opcional: llave sandbox de n1co
+node scripts/run-private-wrangler.mjs secret put N1CO_WEBHOOK_SECRET --env staging   # opcional: secreto sandbox del webhook de n1co
 
 # Migre y despliegue con los scripts de npm, que usan la misma envoltura privada.
 npm run cf:migrate:staging
@@ -523,6 +528,8 @@ node scripts/run-private-wrangler.mjs secret put EMAIL_PROVIDER_URL --env produc
 node scripts/run-private-wrangler.mjs secret put EMAIL_API_KEY --env production   # token opcional del proveedor alternativo
 node scripts/run-private-wrangler.mjs secret put EMAIL_FROM --env production
 node scripts/run-private-wrangler.mjs secret put EMISOR_CONFIG_JSON --env production
+node scripts/run-private-wrangler.mjs secret put N1CO_CHECKOUT_SECRET_KEY --env production   # opcional: llave de producción de n1co
+node scripts/run-private-wrangler.mjs secret put N1CO_WEBHOOK_SECRET --env production   # opcional: secreto de producción del webhook de n1co
 
 # Verifique la marca primero: es de solo lectura, así que una regresión falla la ventana
 # antes de que la migración haya escrito nada. Ambos pasos remotos se niegan a correr fuera
@@ -539,6 +546,13 @@ unset DIEZMOSSV_DEPLOY_CONFIG
 
 La verificación explícita de marca y el build privado anterior son preflights útiles para el operador;
 el comando protegido `cf:deploy:prod` repite ambos antes de su despliegue privado con Wrangler.
+
+Ambos comandos de despliegue publican en dos pasos. Suben el build como una versión del Worker
+que no recibe tráfico, esperan dos minutos y solo entonces ejecutan el despliegue con Wrangler.
+El almacén de archivos estáticos de Cloudflare es de consistencia eventual: un archivo nuevo
+puede tardar un minuto o más en poder leerse en otras ubicaciones de la red, y una publicación
+que entra en vivo antes responde las solicitudes de su CSS o JavaScript nuevo con un 500 vacío.
+Cada despliegue tarda unos dos minutos más.
 
 **Solo para el primer despliegue de producción.** La guarda de marca compara el logo del donante
 del despliegue *en ejecución*, así que no puede pasar antes de que exista un despliegue de
@@ -576,6 +590,7 @@ del repositorio seleccionado por `DIEZMOSSV_ENV_FILE`:
 |---|---|
 | `WOMPI_API_SECRET` | Secreto HMAC usado para verificar el `wompi_hash` de los webhooks entrantes. |
 | `WOMPI_CLIENT_ID` / `WOMPI_CLIENT_SECRET` | Credenciales de cliente OAuth usadas para generar los enlaces de pago de Wompi de un solo uso y solo con tarjeta que están detrás de `/donar`, y para releer un enlace durante la conciliación de webhooks no recibidos. Obténgalas en el panel de comercios de Wompi bajo **Datos del negocio**. El flujo heredado de enlace de pago estático no las necesita. |
+| `N1CO_CHECKOUT_SECRET_KEY` / `N1CO_WEBHOOK_SECRET` | Opcionales. La llave de la API CheckoutLink de n1co (genera el enlace de n1co y relee las órdenes) y el secreto HMAC del webhook. Configure ambos para ofrecer la [alternativa n1co](#-alternativa-n1co) en `/donar`; staging usa valores sandbox y producción valores de producción. |
 | `BOOTSTRAP_OWNER_TOKEN` | Secreto de configuración de un solo uso exigido por `/api/auth/bootstrap-owner` antes de que exista el primer owner. Debe generarse a partir de 32 bytes aleatorios y tener el formato `bt_` más 43 caracteres base64url. Rótelo o elimínelo una vez que la cuenta owner exista. |
 | `CLOUDFLARE_ACCOUNT_ID` | Cuenta de Cloudflare destino que usa la interfaz de credenciales exclusiva de OWNER al guardar secretos del Worker. |
 | `CLOUDFLARE_API_TOKEN` | Token de API de Cloudflare con alcance acotado que usa la interfaz de credenciales exclusiva de OWNER para llamar al endpoint de actualización masiva de secretos del Worker. |
@@ -721,6 +736,83 @@ deduplicación que atraviesa un webhook real — registrado como `WOMPI_RECONCIL
 `source: payment_link_api`. Como el id numérico del enlace de pago es una llave de deduplicación
 única, un webhook que llegue *después* de la conciliación no puede producir un segundo CDE. El barrido
 se desactiva con `MOCK_EXTERNAL_SERVICES = "true"`.
+
+---
+
+## 🟢 Alternativa n1co
+
+En la puerta SV, el Paso 3 mantiene el formulario embebido de Wompi como opción predeterminada. Debajo,
+los donantes que ya usan n1co ven una pequeña opción **Diezmar con n1co / Ofrendar con n1co** (con la
+forma de la opción Givebutter de EE. UU.) que carga la página alojada de n1co en lugar de Wompi en el
+Paso 3. Ambos carriles terminan en el mismo CDE: n1co nunca emite un DTE propio.
+
+La opción solo se ofrece cuando el Worker tiene `N1CO_CHECKOUT_SECRET_KEY` y `N1CO_WEBHOOK_SECRET`
+(o corre con `MOCK_EXTERNAL_SERVICES = "true"`). Omita ambos para ocultarla.
+
+**Entregas sobre el límite de Wompi.** El límite comercial de Wompi es de $1,000.00 por transacción
+(`WOMPI_MAX_AMOUNT_CENTS` en `src/worker/services/donations.ts`); n1co permite hasta $20,000.00, el
+máximo de la puerta SV. Una creación completa por más de $1,000.00 no genera ningún enlace de Wompi: el
+intento nace en n1co y el Paso 3 muestra solo la opción n1co, bajo "Para entregas mayores a $1,000.00,
+complete su entrega de forma segura con n1co." Sin n1co configurado, ese monto se rechaza al ingresar
+con `400 invalid_amount` ($1.00–$1,000.00). La creación en borrador siempre genera Wompi, por lo que
+mantiene el límite de $1,000.00.
+
+**Orden n1co preparada.** Cada intento de Wompi también obtiene su orden n1co generada en segundo plano
+(`prepareN1coLink`, ejecutado con `waitUntil`), igual que se pregenera el enlace de Wompi, de modo que
+elegir n1co solo desactiva Wompi y cambia el proveedor. La orden preparada se guarda en la fila pero
+nunca llega al donante: el webhook, la vinculación del cobro y la conciliación la ignoran hasta el
+cambio, y vence con el intento. Si la preparación falla, el cambio la genera en el momento; si ambos
+compiten, el cambio conserva la orden ya guardada. El costo es una orden n1co sin cobrar por cada
+entrega SV en el panel de n1co. La API de n1co no acepta datos del comprador, así que el nombre, correo
+y teléfono del donante no se pueden prellenar; la entrega viaja como una línea llamada "Diezmo" u
+"Ofrenda", con el logo del donante como imagen cuando hay uno cargado.
+
+**Embebido en el Paso 3.** La página alojada de n1co no impone restricciones de enmarcado, así que se
+carga en un iframe en el Paso 3 igual que el formulario de Wompi, con el mismo enlace "¿Problemas con
+el formulario? Continúe aquí" para abrirla en una pestaña nueva. n1co termina navegando su propio
+marco hacia la URL de éxito o de cancelación, por lo que las páginas del donante (`/` y
+`/donar/gracias`) responden con `frame-ancestors 'self'` y `X-Frame-Options: SAMEORIGIN`; todo otro
+documento sigue rechazando el enmarcado por completo. Dentro del marco, la página de agradecimiento
+avisa a la página principal de una entrega verificada, y la página del donante se recarga a sí misma en
+el nivel superior para que el sitio nunca quede anidado dentro de sí mismo. El sondeo de estado del
+Paso 3 suele mostrar el agradecimiento antes de que la página de éxito de n1co termine su cuenta
+regresiva.
+
+**Cambio de un intento.** `POST /api/donations/intent/{id}/n1co` genera un CheckoutLink de n1co por el
+monto exacto del intento (`orderReference` = el id del intento; el éxito regresa a `/donar/gracias` y la
+cancelación a `/donar?ruta=sv`; el enlace vence con el intento, entre 5 y 60 minutos). Solo entonces
+desactiva el enlace de Wompi del intento y lo vuelve a leer: si Wompi ya recibió la entrega, el cambio
+se rechaza con `409 intent_already_paid`. Un trigger de D1 hace el cambio de una sola vía
+(`WOMPI → N1CO`, solo intentos sin entrega recibida), y una transacción tardía de Wompi sobre un
+intento cambiado queda en cuarentena, no se emite.
+
+**Ambiente.** El despliegue selecciona el ambiente de n1co: `production` habla con `api-pay.n1co.shop`
+y cualquier otro despliegue con el sandbox (`api-pay-sandbox.n1co.shop`). El `EsProductiva` resultante
+determina el `ambiente` de MH y la misma cuarentena por despliegue que Wompi, así que staging nunca
+puede recibir una entrega real por n1co.
+
+**Webhook.** En el portal de n1co, apunte el webhook a:
+
+```text
+https://YOUR_WORKER_DOMAIN/webhooks/n1co
+```
+
+El cuerpo debe traer un `X-H4B-Hmac-Sha256` válido (HMAC-SHA256 en Base64 del cuerpo crudo, con la
+llave `N1CO_WEBHOOK_SECRET`). El webhook es solo una señal: el Worker vuelve a leer la orden por la API
+autenticada y emite solo cuando la orden está `PAID`/`FINALIZED`, en USD y por el monto exacto del
+intento. Una orden que no coincide se audita como `N1CO_ORDER_REJECTED` y nunca se emite. Las órdenes
+aceptadas entran al pipeline de Wompi como un payload canónico marcado `Proveedor: "N1CO"`,
+deduplicado por `IdTransaccion = n1co-<orderId>` y auditado como `N1CO_RECEIVED` / `N1CO_DUPLICATE`.
+
+**Cuando el webhook nunca llega.** El cron de 15 minutos vuelve a leer los intentos n1co sin resolver de
+los últimos 7 días (cada uno como máximo cada 10 minutos) y reproduce una orden con entrega recibida
+por el mismo ingreso, auditada como `N1CO_RECONCILED`. La consulta de estado del donante también revisa
+la orden, como máximo una vez cada 20 segundos.
+
+**Protección contra bots.** Si el dominio propio del Worker está en una zona que desafía el tráfico que
+no viene de un navegador, agregue en el panel de Cloudflare una regla WAF de omisión para
+`POST /webhooks/n1co`. n1co no publica sus IP de origen, así que una lista de IP permitidas no es
+opción. Sin la regla, la conciliación igual registra cada entrega recibida, solo que más tarde.
 
 ---
 
@@ -897,14 +989,12 @@ verdad sobre el monto siempre viene de Wompi: si el monto del webhook difiere de
 tubería registra una entrada de auditoría `DONATION_INTENT_AMOUNT_MISMATCH` y correlaciona de todos
 modos, usando el monto del webhook en el CDE. Un intento `COMPLETED` nunca correlaciona dos veces.
 
-**Visibilidad en el panel** — la vista **Exportar** lista las últimas 50 donaciones en línea (estado,
-tipo, monto, donante, fecha y el `numero de control` emitido para las completadas). La consulta usa
-una lista blanca estricta de columnas: el documento del donante, su correo, la IP del cliente y las URL
-de los enlaces de pago de Wompi nunca se envían al navegador, porque nada los renderiza. La columna
-**donante** se une desde el `donor_name` del CDE emitido (que vino del webhook), así que solo se
-muestra para los intentos **COMPLETED** — cualquier otro estado renderiza "—", ya que el intento en sí
-no lleva nombre. Un CDE producido a partir de un intento completado muestra la insignia **"Datos del
-donante verificados en el formulario de donación"** en su panel de detalle.
+**Visibilidad en el panel** — la vista **Donaciones** lista cada donación recibida por cualquiera de
+las dos puertas (vea la sección del panel más abajo), incluidas las del enlace de pago estático, que
+aparecen por su CDE. Solo aparecen los intentos pagados; los pendientes y vencidos son intentos
+abandonados, no donaciones. Los CDE emitidos a mano quedan solo en Documentos. Un CDE producido a partir de un intento completado
+muestra la insignia **"Datos del donante verificados en el formulario de donación"** en su panel de
+detalle.
 
 La finalización del borrador en `/datos` usa una capacidad de un solo uso de 256 bits, aparte,
 devuelta únicamente al asistente en memoria. D1 guarda su hash SHA-256 y lo borra atómicamente en la
@@ -930,8 +1020,17 @@ El panel de administración de React cubre documentos, donantes, fallos, el hist
 solo lectura, la bitácora de auditoría, la analítica de donaciones, la gestión de usuarios, las
 exportaciones, las acciones por documento (reenviar, reintentar, corrección fiscal, invalidación) y
 —para los owners— un espacio de trabajo **Configuración**. Ninguna operación queda solo en CLI. La
-navegación en español dice: Documentos, Donantes, Fallos, Contingencia, Auditoría, Analítica, Usuarios,
-Exportar, Configuración.
+navegación en español dice: Documentos, Donaciones, Donantes, Fallos, Contingencia, Auditoría, Analítica,
+Usuarios, Exportar, Configuración.
+
+- **Donaciones** es un solo registro de cada donación en línea, de ambas puertas, de la más reciente a
+  la más antigua. Cada fila lleva la marca 🇸🇻 **El Salvador** (Wompi; su comprobante es el CDE, con su
+  estado y `numero de control`, o *Comprobante pendiente* mientras se emite) o 🇺🇸 **EE. UU.** (Stripe;
+  su comprobante es el correo de agradecimiento, con su estado de envío y cualquier reembolso). El país
+  indica la entidad que recibió la donación, no el país de la tarjeta. Los dos carriles siguen en sus
+  propias tablas; `GET /api/donations` los une solo al leer. Busque por nombre, correo o número de
+  control, filtre por país y por día calendario de El Salvador, y pagine con **Cargar más** (cursor
+  keyset). **ADMIN** en adelante.
 
 - **Donantes** convierte los CDE aceptados en un registro de donantes. Los donantes se identifican por
   documento fiscal (tipo + número normalizado), con respaldo en el correo en minúsculas y luego en el
@@ -952,12 +1051,16 @@ Exportar, Configuración.
   aprobada se pierda en silencio.
 - **Analítica** grafica las tendencias del carril de Wompi (montos, conteos, mezcla diezmo/ofrenda)
   agrupadas en America/El_Salvador (UTC-6 fijo). Los CDE emitidos a mano (rápido/avanzado) se excluyen
-  **por diseño** — no llevan `wompi_event_id`. Las respuestas están acotadas por filas y por bytes,
+  de los gráficos **por diseño** — no llevan `wompi_event_id`. Los totales de cabecera cuentan todos los
+  canales (en línea, Stripe, emitidos a mano) frente al período anterior y al mismo período del año
+  anterior. Los nombres de donantes solo aparecen para `ADMIN` y `OWNER`. Una franja sobre
+  los totales indica si hay algo pendiente en **Fallos** (CDE con fallo, pagos sin CDE) y enlaza allí.
+  Las respuestas están acotadas por filas y por bytes,
   así que un rango de fechas excesivo le pide acotarlo en vez de fundir el Worker.
 - **Exportar** mantiene dos carriles legales: **El Salvador — CDE** conserva F960 y su dossier de CDE
   aceptados, mientras **EE. UU. — Stripe** previsualiza/envía la distinta **Constancia anual de
   donaciones — EE. UU.** desde entregas Stripe liquidadas. No es un documento fiscal salvadoreño. La
-  suite restante incluye las últimas 50 donaciones en línea, **Contactos para CRM** (exportación agregada de contactos de donantes para importar a un
+  suite restante incluye **Contactos para CRM** (exportación agregada de contactos de donantes para importar a un
   CRM) y **Respaldos mensuales** (explorar y verificar las instantáneas legales mensuales en R2,
   descargar un mes como ZIP de hasta 32 MiB).
 - **Configuración** está organizada en secciones: Ambiente, MH, Wompi, **Stripe EE. UU.**, **Notificaciones de Wompi**
@@ -969,12 +1072,12 @@ Exportar, Configuración.
 
 | Rol | Capacidades |
 |---|---|
-| `VIEWER` (Consulta) | Leer documentos, intentos de donación en línea, fallos de emisión previos al CDE, el historial de contingencia, la bitácora de auditoría y Analítica. |
-| `OPERATOR` (Operador) | Además: CDE rápido, reenviar correo, reintentar fallos (de CDE y previos al CDE), **correcciones fiscales y reemisión**, e iniciar una invalidación. |
-| `ADMIN` (Administrador) | Además: gestionar usuarios y roles, el explorador **Donantes** y su exportación CSV, y la suite **Exportar** — F960, constancias anuales, contactos para CRM, respaldos mensuales. |
+| `VIEWER` (Consulta) | Leer documentos, fallos de emisión previos al CDE, el historial de contingencia, la bitácora de auditoría y Analítica. |
+| `OPERATOR` (Operador) | Además: CDE rápido (en producción solo un owner puede emitirlo, y únicamente contra la referencia de su pago — canal, referencia y autorización — con un solo CDE vigente por pago), reenviar correo, reintentar fallos (de CDE y previos al CDE), **correcciones fiscales y reemisión**, e iniciar una invalidación. |
+| `ADMIN` (Administrador) | Además: gestionar usuarios y roles, el registro **Donaciones**, el explorador **Donantes** y su exportación CSV, y la suite **Exportar** — F960, constancias anuales, contactos para CRM, respaldos mensuales. |
 | `OWNER` (Propietario) | Además: el espacio de trabajo **Configuración** — credenciales, controles Stripe EE. UU. de secreto preparado, ambiente de emisión, plantillas de correo, ajustes de notificación de Wompi, marca (Marca), dirección de alertas y exportación de retención bajo demanda. Solo un owner puede otorgar el rol de owner o modificar a otro owner. |
 
-> La navegación se filtra por rol para **Donantes** y **Exportar** (ADMIN) y para **Configuración**
+> La navegación se filtra por rol para **Donaciones**, **Donantes** y **Exportar** (ADMIN) y para **Configuración**
 > (OWNER). **Usuarios** siempre está visible, pero su contenido está restringido a ADMIN: un usuario
 > de consulta o un operador que la abra ve un panel explicativo, no la lista de usuarios.
 
@@ -1075,7 +1178,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 ## 📚 Modelo de datos
 
 <details>
-<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0047)</strong></summary>
+<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0048)</strong></summary>
 
 <br/>
 
@@ -1092,11 +1195,11 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 | `document_sequences` | Contadores de número de control por ambiente/prefijo. Los avanza la tubería de emisión y, para las correcciones fiscales, un trigger de base de datos que incrementa el contador dentro de la misma transacción de la sentencia que hace la reserva y aborta salvo que mueva exactamente una fila. |
 | `email_deliveries` | Intentos de correo reclamados, evidencia de envío/resultado, IDs del proveedor y hashes de evidencia del PDF/JSON. |
 | `operational_alert_deliveries` | Claims por incidente y por destinatario para la entrega del correo de alerta. |
-| `stripe_checkout_sessions` | Intento de Checkout del carril estadounidense y estado saneado del proveedor, con cronologías monotónicas independientes de Checkout y suscripción. |
+| `stripe_checkout_sessions` | Intento de Checkout del carril estadounidense y estado saneado del proveedor, con cronologías monotónicas independientes de Checkout y suscripción, y marcas de incorporación para suscripciones mensuales heredadas de un sitio de donaciones retirado (0048). |
 | `stripe_webhook_events` | Cerca contra repeticiones de eventos Stripe firmados y resultado saneado del procesamiento; nunca conserva cuerpos crudos de webhook. |
 | `stripe_provider_recovery_reads` | Registros de admisión acotados y con concesión para lecturas públicas de recuperación de Session respaldadas por el proveedor. |
 | `stripe_invoice_settlements` | Evidencia independiente del orden de factura mensual, InvoicePayment pagado y método real no sensible; registra la entrega al validar la evidencia financiera y retiene la constancia hasta que converja la evidencia Charge firmada. |
-| `stripe_gifts` | Fuente de verdad de entregas estadounidenses liquidadas, incluido el tipo elegido por el donante, la clasificación no sensible del método realmente usado y el estado durable de reembolso/neto. |
+| `stripe_gifts` | Fuente de verdad de entregas estadounidenses liquidadas, incluido el tipo elegido por el donante, la clasificación no sensible del método realmente usado y el estado durable de reembolso/neto. Las entregas incorporadas al adoptar una suscripción heredada quedan marcadas con `acknowledgment_suppressed` y nunca reciben constancia. |
 | `stripe_acknowledgment_deliveries` | Evidencia inmutable y revisionada de acuses/correcciones inmediatas 501(c)(3) y resultados del proveedor. |
 | `stripe_annual_statement_deliveries` | Instantáneas inmutables de constancias anuales estadounidenses, linaje de revisiones, claims con concesión y resultados de envío. |
 | `stripe_retention_generations` | Libro interno y monotónico de pertenencia para exportaciones de retención Stripe acotadas y consistentes en sus referencias. Es metadato de restauración mantenido por triggers, no forma parte del payload archivado y se reconstruye automáticamente al restaurar las filas de Stripe. |

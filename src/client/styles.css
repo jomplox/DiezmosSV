@@ -94,6 +94,25 @@
   /* Card polish tokens lifted from the donor screens. */
   --card-radius: 14px;
   --card-shadow: 0 18px 48px rgba(0, 0, 0, 0.07);
+
+  /* Type and radius scale for the admin shell and Analítica. New admin rules read
+     these instead of adding another literal size. */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 16px;
+  --text-xl: 22px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Chart palette — INDEPENDENT of --accent, like the semantic palette: a black Marca
+     color must not turn every chart black. Soft is the second series of a stack, tint
+     a track fill, ink the text set on a tint. */
+  --chart-1: #2a78d6;
+  --chart-1-soft: color-mix(in srgb, var(--chart-1) 35%, white);
+  --chart-1-tint: color-mix(in srgb, var(--chart-1) 10%, white);
+  --chart-1-ink: color-mix(in srgb, var(--chart-1) 55%, black);
 }
 
 /* The inline bootstrap CSS lays out the public root invisibly during a cold load.
@@ -335,10 +354,11 @@ button:disabled {
   display: block;
   font-size: 17px;
   line-height: 1.1;
+  /* A long name without spaces wraps instead of running under the collapse button. */
+  overflow-wrap: anywhere;
 }
 
 .brand span,
-.profile span,
 header p,
 td span {
   color: var(--ink-muted);
@@ -347,14 +367,31 @@ td span {
 
 .sidebar nav {
   display: grid;
-  gap: 6px;
+  gap: 18px;
+}
+
+.nav-group {
+  display: grid;
+  gap: 2px;
+}
+
+.nav-group-label {
+  padding: 0 14px 6px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sidebar-muted);
 }
 
 .sidebar nav button {
   justify-content: flex-start;
+  min-height: 36px;
+  border-radius: var(--radius-md);
   background: transparent;
   border-color: transparent;
   color: var(--sidebar-text);
+  font-weight: 500;
 }
 
 .sidebar-toggle {
@@ -375,6 +412,11 @@ td span {
 
 .sidebar.collapsed nav {
   width: 100%;
+  gap: 12px;
+}
+
+.sidebar.collapsed .nav-group {
+  justify-items: center;
 }
 
 .sidebar.collapsed nav button {
@@ -384,33 +426,26 @@ td span {
   padding: 0;
 }
 
-.sidebar.collapsed .nav-label {
+.sidebar.collapsed .nav-label,
+.sidebar.collapsed .nav-group-label {
   display: none;
 }
 
-.sidebar nav button.active,
+/* The collapsed rail has no section labels, so a hairline separates the sections. */
+.sidebar.collapsed .nav-group + .nav-group {
+  padding-top: 12px;
+  border-top: 1px solid var(--sidebar-border);
+}
+
 .sidebar nav button:hover {
-  background: var(--sidebar-active);
-  border-color: var(--sidebar-border);
+  background: var(--sidebar-hover);
   color: #ffffff;
 }
 
-.profile {
-  margin-top: auto;
-  padding: 14px;
-  border: 1px solid var(--sidebar-border);
-  border-radius: 10px;
-}
-
-.sidebar.collapsed .profile {
-  display: none;
-}
-
-.profile strong {
-  display: block;
-  margin-top: 4px;
-  font-size: 12px;
-  color: #f5f5f5;
+.sidebar nav button.active {
+  background: var(--sidebar-active);
+  border-color: var(--sidebar-border);
+  color: #ffffff;
 }
 
 .workspace {
@@ -420,16 +455,84 @@ td span {
 
 .topbar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 18px;
 }
 
+.topbar-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 2px;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+}
+
+.topbar-user {
+  display: grid;
+  justify-items: end;
+  gap: 1px;
+  line-height: 1.25;
+}
+
+.topbar-user strong {
+  font-size: var(--text-md);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.topbar-user span {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+/* Active emission environment, shown beside every view title. Semantic colors, never
+   the accent: Pruebas must read as a caution on any brand. */
+.environment-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  padding: 0 10px;
+  border: 1px solid var(--ok-border);
+  border-radius: 999px;
+  background: var(--ok-tint);
+  color: var(--ok-ink);
+  font-size: var(--text-xs);
+  font-weight: 700;
+}
+
+.environment-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.environment-badge.test {
+  border-color: var(--warn-border);
+  background: var(--warn-tint);
+  color: var(--warn-ink);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 h1,
@@ -621,6 +724,20 @@ select,
 
 .quick-document-type select {
   width: 100%;
+}
+
+.quick-select {
+  flex: 1 1 150px;
+  min-width: 132px;
+}
+
+.quick-select select {
+  width: 100%;
+}
+
+.test-grid input.quick-donor-address {
+  flex: 2 1 210px;
+  min-width: 196px;
 }
 
 .test-grid button {
@@ -1470,10 +1587,6 @@ select,
 
 .contacts-columns-warning {
   color: var(--danger, #b42318);
-}
-
-.online-donations-table table {
-  min-width: 720px;
 }
 
 .backups-table table {
@@ -2800,6 +2913,40 @@ input.file-input-hidden {
   font-size: 11px;
 }
 
+.email-template-body-preview {
+  min-width: 0;
+  margin-top: 6px;
+}
+
+.email-template-body-preview > summary {
+  width: fit-content;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.email-template-body-preview > summary:focus-visible {
+  outline: 2px solid var(--ink-muted);
+  outline-offset: 4px;
+  border-radius: 2px;
+}
+
+.email-template-body-preview > p {
+  margin: 10px 0;
+}
+
+.email-template-body-preview-frame {
+  display: block;
+  width: 100%;
+  max-width: 560px;
+  height: 360px;
+  border: 0;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px var(--line);
+}
+
 .email-template-actions {
   margin-top: 0;
   padding-top: 2px;
@@ -2967,13 +3114,23 @@ td {
   line-height: 1.28;
 }
 
-tbody tr {
+tbody tr:hover {
+  background: var(--surface-muted);
+}
+
+tbody tr.selected {
+  background: var(--accent-tint);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* Only rows that open something can take focus, so only they show the pointer. */
+tbody tr[tabindex] {
   cursor: pointer;
 }
 
-tbody tr:hover,
-tbody tr.selected {
-  background: var(--accent-tint);
+tbody tr[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .mono {
@@ -3017,7 +3174,7 @@ td.numeric, th.numeric {
 
 .audit-expand-cell {
   width: 34px;
-  padding-right: 0;
+  padding: 0 0 0 10px;
 }
 
 .audit-expand-toggle {
@@ -3026,6 +3183,7 @@ td.numeric, th.numeric {
   justify-content: center;
   width: 24px;
   height: 24px;
+  min-height: 0;
   padding: 0;
   border: none;
   border-radius: 6px;
@@ -3242,6 +3400,11 @@ dd {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.detail-panel > dl > dd:not(.mono) {
+  font-size: 14px;
+  line-height: 1.35;
 }
 
 .editable-readonly {
@@ -3653,12 +3816,6 @@ pre {
   vertical-align: -0.08em;
 }
 
-.donar-intro-flag {
-  display: inline-flex;
-  margin-left: 0.3em;
-  vertical-align: -0.08em;
-}
-
 /* Step label under the brand title on the working steps (Paso ≥2): a small
    caps-tracked Gotham line ("SUS DATOS", "SU ENTREGA") that orients without
    competing with the ceremonial header. #767676 clears WCAG AA (4.54:1). */
@@ -3722,6 +3879,13 @@ pre {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 0.15em;
+}
+
+/* The legal name is one phrase: the line wraps around it, not through it. An
+   inline-block (not nowrap) still wraps inside on a phone narrower than the name. */
+.donar-intro-legal {
+  display: inline-block;
+  max-width: 100%;
 }
 
 /* Tells the donor that name + email are collected on Wompi's sheet, not this form. */
@@ -4025,6 +4189,13 @@ pre {
   color: #000000;
 }
 
+/* Provider steps keep the step label and the gift summary together, stacked
+   at the card's rhythm; phones fold them into one line (see the provider shell). */
+.donar-provider-head {
+  display: grid;
+  gap: 16px;
+}
+
 .donar-doc-row,
 .donar-address-row {
   display: grid;
@@ -4136,6 +4307,42 @@ pre {
   border-radius: 8px;
   object-fit: contain;
   background: #febf10;
+}
+
+/* n1co's mark is a black disc; keep its own swatch instead of Givebutter's. */
+.donar-provider-choice-n1co img {
+  border-radius: 50%;
+  background: #000000;
+}
+
+.donar-provider-choice:disabled {
+  cursor: progress;
+  opacity: 0.7;
+  transform: none;
+}
+
+/* Beside the wide Wompi form, the n1co card gets more presence than the phone dock. */
+@media (min-width: 520px) {
+  .donar-provider-choice-n1co {
+    width: min(100%, 520px);
+    min-height: 64px;
+    grid-template-columns: 42px 1fr auto;
+    gap: 14px;
+    padding: 10px 18px;
+  }
+
+  .donar-provider-choice-n1co img {
+    width: 42px;
+    height: 42px;
+  }
+
+  .donar-provider-choice-n1co .donar-provider-choice-copy strong {
+    font-size: 16px;
+  }
+
+  .donar-provider-choice-n1co .donar-provider-choice-copy small {
+    font-size: 12px;
+  }
 }
 
 .donar-provider-stripe-mark {
@@ -4602,16 +4809,16 @@ pre {
     grid-template-columns: 1fr auto auto 1fr;
     grid-template-rows: auto auto auto minmax(0, 1fr);
     column-gap: 8px;
-    row-gap: 10px;
+    row-gap: 8px;
     height: 100%;
     min-height: 0;
-    padding-top: 12px;
+    padding-top: 8px;
     padding-bottom: 0;
     overflow: hidden;
   }
 
   .donar-card-provider-step > .donar-card-top,
-  .donar-card-provider-step > .donar-step-label,
+  .donar-card-provider-step > .donar-provider-head,
   .donar-card-provider-step > .donar-stripe,
   .donar-card-provider-step > .donar-wompi,
   .donar-card-provider-step > .donar-support {
@@ -4643,8 +4850,49 @@ pre {
     flex-basis: clamp(24px, 7.1vw, 28px);
   }
 
+  /* One line under the brand: "SU ENTREGA  Diezmo · $850.65 Editar". The
+     bordered summary card and the redundant provider introduction give their
+     height to the hosted form; the brand title above is untouched. Space alone
+     separates the gray caps label from the bold summary: a separator glyph
+     would lead the second line whenever a narrow phone wraps the summary. */
+  .donar-card-provider-step > .donar-provider-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0 10px;
+  }
+
+  .donar-card-provider-step .donar-provider-head .donar-step-label {
+    margin: 0;
+  }
+
   .donar-card-provider-step .donar-summary {
-    padding: 10px 12px;
+    gap: 6px;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+  }
+
+  .donar-card-provider-step .donar-summary-line {
+    font-size: 13px;
+  }
+
+  .donar-card-provider-step .donar-summary-edit {
+    font-size: 13px;
+    padding: 4px 2px;
+  }
+
+  .donar-card-provider-step .donar-provider-intro {
+    display: none;
+  }
+
+  /* The chrome rows hug their ~16px text: "Atrás" and "Editar" keep their 38px
+     tap targets, which overflow into the row gaps instead of stretching the
+     rows. Nothing visible moves except the hosted form, which starts higher. */
+  .donar-card-provider-step .donar-change-door,
+  .donar-card-provider-step .donar-summary-edit {
+    margin-block: -8px;
   }
 
   .donar-card-provider-step .donar-stripe,
@@ -4658,15 +4906,14 @@ pre {
     margin-inline: calc(50% - 50vw);
     height: 100%;
     min-height: 0;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     overflow: hidden;
     animation: none;
   }
 
   /* The provider iframe is full-bleed, so its clipping ancestors must be as
-     wide as the viewport too. Keep only our summary and legal introduction on
+     wide as the viewport too. Keep only our legal introduction on
      the card's 22px reading inset; Stripe/Givebutter retain every hosted pixel. */
-  .donar-card-provider-step .donar-summary,
   .donar-card-provider-step .donar-handoff > .donar-intro {
     margin-inline: 22px;
   }
@@ -4692,6 +4939,7 @@ pre {
     margin-top: 0;
     font-size: 13px;
     line-height: 1.35;
+    text-wrap: balance;
   }
 
   .donar-card-provider-step .donar-provider-viewport {
@@ -4723,11 +4971,29 @@ pre {
 
   .donar-card-provider-step .donar-wompi-hint {
     align-self: center;
-    margin-bottom: 4px;
+  }
+
+  .donar-card-provider-step > .donar-support {
+    margin-top: 0;
   }
 
   .donar-stripe-has-provider-dock {
     padding-bottom: calc(112px + env(safe-area-inset-bottom));
+  }
+
+  /* Wompi is the primary form on the SV door, so its n1co dock stays in flow as
+     one compact row under the Wompi escape hatch instead of a fixed bar. */
+  .donar-wompi-has-provider-dock .donar-provider-dock {
+    position: static;
+    padding: 0 22px;
+    border-top: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .donar-wompi-has-provider-dock .donar-provider-choice {
+    min-height: 44px;
+    padding: 5px 11px;
   }
 
   .donar-provider-dock {
@@ -5018,6 +5284,21 @@ pre {
     display: block;
   }
 
+  /* The stacked bar scrolls every item in one row: sections dissolve into it. */
+  .nav-group,
+  .sidebar.collapsed .nav-group + .nav-group {
+    display: contents;
+  }
+
+  .nav-group-label {
+    display: none;
+  }
+
+  .sidebar nav,
+  .sidebar.collapsed nav {
+    gap: 6px;
+  }
+
   .sidebar-toggle {
     display: none;
   }
@@ -5037,11 +5318,6 @@ pre {
     width: auto;
     min-height: 36px;
     padding: 0 12px;
-  }
-
-  .profile,
-  .sidebar.collapsed .profile {
-    display: none;
   }
 
   .document-layout {
@@ -5098,6 +5374,16 @@ pre {
 
   .topbar-actions .icon-button {
     flex: 0 0 auto;
+  }
+
+  /* The title keeps the logout button beside it; the signed-in name yields the space. */
+  .topbar {
+    align-items: flex-start;
+    flex-direction: row;
+  }
+
+  .topbar-user {
+    display: none;
   }
 
   .test-panel {
@@ -5277,60 +5563,179 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .analytics-view {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 24px;
+  font-variant-numeric: tabular-nums;
 }
 
-.analytics-panel,
+/* One frame per chart: the filter bar, the KPI tiles and the cards are the only boxes;
+   a section is a heading over its grid, not another card around the cards. */
 .analytics-filters {
-  padding: 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.analytics-panel {
+  container-type: inline-size;
+}
+
+/* ---- Section tabs: one section of cards shows at a time ---- */
+.analytics-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.analytics-tabs button {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+.analytics-tabs button:hover {
+  color: var(--ink);
+}
+
+.analytics-tabs button[aria-selected="true"] {
+  color: var(--ink);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.analytics-section-summary {
+  margin: 0 0 12px;
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
 }
 
 .analytics-filter-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 14px;
+  gap: 12px 14px;
+}
+
+.analytics-filter-row .analytics-note {
+  flex: 1 1 220px;
+  margin: 0;
+  align-self: center;
+  text-align: right;
 }
 
 .analytics-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--ink-secondary);
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
 }
 
 .analytics-field > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-weight: 650;
+  font-weight: 500;
 }
 
 .analytics-field select,
 .analytics-field input[type="date"] {
-  min-height: 38px;
+  min-height: 34px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  padding: 0 12px;
+  border-radius: var(--radius-md);
+  padding: 0 10px;
   background: var(--surface);
   color: var(--ink);
+  font-size: var(--text-md);
 }
 
 .analytics-segmented {
   display: inline-flex;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   overflow: hidden;
 }
 
 .analytics-segmented button {
   border: none;
   border-radius: 0;
-  min-height: 38px;
+  min-height: 32px;
   background: var(--surface);
   color: var(--ink-secondary);
-  font-weight: 650;
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+
+/* ---- KPI row (headline figures ahead of the charts) ---- */
+.analytics-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.analytics-kpis > div {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.analytics-kpis dt {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+.analytics-kpis dd {
+  margin: 4px 0 0;
+  font-size: var(--text-xl);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.analytics-kpis dd small {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.analytics-kpis .analytics-kpi-change {
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--ink-secondary);
+}
+
+.analytics-kpi-channels ul {
+  display: grid;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.analytics-kpi-channels li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 12px;
+  align-items: baseline;
+}
+
+.analytics-kpi-channels li strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.analytics-kpi-channels li small {
+  grid-column: 1 / -1;
+  margin-top: 0;
 }
 
 .analytics-segmented button + button {
@@ -5348,29 +5753,123 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   color: var(--ink-secondary);
 }
 
+/* Operator strip: the words carry the state; the tint only reinforces it. */
+.analytics-attention {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--ok-border);
+  border-radius: var(--radius-md);
+  background: var(--ok-tint);
+  color: var(--ok-ink);
+  font-size: var(--text-sm);
+}
+
+.analytics-attention.pending {
+  border-color: var(--warn-border);
+  background: var(--warn-tint);
+  color: var(--warn-ink);
+}
+
+.analytics-attention p {
+  margin: 0;
+}
+
+/* Six-column grid: each card declares its span so rows fill without empty bands. */
 .analytics-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 16px;
 }
 
+.analytics-span-2 {
+  grid-column: span 2;
+}
+
+.analytics-span-3 {
+  grid-column: span 3;
+}
+
+.analytics-span-4 {
+  grid-column: span 4;
+}
+
+.analytics-span-6 {
+  grid-column: 1 / -1;
+}
+
+.analytics-card-tall {
+  grid-row: span 2;
+}
+
+@container (max-width: 860px) {
+  .analytics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .analytics-grid > .analytics-card {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+}
+
 .analytics-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   border: 1px solid var(--line);
-  border-radius: var(--card-radius);
-  padding: 14px;
+  border-radius: var(--radius-lg);
+  padding: 16px 18px 18px;
   background: var(--surface);
   min-width: 0;
 }
 
-.analytics-card-wide {
+/* Stands in for a chart that has nothing to compare yet, so it holds no empty card. */
+.analytics-collapsed-note {
   grid-column: 1 / -1;
+  padding: 10px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.analytics-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+/* The title block gives way first, so a legend or switch stays on the title row. */
+.analytics-card-head > div:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 
 .analytics-card-title {
-  font-size: 13px;
-  font-weight: 700;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--ink);
-  margin-bottom: 10px;
+}
+
+.analytics-card-summary {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.analytics-subtitle {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  margin-bottom: 6px;
 }
 
 .analytics-empty,
@@ -5380,7 +5879,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 }
 
 .analytics-empty-small {
-  font-size: 12px;
   padding: 12px 0;
 }
 
@@ -5388,10 +5886,161 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   color: var(--ink-muted);
 }
 
+/* ---- Figures (headline numbers above a chart or in a stats card) ---- */
+.analytics-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+  margin: 0;
+}
+
+.analytics-figures dt {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.analytics-figures dd {
+  margin: 2px 0 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.analytics-figures dd small {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.analytics-figures-stacked {
+  flex-direction: column;
+}
+
+.analytics-projection dd {
+  color: var(--chart-1-ink);
+}
+
+/* ---- Legends ---- */
+.analytics-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.analytics-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.analytics-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--chart-1);
+}
+
+.analytics-swatch-soft {
+  background: var(--chart-1-soft);
+}
+
+.analytics-swatch-line,
+.analytics-swatch-prior {
+  width: 16px;
+  height: 0;
+  border-radius: 0;
+  border-top: 2px solid var(--chart-1);
+  background: none;
+}
+
+.analytics-swatch-prior {
+  border-top: 2px dashed var(--ink-muted);
+}
+
+.analytics-swatch-ok {
+  background: var(--ok);
+}
+
+.analytics-swatch-danger {
+  background: var(--danger);
+}
+
+/* ---- SVG charts ---- */
+.analytics-chart {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.analytics-svg:focus-visible {
+  outline: 2px solid var(--chart-1-ink);
+  outline-offset: 4px;
+  border-radius: var(--radius-sm);
+}
+
+/* Pointer target of one category; tinted while its values show in the tooltip. */
+.analytics-hit {
+  fill: transparent;
+}
+
+.analytics-hit-active {
+  fill: var(--ink);
+  fill-opacity: 0.05;
+}
+
+/* Exact values of the active category, anchored above its mark. Kept in the layout while
+   empty (not display: none) so screen readers announce each new value. */
+.analytics-tooltip {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 1px;
+  width: max-content;
+  max-width: min(240px, 90%);
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  pointer-events: none;
+  transform: translate(-50%, calc(-100% - 10px));
+}
+
+.analytics-tooltip:empty {
+  opacity: 0;
+}
+
+.analytics-tooltip-start {
+  transform: translate(-12px, calc(-100% - 10px));
+}
+
+.analytics-tooltip-end {
+  transform: translate(calc(-100% + 12px), calc(-100% - 10px));
+}
+
+.analytics-tooltip span {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.analytics-tooltip strong {
+  font-weight: 650;
+  color: var(--ink);
+}
+
 .analytics-svg {
   width: 100%;
   height: auto;
   display: block;
+  overflow: visible;
 }
 
 .analytics-axis {
@@ -5399,56 +6048,60 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   stroke-width: 1;
 }
 
-.analytics-axis-label,
-.analytics-legend {
-  font-size: 8px;
+.analytics-gridline {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.analytics-axis-label {
+  font-size: 11px;
   fill: var(--ink-muted);
 }
 
-.analytics-legend-current,
-.analytics-legend-ok {
-  fill: var(--accent-ink);
+.analytics-axis-year {
+  font-weight: 650;
+  fill: var(--ink-secondary);
 }
 
-.analytics-legend-prior {
-  fill: var(--ink-muted);
-}
-
-.analytics-legend-danger {
-  fill: var(--danger-ink);
-}
-
-.analytics-area {
-  fill: var(--accent-tint);
+.analytics-bar-value {
+  font-size: 11px;
+  font-weight: 650;
+  fill: var(--ink-secondary);
+  /* A surface-colored halo keeps a value legible where a line or bar passes behind it. */
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
 }
 
 .analytics-line {
-  stroke: var(--accent);
+  stroke: var(--chart-1);
   stroke-width: 2;
+  stroke-linejoin: round;
 }
 
 .analytics-line-prior {
-  stroke: var(--line-strong);
+  stroke: var(--ink-muted);
   stroke-width: 1.5;
   stroke-dasharray: 4 3;
 }
 
 .analytics-dot {
-  fill: var(--accent);
+  fill: var(--chart-1);
+  stroke: var(--surface);
+  stroke-width: 2;
 }
 
 .analytics-bar {
-  fill: var(--accent);
+  fill: var(--chart-1);
 }
 
-.analytics-bar-returning,
-.analytics-bar-ofrenda {
-  fill: var(--accent-tint-border);
+.analytics-bar-soft {
+  fill: var(--chart-1-soft);
 }
 
-.analytics-bar-new,
-.analytics-bar-diezmo {
-  fill: var(--accent);
+.analytics-bar-partial {
+  fill-opacity: 0.45;
 }
 
 .analytics-bar-ok {
@@ -5472,7 +6125,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 .analytics-funnel-row {
   display: grid;
-  grid-template-columns: 100px 1fr 48px;
+  grid-template-columns: 104px 1fr 48px;
   align-items: center;
   gap: 8px;
   font-size: 12px;
@@ -5487,23 +6140,23 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   position: relative;
   background: var(--surface-muted);
   border-radius: 6px;
-  height: 24px;
+  height: 26px;
   overflow: hidden;
 }
 
 .analytics-funnel-bar {
   height: 100%;
-  background: var(--accent-tint);
-  border-right: 2px solid var(--accent);
+  background: var(--chart-1-tint);
+  border-right: 2px solid var(--chart-1);
 }
 
 .analytics-funnel-count {
   position: absolute;
   top: 0;
   left: 8px;
-  line-height: 24px;
+  line-height: 26px;
   font-weight: 700;
-  color: var(--accent-strong-ink);
+  color: var(--chart-1-ink);
 }
 
 .analytics-funnel-drop {
@@ -5512,19 +6165,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   text-align: right;
 }
 
-.analytics-stats-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .analytics-stat {
   font-size: 13px;
   color: var(--ink-secondary);
-}
-
-.analytics-projection strong {
-  color: var(--accent-ink);
 }
 
 .audit-pagination {
@@ -5541,17 +6184,46 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   overflow-x: auto;
 }
 
+/* Read-only tables: no row pointer or hover tint from the shared clickable-row style. */
+.analytics-view tbody tr {
+  cursor: default;
+}
+
+.analytics-view tbody tr:hover {
+  background: transparent;
+}
+
 .analytics-table {
   width: 100%;
+  min-width: 0;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .analytics-table th,
 .analytics-table td {
   text-align: left;
-  padding: 6px 8px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--line);
+}
+
+.analytics-table th {
+  padding-top: 0;
+  font-size: 11px;
+}
+
+.analytics-table th:first-child,
+.analytics-table td:first-child {
+  padding-left: 0;
+}
+
+.analytics-table th:last-child,
+.analytics-table td:last-child {
+  padding-right: 0;
+}
+
+.analytics-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .analytics-table th.numeric,
@@ -5559,6 +6231,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .analytics-cohort th.numeric,
 .analytics-cohort td.numeric {
   text-align: right;
+  white-space: nowrap;
 }
 
 .analytics-donor-name {
@@ -5567,14 +6240,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 }
 
 .analytics-donor-email {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-muted);
 }
 
 .analytics-cohort,
 .analytics-heatmap {
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .analytics-heatmap {
@@ -5591,7 +6264,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 .analytics-heatmap-help {
   max-width: 720px;
-  margin: -2px 0 10px;
+  margin: -4px 0 10px;
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 1.45;
@@ -5599,14 +6272,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 .analytics-cohort th,
 .analytics-cohort td {
-  padding: 4px 6px;
+  padding: 5px 8px;
   border: 1px solid var(--line);
   white-space: nowrap;
 }
 
 .analytics-cohort-cell {
-  color: var(--accent-strong-ink);
-  font-weight: 600;
+  color: var(--ink);
+  font-weight: 650;
 }
 
 .analytics-heatmap th,
@@ -5617,14 +6290,15 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 }
 
 .analytics-heatmap-hour {
-  font-size: 8px;
+  font-size: 10px;
   color: var(--ink-muted);
-  padding: 2px;
+  padding: 3px 0;
   font-weight: 500;
+  letter-spacing: 0;
 }
 
 .analytics-heatmap-day {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ink-secondary);
   padding: 2px 6px;
   text-align: center;
@@ -5632,7 +6306,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 }
 
 .analytics-heatmap-cell {
-  height: 18px;
+  height: 22px;
   padding: 0;
 }
 
@@ -5642,7 +6316,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   justify-content: center;
   width: 100%;
   height: 100%;
-  min-height: 18px;
+  min-height: 22px;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -5681,16 +6355,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 /* ---- Geography ---- */
 .analytics-geo {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.analytics-geo-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-secondary);
-  margin-bottom: 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 18px 32px;
 }
 
 .analytics-geo-list {
@@ -5699,14 +6366,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .analytics-geo-list li {
   display: grid;
-  grid-template-columns: 96px 1fr auto;
+  grid-template-columns: minmax(0, 12em) 1fr auto;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-size: 12px;
 }
 
@@ -5719,15 +6386,15 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 
 .analytics-geo-track {
   background: var(--surface-muted);
-  border-radius: 5px;
-  height: 12px;
+  border-radius: 4px;
+  height: 10px;
   overflow: hidden;
 }
 
 .analytics-geo-bar {
   display: block;
   height: 100%;
-  background: var(--accent);
+  background: var(--chart-1);
 }
 
 .analytics-geo-value {
@@ -5887,8 +6554,32 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
   min-width: 880px;
 }
 
-.donor-table-scroll tbody tr.selected {
-  box-shadow: inset 3px 0 0 var(--accent);
+.lane-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  border-radius: 999px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  background: var(--surface-muted);
+  color: var(--ink-secondary);
+}
+
+.lane-badge.us {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.donations-table .stacked-cell {
+  justify-items: start;
+}
+
+.donations-footer {
+  margin-top: 0;
+  padding: 12px 16px;
 }
 
 .donor-table-scroll td strong {
@@ -6079,5 +6770,150 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 @media (prefers-reduced-motion: reduce) {
   .donor-filter-actions .spin {
     animation: none;
+  }
+}
+
+/* Documentos list. The donor column takes whatever the fixed columns leave and cuts
+   its text to one line; the list then sheds the shortened Sello, then the Código, and
+   finally becomes one card per CDE as its own width shrinks. */
+.document-table-scroll {
+  container-type: inline-size;
+}
+
+.document-table {
+  min-width: 0;
+}
+
+.document-table .stacked-cell {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.document-table .stacked-cell > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.document-table .stacked-cell > span:first-child {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+td.document-col-donor {
+  width: 100%;
+  max-width: 0;
+}
+
+td.document-col-status {
+  white-space: nowrap;
+}
+
+td.document-col-code,
+td.document-col-sello,
+td.document-col-date {
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+td.document-col-amount {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+@container (max-width: 820px) {
+  .document-col-sello {
+    display: none;
+  }
+}
+
+@container (max-width: 600px) {
+  .document-col-code {
+    display: none;
+  }
+}
+
+@container (max-width: 460px) {
+  .document-table,
+  .document-table tbody {
+    display: block;
+  }
+
+  /* Out of sight, still announced. */
+  .document-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .document-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "donor amount"
+      "status date";
+    align-items: center;
+    gap: 6px 12px;
+    padding: 12px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .document-table td {
+    display: block;
+    padding: 0;
+    border-bottom: 0;
+  }
+
+  .document-table td.document-col-code,
+  .document-table td.document-col-sello {
+    display: none;
+  }
+
+  td.document-col-donor {
+    grid-area: donor;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+  }
+
+  td.document-col-amount {
+    grid-area: amount;
+  }
+
+  td.document-col-status {
+    grid-area: status;
+  }
+
+  td.document-col-date {
+    grid-area: date;
+  }
+
+  .document-table .document-status-stack {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+}
+
+@media (max-width: 720px) {
+  .document-toolbar {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .document-toolbar .search,
+  .document-toolbar > select {
+    flex: 1 1 0;
+    width: auto;
+  }
+
+  /* With a status filter the search takes the first row alone. */
+  .document-toolbar:has(> select) .search {
+    flex-basis: 100%;
   }
 }

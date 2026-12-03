@@ -1,6 +1,8 @@
 import { getEmisorConfig, getMhCertificateXml, isMockMode, requireSecret } from "./config";
-import { buildAdvancedCdeDocument, buildDirectCdeDocument, buildInvalidacionEvent, cdeDocumentSummary, webhookDonorComplemento, type DirectCdeInput, type InvalidationInput } from "./domain/dteBuilder";
+import { buildAdvancedCdeDocument, buildDirectCdeDocument, buildInvalidacionEvent, cdeDocumentSummary, paymentReferenceLabel, webhookDonorComplemento, type DirectCdeInput, type InvalidationInput } from "./domain/dteBuilder";
+import { parseManualPaymentReference, type ManualPaymentReferenceFields } from "../shared/manualPaymentReference";
 import { certificateExpiry, signMhDocument } from "./domain/signer";
+import { N1CO_SIGNATURE_HEADER, N1coPayloadError, n1coWebhookFromOrder, parseN1coWebhookEvent, verifyN1coSignature } from "./domain/n1co";
 import { ambienteFromWompi, isApprovedDonation, normalizeWompiWebhook, verifyWompiHash, WompiPayloadError, wompiHashHeader, wompiWebhookFromPaymentLink } from "./domain/wompi";
 import { ALERT_EMAIL_SETTING_KEY, normalizeAlertRecipients, sendOperationalAlert } from "./services/alerts";
 import { AuthError, AuthService, BootstrapUnavailableError, InvalidLoginStepUpChallengeError, LOGIN_STEP_UP_TTL_MINUTES, PASSWORD_RESET_TTL_MINUTES, PasswordPolicyError, PasswordResetError, requireRole, type AuthUser, type Role, UserNotFoundError } from "./services/auth";
@@ -23,8 +25,11 @@ import {
   clientIpFrom,
   createDonationIntent,
   createDraftDonationIntent,
+  createN1coCheckoutLink,
+  prepareN1coLink,
   IntentDatosError,
   IntentLinkError,
+  intentProviderFor,
   intentThrottleSinceIso,
   IntentValidationError,
   INTENT_THROTTLE_LIMIT,
@@ -63,6 +68,7 @@ import {
 } from "./services/stripeDonations";
 import { processStripeWebhookEvent, StripeWebhookEventError } from "./services/stripeWebhook";
 import { deliverNextStripeAcknowledgment } from "./services/stripeAcknowledgment";
+import { adoptLegacyStripeSubscription, StripeLegacyAdoptionError } from "./services/stripeLegacyAdoption";
 import { logWorkerError } from "./services/observability";
 import { stagingSmokeRunId } from "./services/stagingSmoke";
 import {
@@ -105,10 +111,23 @@ import {
   StripeAnnualStatementConfigurationError,
   StripeAnnualStatementSingleDonorError,
   stripeUsTimeZone,
+  stripeUsYearWindow,
   type StripeAnnualStatementSendRequest
 } from "./services/stripeAnnualStatement";
-import { AnalyticsCapacityError, computeAnalytics, elSalvadorRangeWindow, type AnalyticsRange } from "./services/analytics";
-import { CAT012_DEPARTMENTS, CAT020_COUNTRIES, CAT022_DOCUMENT_TYPES, findCatalogOption } from "../shared/catalogs";
+import {
+  AnalyticsCapacityError,
+  computeAnalytics,
+  elSalvadorRangeWindow,
+  municipalityDisplayLabel,
+  type AnalyticsRange
+} from "./services/analytics";
+import {
+  CAT012_DEPARTMENTS,
+  CAT020_COUNTRIES,
+  CAT022_DOCUMENT_TYPES,
+  findCatalogOption,
+  getCat013Municipalities
+} from "../shared/catalogs";
 import { stripeUsConfiguredLegalNameForDisplay } from "../shared/stripeUsConfiguration";
 import { aggregateDonorContacts, buildContactsCsv, resolveContactColumns, contactsCsvFilename } from "./services/contacts";
 import { buildDonorExplorerCsv, donorExplorerCsvFilename } from "./services/donorExport";
@@ -122,6 +141,7 @@ import { BackupArchiveTooLargeError, BACKUP_MONTH_DOWNLOAD_MAX_BYTES, collectBac
 import { zipStored } from "./utils/zip";
 import { previousElSalvadorMonth, retentionManifestKey, runRetentionExport } from "./services/retention";
 import { WompiApiService } from "./services/wompiApi";
+import { isN1coAvailable, N1coApiService } from "./services/n1coApi";
 import {
   loadWompiNotificationSettings,
   normalizeWompiNotificationSettings,
@@ -154,7 +174,8 @@ import {
   Repository,
   UserMutationConflictError
 } from "./storage/repository";
-import type { Ambiente, DteDocumentRecord, Env, IssuanceMessage, MhResponse, WompiWebhook } from "./types";
+import { isLedgerDay, parseLedgerCursor } from "./storage/repository/donationsLedger";
+import type { Ambiente, DonationIntentRecord, DteDocumentRecord, Env, IssuanceMessage, MhResponse, WompiWebhook } from "./types";
 import { addHours, cdeInvalidationDeadline, isWithinDeadline, nowIso } from "./utils/dates";
 import { base64UrlFromBytes, sha256Hex, timingSafeEqual, utf8Bytes } from "./utils/encoding";
 import { isRecord, normalizeUuidV4 } from "./utils/guards";
@@ -177,6 +198,10 @@ const RETENTION_EXPORT_CRON = "0 9 1 * *";
 const CERT_EXPIRY_ALERT_THRESHOLD_DAYS = [30, 14, 3];
 const WOMPI_RECONCILIATION_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const WOMPI_RECONCILIATION_RECHECK_MS = 10 * 60 * 1000;
+// n1co retries a webhook for only ~6 s. The cron re-checks unpaid n1co intents on
+// the Wompi cadence; a donor polling the thank-you page may trigger at most one
+// order lookup per intent per this interval.
+const N1CO_STATUS_POLL_RECHECK_MS = 20 * 1000;
 // Auth throttling uses atomic claim ledgers for aggregate login attempts and
 // password-reset requests. Account-specific login failures remain keyed on
 // (email, caller IP), so a third party cannot lock out a victim's email by spamming
@@ -208,6 +233,7 @@ const PUBLIC_JSON_BODY_LIMIT_BYTES = 16 * 1024;
 const AUTHENTICATED_JSON_BODY_LIMIT_BYTES = 256 * 1024;
 const EMAIL_TEMPLATE_SAVE_MAX_ATTEMPTS = 3;
 const WOMPI_WEBHOOK_BODY_LIMIT_BYTES = 64 * 1024;
+const N1CO_WEBHOOK_BODY_LIMIT_BYTES = 64 * 1024;
 const STRIPE_WEBHOOK_BODY_LIMIT_BYTES = 256 * 1024;
 const INVALIDATION_REQUEST_KEYS = new Set(["tipoAnulacion", "motivoAnulacion", "codigoGeneracionR"]);
 const FISCAL_CORRECTION_REQUEST_KEYS = new Set(["correctionRequestId", "receptor"]);
@@ -474,19 +500,23 @@ function rejectUnsafePublicJsonMutation(request: Request, url: URL): Response | 
   return jsonResponse({ error: "cross_site_request", message: "Solicitud de origen no permitido." }, { status: 403 });
 }
 
-function documentResponseWithSecurityHeaders(response: Response): Response {
+// The donor pages may be framed by this site only: n1co's checkout, embedded on
+// Paso 3, navigates its frame back to the thank-you page (or the donor page on
+// cancel). Every other document refuses framing outright.
+function documentResponseWithSecurityHeaders(response: Response, pathname: string): Response {
   const contentType = response.headers.get("Content-Type")?.toLowerCase() ?? "";
   if (!contentType.includes("text/html")) {
     return response;
   }
+  const sameOriginFrames = DONOR_DOCUMENT_PATHS.has(pathname);
   const headers = new Headers(response.headers);
   const directives = (headers.get("Content-Security-Policy") ?? "")
     .split(";")
     .map((directive) => directive.trim())
     .filter((directive) => directive && !/^frame-ancestors(?:\s|$)/i.test(directive));
-  directives.push("frame-ancestors 'none'");
+  directives.push(sameOriginFrames ? "frame-ancestors 'self'" : "frame-ancestors 'none'");
   headers.set("Content-Security-Policy", directives.join("; "));
-  headers.set("X-Frame-Options", "DENY");
+  headers.set("X-Frame-Options", sameOriginFrames ? "SAMEORIGIN" : "DENY");
   headers.set("Referrer-Policy", "no-referrer");
   return new Response(response.body, {
     status: response.status,
@@ -552,11 +582,14 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     if (url.pathname === "/webhooks/stripe") {
       return await handleStripeWebhook(request, env, ctx);
     }
+    if (url.pathname === "/webhooks/n1co") {
+      return await handleN1coWebhook(request, env);
+    }
     const documentRedirect = redirectToCanonicalDocument(env, url);
     if (documentRedirect) {
       return documentRedirect;
     }
-    return documentResponseWithSecurityHeaders(await env.ASSETS.fetch(request));
+    return documentResponseWithSecurityHeaders(await env.ASSETS.fetch(request), url.pathname);
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) {
       return jsonResponse({ error: "request_body_too_large", message: "La solicitud es demasiado grande." }, { status: 413 });
@@ -799,6 +832,11 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
     logWorkerError(env, "wompi_payment_link_reconciliation_failed", error);
   }
   try {
+    await reconcileMissingN1coCallbacks(env, repo, event.scheduledTime ?? Date.now());
+  } catch (error) {
+    logWorkerError(env, "n1co_order_reconciliation_failed", error);
+  }
+  try {
     // Process a bounded page per tick: snapshot the capped set of expiring intents,
     // then expire exactly that page by id, so public intent creation cannot force one
     // cron invocation to snapshot or deactivate an unbounded row set. The remainder
@@ -1015,6 +1053,10 @@ async function handleWompiWebhook(request: Request, env: Env): Promise<Response>
     }
     throw error;
   }
+  if (payload.Proveedor) {
+    // Only this Worker writes the provider marker, from an authenticated n1co lookup.
+    return jsonResponse({ error: "invalid_wompi_payload", message: "El webhook Wompi no puede declarar otro proveedor" }, { status: 400 });
+  }
   // The webhook is an inbound Cloudflare request too — capture Wompi's IP/context so
   // WOMPI_RECEIVED/WOMPI_DUPLICATE audits carry the same actor context as UI actions.
   const repo = new Repository(env.DB, auditContextFrom(request));
@@ -1032,6 +1074,138 @@ async function handleWompiWebhook(request: Request, env: Env): Promise<Response>
     inserted: ingested.inserted,
     queued: ingested.queued
   }, { status: ingested.inserted ? 202 : 200 });
+}
+
+// n1co's webhook is only a signal. The event body names an order; the paid state,
+// amount, and buyer come from an authenticated lookup of the order code this Worker
+// stored when the donor chose n1co.
+async function handleN1coWebhook(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") {
+    return methodNotAllowed();
+  }
+  const secret = env.N1CO_WEBHOOK_SECRET?.trim();
+  if (!secret) {
+    return jsonResponse({ error: "n1co_webhook_unavailable" }, { status: 503 });
+  }
+  const rawBody = await readBodyText(request, N1CO_WEBHOOK_BODY_LIMIT_BYTES);
+  if (!(await verifyN1coSignature(rawBody, request.headers.get(N1CO_SIGNATURE_HEADER), secret))) {
+    return jsonResponse({ error: "invalid_n1co_signature" }, { status: 401 });
+  }
+  let event;
+  try {
+    event = parseN1coWebhookEvent(JSON.parse(rawBody));
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof N1coPayloadError) {
+      return jsonResponse({ error: "invalid_n1co_payload" }, { status: 400 });
+    }
+    throw error;
+  }
+  // Other n1co products (coupons, storefront) and links this Worker did not mint
+  // are acknowledged so n1co stops retrying them.
+  if (event.orderType !== "FASTLINK_CHARGE" || !event.orderReference?.startsWith("di_")) {
+    return jsonResponse({ ok: true, ignored: true });
+  }
+  const repo = new Repository(env.DB, auditContextFrom(request));
+  const intent = await repo.getDonationIntent(event.orderReference);
+  // The order's Created event arrives before the switch stores its id; anything
+  // that does not name the intent's own n1co order is not ours to act on.
+  if (!intent || intent.payment_provider !== "N1CO" || intent.n1co_order_id !== event.orderId) {
+    return jsonResponse({ ok: true, ignored: true });
+  }
+  try {
+    const outcome = await syncN1coOrder(env, repo, new N1coApiService(env), intent, "webhook");
+    return jsonResponse({ ok: true, outcome });
+  } catch (error) {
+    // A 5xx asks n1co for its few quick retries; the cron recovers after that.
+    logWorkerError(env, "n1co_webhook_sync_failed", error);
+    return jsonResponse({ error: "n1co_sync_failed" }, { status: 500 });
+  }
+}
+
+type N1coSyncOutcome = "skipped" | "unpaid" | "rejected" | "ingested";
+
+// Looks the intent's n1co order up once (callers that lose the per-intent claim
+// skip the network call) and, when it is paid, feeds the canonical payload into
+// the same ingestion the Wompi webhook uses: control-number reservation, paid
+// marker, environment quarantine, and CDE issuance are all shared.
+async function syncN1coOrder(
+  env: Env,
+  repo: Repository,
+  n1co: N1coApiService,
+  intent: DonationIntentRecord,
+  source: "webhook" | "reconciliation" | "status_poll",
+  recheckMs = 0
+): Promise<N1coSyncOutcome> {
+  const orderId = intent.n1co_order_id;
+  const orderCode = intent.n1co_order_code;
+  if (intent.payment_provider !== "N1CO" || !orderId || !orderCode || intent.paid_at) {
+    return "skipped";
+  }
+  const checkedAt = nowIso();
+  const claimed = await repo.claimN1coCheck(
+    intent.id,
+    checkedAt,
+    new Date(Date.parse(checkedAt) - recheckMs).toISOString()
+  );
+  if (!claimed) {
+    return "skipped";
+  }
+  const order = await n1co.getOrder(orderCode);
+  let payload: WompiWebhook | null;
+  try {
+    if (!n1coWebhookFromOrder(intent, order, { observedAt: checkedAt, production: n1co.production })) {
+      return "unpaid";
+    }
+    const observedAt = await repo.observeN1coPaid(intent.id, orderId, checkedAt);
+    if (!observedAt) {
+      return "skipped";
+    }
+    payload = n1coWebhookFromOrder(intent, order, { observedAt, production: n1co.production });
+  } catch (error) {
+    if (!(error instanceof N1coPayloadError)) {
+      throw error;
+    }
+    await repo.createAuditIfAbsent({
+      action: "N1CO_ORDER_REJECTED",
+      entityType: "donation_intent",
+      entityId: intent.id,
+      summary: "La orden n1co no superó la correlación estricta con la intención",
+      metadata: { n1coOrderId: orderId, reason: error.message }
+    });
+    return "rejected";
+  }
+  if (!payload) {
+    return "unpaid";
+  }
+  await ingestTrustedWompiPayload(
+    env,
+    repo,
+    payload,
+    JSON.stringify(payload),
+    { "x-n1co-event-source": source },
+    {
+      insertedAction: source === "webhook" ? "N1CO_RECEIVED" : "N1CO_RECONCILED",
+      duplicateAction: source === "webhook" ? "N1CO_DUPLICATE" : undefined,
+      auditMetadata: { source, n1coOrderId: orderId }
+    }
+  );
+  return "ingested";
+}
+
+async function reconcileMissingN1coCallbacks(env: Env, repo: Repository, scheduledTime: number): Promise<void> {
+  if (isMockMode(env) || !isN1coAvailable(env)) {
+    return;
+  }
+  const createdAfter = new Date(scheduledTime - WOMPI_RECONCILIATION_LOOKBACK_MS).toISOString();
+  const checkedBefore = new Date(scheduledTime - WOMPI_RECONCILIATION_RECHECK_MS).toISOString();
+  const n1co = new N1coApiService(env);
+  for (const intent of await repo.listIntentsForN1coReconciliation(createdAfter, checkedBefore)) {
+    try {
+      await syncN1coOrder(env, repo, n1co, intent, "reconciliation", WOMPI_RECONCILIATION_RECHECK_MS);
+    } catch (error) {
+      logWorkerError(env, "n1co_order_reconciliation_failed", error);
+    }
+  }
 }
 
 async function handleStripeWebhook(
@@ -1325,7 +1499,21 @@ async function markIntentPaidFromWebhook(env: Env, repo: Repository, payload: Wo
       return;
     }
     const binding = await resolveDonationIntentBinding(repo, payload);
-    if (binding.kind !== "bound" || binding.intent.wompi_id_enlace === null) {
+    if (binding.kind !== "bound") {
+      return;
+    }
+    if (payload.Proveedor === "N1CO") {
+      if (binding.intent.n1co_order_id) {
+        await repo.markN1coIntentPaid(
+          binding.intent.id,
+          binding.intent.n1co_order_id,
+          payload.Cliente?.Celular?.trim() || null,
+          nowIso()
+        );
+      }
+      return;
+    }
+    if (binding.intent.wompi_id_enlace === null) {
       return;
     }
     // Wompi's sheet is now the only source for phone and address, so persist both here
@@ -1454,6 +1642,9 @@ async function handleCreateDonationIntent(ctx: ApiRouteContext): Promise<Respons
   let input;
   try {
     input = draft ? validateDraftIntentInput(body) : validateIntentInput(body);
+    if (!draft) {
+      intentProviderFor(input.amountCents, isN1coAvailable(ctx.env));
+    }
   } catch (error) {
     if (error instanceof IntentValidationError) {
       return jsonResponse({ error: error.code, message: error.message }, { status: 400 });
@@ -1462,6 +1653,8 @@ async function handleCreateDonationIntent(ctx: ApiRouteContext): Promise<Respons
   }
   const claimNow = nowIso();
   const clientKeys = await providerCreationClientKeys(clientIp);
+  // One SV-door budget whichever provider mints the link (the claims table knows
+  // WOMPI and STRIPE only).
   const providerClaim = await ctx.repo.claimProviderCreationBudget({
     provider: "WOMPI",
     ...clientKeys,
@@ -1483,13 +1676,26 @@ async function handleCreateDonationIntent(ctx: ApiRouteContext): Promise<Respons
     const created = draft
       ? await createDraftDonationIntent(ctx.env, ctx.repo, input as ReturnType<typeof validateDraftIntentInput>, clientIp, providerClaim.id)
       : await createDonationIntent(ctx.env, ctx.repo, input as ReturnType<typeof validateIntentInput>, clientIp, providerClaim.id);
-    return jsonResponse(created, { status: 201 });
+    // A Wompi intent gets its n1co order prepared in the background, like the Wompi
+    // premint, so choosing n1co on Paso 3 does not wait for n1co's mint.
+    if ((!("paymentProvider" in created) || created.paymentProvider === "WOMPI") && isN1coAvailable(ctx.env)) {
+      const preparation = prepareN1coLink(ctx.env, ctx.repo, created.intentId).catch((error: unknown) => {
+        logWorkerError(ctx.env, "n1co_link_prepare_failed", error);
+      });
+      if (ctx.executionContext) ctx.executionContext.waitUntil(preparation);
+      else await preparation;
+    }
+    return jsonResponse(draft ? created : { ...created, n1coAvailable: isN1coAvailable(ctx.env) }, { status: 201 });
   } catch (error) {
     // The repository deletes only an unattached claim. Once the PENDING parent
     // exists, readiness/provider failures retain their durable admission proof.
     await ctx.repo.releaseUnusedProviderCreationClaim(providerClaim.id);
     if (error instanceof IntentLinkError) {
       // Intent stays PENDING and expires harmlessly on the cron sweep.
+      if (error.provider === "N1CO") {
+        logWorkerError(ctx.env, "n1co_link_create_failed", error.cause ?? error);
+        return jsonResponse({ error: "n1co_link_failed", message: "No se pudo preparar su entrega con n1co. Intente de nuevo en unos minutos." }, { status: 502 });
+      }
       logWorkerError(ctx.env, "wompi_link_create_failed", error.cause ?? error);
       return jsonResponse({ error: "wompi_link_failed", message: "No se pudo preparar su entrega con Wompi. Intente de nuevo en unos minutos." }, { status: 502 });
     }
@@ -2272,7 +2478,7 @@ async function handleDonationIntentDatos(ctx: ApiRouteContext): Promise<Response
       ctx.request.headers.get("X-Donation-Datos-Token") ?? "",
       data
     );
-    return jsonResponse(completed);
+    return jsonResponse({ ...completed, n1coAvailable: isN1coAvailable(ctx.env) });
   } catch (error) {
     if (error instanceof IntentDatosError) {
       return jsonResponse({ error: error.code, message: error.message }, { status: error.httpStatus });
@@ -2281,11 +2487,119 @@ async function handleDonationIntentDatos(ctx: ApiRouteContext): Promise<Response
   }
 }
 
+// The donor chose n1co on Paso 3. Order matters: the n1co link is minted first (a
+// failure leaves the donor on Wompi with nothing changed), then the Wompi link is
+// deactivated, then a Wompi payment that landed in between keeps the intent on
+// Wompi, and only then does the one-way CAS move the intent to n1co. A payment
+// through the abandoned provider after that is quarantined by the binding resolver.
+async function handleDonationIntentN1co(ctx: ApiRouteContext): Promise<Response> {
+  const rejected = rejectUnsafePublicJsonMutation(ctx.request, ctx.url);
+  if (rejected) return rejected;
+  assertDeploymentCanCollectPayments(ctx.env);
+  if (!isN1coAvailable(ctx.env)) {
+    return jsonResponse(
+      { error: "n1co_unavailable", message: "La entrega con n1co no está disponible en este momento." },
+      { status: 503 }
+    );
+  }
+  const clientIp = clientIpFrom(ctx.request);
+  const rateLimitClaimId = await ctx.repo.claimDonationDatosRateLimit(
+    await rateLimitKey(clientIp),
+    nowIso(),
+    intentThrottleSinceIso(),
+    intentThrottleExpiresIso(),
+    INTENT_THROTTLE_LIMIT
+  );
+  if (!rateLimitClaimId) {
+    return jsonResponse({ error: "too_many_attempts", message: "Demasiados intentos. Espere 15 minutos e intente de nuevo." }, { status: 429 });
+  }
+  const intent = await ctx.repo.getDonationIntent(ctx.params[0]);
+  if (!intent) {
+    return jsonResponse({ error: "intent_not_found" }, { status: 404 });
+  }
+  const unavailable = () => jsonResponse(
+    { error: "intent_n1co_unavailable", message: "Esta entrega ya no puede continuar con n1co. Inicie una nueva entrega." },
+    { status: 409 }
+  );
+  // Idempotent for a double click or a browser back-and-forward.
+  if (intent.payment_provider === "N1CO") {
+    return intent.paid_at == null && intent.status === "LINK_CREATED" && intent.n1co_payment_link_url
+      ? jsonResponse({ paymentLinkUrl: intent.n1co_payment_link_url })
+      : unavailable();
+  }
+  if (
+    intent.status !== "LINK_CREATED"
+    || intent.paid_at != null
+    || !intent.donor_document
+    || intent.wompi_id_enlace === null
+    || Date.parse(intent.expires_at) <= Date.now()
+  ) {
+    return unavailable();
+  }
+
+  // The order prepared at create time is reused; without one, it is minted now.
+  let link;
+  try {
+    link = intent.n1co_order_id != null && intent.n1co_order_code && intent.n1co_payment_link_url
+      ? { orderId: intent.n1co_order_id, orderCode: intent.n1co_order_code, paymentLinkUrl: intent.n1co_payment_link_url }
+      : await createN1coCheckoutLink(ctx.env, ctx.repo, intent);
+  } catch (error) {
+    logWorkerError(ctx.env, "n1co_link_create_failed", error);
+    return jsonResponse(
+      { error: "n1co_link_failed", message: "No se pudo preparar su entrega con n1co. Puede continuar con Wompi." },
+      { status: 502 }
+    );
+  }
+  const wompi = new WompiApiService(ctx.env);
+  try {
+    await wompi.deactivatePaymentLink(intent);
+    if (!isMockMode(ctx.env)) {
+      const paid = wompiWebhookFromPaymentLink(intent, await wompi.getPaymentLink(intent.wompi_id_enlace));
+      if (paid) {
+        return jsonResponse({ error: "intent_already_paid", message: "Su entrega con Wompi ya fue recibida." }, { status: 409 });
+      }
+    }
+  } catch (error) {
+    logWorkerError(ctx.env, "n1co_switch_wompi_deactivation_failed", error);
+    return jsonResponse(
+      { error: "n1co_link_failed", message: "No se pudo preparar su entrega con n1co. Puede continuar con Wompi." },
+      { status: 502 }
+    );
+  }
+  // The switch keeps an order a racing preparation stored first, so the row, not the
+  // local mint, names the link the donor is sent to.
+  const switched = await ctx.repo.switchIntentToN1co(intent.id, link, nowIso());
+  if (!switched?.n1co_payment_link_url) {
+    return unavailable();
+  }
+  await ctx.repo.createAudit({
+    action: "DONATION_INTENT_N1CO_SELECTED",
+    entityType: "donation_intent",
+    entityId: intent.id,
+    summary: `El donante eligió n1co para la intención ${intent.id}`,
+    metadata: { n1coOrderId: switched.n1co_order_id ?? null, wompiPaymentLinkId: intent.wompi_id_enlace }
+  });
+  return jsonResponse({ paymentLinkUrl: switched.n1co_payment_link_url });
+}
+
 async function handleDonationIntentStatus(ctx: ApiRouteContext): Promise<Response> {
   const intent = await ctx.repo.getDonationIntent(ctx.params[0]);
   if (!intent) {
     // Enumeration-safe: unknown ids get the same shape a foreign id would.
     return jsonResponse({ error: "intent_not_found" }, { status: 404 });
+  }
+  // A donor returning from n1co should not depend on n1co's few-second webhook
+  // retries: an unpaid n1co intent is looked up at most once per recheck interval.
+  if (intent.payment_provider === "N1CO" && intent.paid_at == null && !isMockMode(ctx.env)) {
+    try {
+      await syncN1coOrder(ctx.env, ctx.repo, new N1coApiService(ctx.env), intent, "status_poll", N1CO_STATUS_POLL_RECHECK_MS);
+      const refreshed = await ctx.repo.getDonationIntent(intent.id);
+      if (refreshed) {
+        return jsonResponse({ status: refreshed.status, paid: refreshed.paid_at != null });
+      }
+    } catch (error) {
+      logWorkerError(ctx.env, "n1co_status_sync_failed", error);
+    }
   }
   // status stays for backward compatibility (COMPLETED = CDE accepted by MH). paid
   // reflects the payment marker (paid_at), so the donor's wizard can show "thanks" the
@@ -2666,9 +2980,6 @@ async function handleDocumentList(ctx: ApiRouteContext): Promise<Response> {
   }));
 }
 
-async function handleDonationIntentList(ctx: ApiRouteContext): Promise<Response> {
-  return jsonResponse({ intents: await ctx.repo.listRecentDonationIntents(50) });
-}
 
 type DonorFilterValues = Omit<
   Parameters<Repository["listDonors"]>[0],
@@ -2763,6 +3074,38 @@ async function handleDonorList(ctx: ApiRouteContext): Promise<Response> {
     ...parsed.filters,
     limit,
     offset
+  }));
+}
+
+async function handleDonationList(ctx: ApiRouteContext): Promise<Response> {
+  const params = ctx.url.searchParams;
+  const lane = params.get("lane");
+  const q = params.get("q")?.trim() ?? "";
+  const from = params.get("from");
+  const to = params.get("to");
+  const cursor = params.get("cursor");
+  const limit = parseNonNegativeIntegerParam(params, "limit", 50);
+  const invalid =
+    (lane !== null && lane !== "SV" && lane !== "US")
+    || q.length > 200
+    || (from !== null && !isLedgerDay(from))
+    || (to !== null && !isLedgerDay(to))
+    || (from !== null && to !== null && from > to)
+    || (cursor !== null && !parseLedgerCursor(cursor))
+    || limit === null || limit < 1 || limit > 100;
+  if (invalid) {
+    return jsonResponse(
+      { error: "invalid_donation_filters", message: "Revise los filtros de donaciones." },
+      { status: 400 }
+    );
+  }
+  return jsonResponse(await ctx.repo.listDonations({
+    lane: lane === "SV" || lane === "US" ? lane : undefined,
+    q: q || undefined,
+    from: from ?? undefined,
+    to: to ?? undefined,
+    cursor,
+    limit
   }));
 }
 
@@ -3304,10 +3647,14 @@ async function handleAudit(ctx: ApiRouteContext): Promise<Response> {
 // GET /api/analytics?from=YYYY-MM-DD&to=YYYY-MM-DD&environment=00 — Analítica del
 // carril Wompi (solo lectura, rol VIEWER como /api/audit). Devuelve un único objeto
 // con todas las secciones. Defaults: los últimos 90 días (El Salvador local) y el
-// ambiente de emisión ACTIVO cuando no se especifica environment.
+// ambiente de emisión ACTIVO cuando no se especifica environment. `summary` suma todos
+// los canales; stripe_gifts no tiene ambiente y solo cuenta en el ambiente activo. Los nombres de
+// donantes solo viajan para ADMIN y OWNER, igual que /api/donors.
 async function handleAnalytics(ctx: ApiRouteContext): Promise<Response> {
   const now = new Date();
-  const environment = ambienteValue(ctx.url.searchParams.get("environment")) ?? (await activeEmissionEnvironment(ctx.repo, ctx.env));
+  const role = ctx.actor!.role;
+  const activeEnvironment = await activeEmissionEnvironment(ctx.repo, ctx.env);
+  const environment = ambienteValue(ctx.url.searchParams.get("environment")) ?? activeEnvironment;
   const range = analyticsRange(ctx.url.searchParams.get("from"), ctx.url.searchParams.get("to"), now);
   if (!range) {
     return jsonResponse({ error: "invalid_analytics_range", message: "Use el formato YYYY-MM-DD y verifique que 'desde' no sea posterior a 'hasta'." }, { status: 400 });
@@ -3315,8 +3662,13 @@ async function handleAnalytics(ctx: ApiRouteContext): Promise<Response> {
   try {
     const analytics = await computeAnalytics(ctx.repo, range, environment, now, {
       department: (code) => findCatalogOption(CAT012_DEPARTMENTS, code)?.label ?? code,
+      municipality: (department, code) => {
+        const option = findCatalogOption(getCat013Municipalities(department), code);
+        const departmentLabel = findCatalogOption(CAT012_DEPARTMENTS, department)?.label ?? "";
+        return option ? municipalityDisplayLabel(option.label, departmentLabel) : `${department}-${code}`;
+      },
       country: (code) => findCatalogOption(CAT020_COUNTRIES, code)?.label ?? code
-    });
+    }, { donorDetail: role === "ADMIN" || role === "OWNER", includeStripe: environment === activeEnvironment });
     return jsonResponse({ analytics });
   } catch (error) {
     if (error instanceof AnalyticsCapacityError) {
@@ -3340,20 +3692,45 @@ async function handleContingency(ctx: ApiRouteContext): Promise<Response> {
 
 async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
   const actor = ctx.actor!;
-  if (!deploymentEnvironmentPolicy(ctx.env).directGenerationAllowed) {
+  const manualIssuance = deploymentEnvironmentPolicy(ctx.env).manualIssuance;
+  if (manualIssuance === "disabled") {
     return jsonResponse({ error: "test_generation_disabled_in_production" }, { status: 403 });
   }
-  const input = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as DirectCdeInput & {
+  const input = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as DirectCdeInput & ManualPaymentReferenceFields & {
     smokeRunId?: unknown;
   };
   const donorFields = directDonorFields(input);
   if (donorFields instanceof Response) return donorFields;
+  const payment = parseManualPaymentReference(input, { required: manualIssuance === "referenced" });
+  if (!payment.ok) {
+    return jsonResponse({ error: payment.error, message: payment.message }, { status: 400 });
+  }
   const config = getEmisorConfig(ctx.env);
   const environment = await activeEmissionEnvironment(ctx.repo, ctx.env);
+  // Checked before a control number is consumed: one payment, one live CDE.
+  if (payment.value) {
+    const existing = await ctx.repo.findLiveDteDocumentByPaymentReference(
+      environment,
+      paymentReferenceLabel(payment.value.providerLabel),
+      payment.value.reference
+    );
+    if (existing) {
+      return jsonResponse({
+        error: "duplicate_payment_reference",
+        message: `Ya existe el CDE ${existing.numero_control} (${existing.status}) para esta referencia de pago.`,
+        documentId: existing.id,
+        numeroControl: existing.numero_control
+      }, { status: 409 });
+    }
+  }
   let document: Record<string, unknown>;
   try {
     const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
-    document = buildDirectCdeDocument({ ...input, ...donorFields }, config, { sequence, environment });
+    document = buildDirectCdeDocument({ ...input, ...donorFields }, config, {
+      sequence,
+      environment,
+      payment: payment.value ?? undefined
+    });
   } catch (error) {
     return jsonResponse({ error: "invalid_test_payload", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }
@@ -3376,7 +3753,16 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
     entityType: "dte_document",
     entityId: dte.id,
     summary: dte.numero_control,
-    metadata: { source: "quick_direct_generation" }
+    metadata: {
+      source: "quick_direct_generation",
+      ...(payment.value
+        ? {
+            paymentProvider: payment.value.provider,
+            paymentReference: payment.value.reference,
+            paymentAuthorization: payment.value.authorization
+          }
+        : {})
+    }
   });
   const smokeRunId = stagingSmokeRunId(ctx.env, input.smokeRunId);
   if (smokeRunId) {
@@ -3556,6 +3942,7 @@ const publicRoutes: Array<Route<ApiRouteContext>> = [
   { method: "POST", pattern: "/api/donations/intent", handler: handleCreateDonationIntent },
   { method: "POST", pattern: /^\/api\/donations\/intent\/([^/]+)\/datos$/, handler: handleDonationIntentDatos },
   { method: "GET", pattern: /^\/api\/donations\/intent\/([^/]+)\/status$/, handler: handleDonationIntentStatus },
+  { method: "POST", pattern: /^\/api\/donations\/intent\/([^/]+)\/n1co$/, handler: handleDonationIntentN1co },
   { method: "POST", pattern: "/api/donations/stripe/checkout", handler: handleCreateStripeCheckout },
   { method: "GET", pattern: /^\/api\/donations\/stripe\/session\/([^/]+)$/, handler: handleStripeCheckoutStatus },
   { method: "POST", pattern: "/api/donations/stripe/portal", handler: handleStripePortal }
@@ -3576,6 +3963,7 @@ const settingsRoutes: Array<Route<ApiRouteContext>> = [
   { pattern: "/api/settings/stripe", role: "OWNER", handler: handleStripeSettings },
   { method: "GET", pattern: "/api/settings/stripe/acknowledgments", role: "OWNER", handler: handleStripeAcknowledgmentReconciliationList },
   { method: "POST", pattern: /^\/api\/settings\/stripe\/acknowledgments\/([^/]+)\/reconcile$/, role: "OWNER", handler: handleStripeAcknowledgmentReconcile },
+  { method: "POST", pattern: "/api/settings/stripe/legacy-subscriptions/adopt", role: "OWNER", handler: handleStripeLegacySubscriptionAdopt },
   { pattern: "/api/settings/stripe/webhook-secret/stage", role: "OWNER", handler: handleStripeWebhookSecretStage },
   { pattern: "/api/settings/stripe/webhook-secret/promote", role: "OWNER", handler: handleStripeWebhookSecretPromote },
   { pattern: "/api/settings/stripe/webhook-secret/cancel", role: "OWNER", handler: handleStripeWebhookSecretCancel },
@@ -3623,7 +4011,7 @@ const settingsRoutes: Array<Route<ApiRouteContext>> = [
 
 const documentListRoutes: Array<Route<ApiRouteContext>> = [
   { method: "GET", pattern: "/api/documents", role: "VIEWER", handler: handleDocumentList },
-  { method: "GET", pattern: "/api/donations/intents", role: "VIEWER", handler: handleDonationIntentList },
+  { method: "GET", pattern: "/api/donations", role: "ADMIN", handler: handleDonationList },
   { method: "GET", pattern: "/api/donors", role: "ADMIN", handler: handleDonorList }
 ];
 
@@ -3661,7 +4049,13 @@ const operationsRoutes: Array<Route<ApiRouteContext>> = [
   { method: "GET", pattern: "/api/audit", role: "VIEWER", handler: handleAudit },
   { method: "GET", pattern: "/api/analytics", role: "VIEWER", handler: handleAnalytics },
   { method: "GET", pattern: "/api/contingency", role: "VIEWER", handler: handleContingency },
-  { method: "POST", pattern: "/api/test/dte", role: "OPERATOR", handler: handleTestDte },
+  {
+    method: "POST",
+    pattern: "/api/test/dte",
+    // Production issues quick CDEs for owners only (and only against a payment reference).
+    role: ({ env }) => deploymentEnvironmentPolicy(env).manualIssuance === "referenced" ? "OWNER" : "OPERATOR",
+    handler: handleTestDte
+  },
   { method: "POST", pattern: "/api/test/dte/advanced-template", role: "OWNER", handler: handleAdvancedTemplate },
   { method: "POST", pattern: "/api/test/dte/advanced", role: "OWNER", handler: handleAdvancedDte }
 ];
@@ -4503,6 +4897,96 @@ async function handleStripeAcknowledgmentReconcile(ctx: ApiRouteContext): Promis
     logWorkerError(ctx.env, "stripe_acknowledgment_reconciliation_audit_failed", error);
   }
   return jsonResponse({ ok: true, id, resolution });
+}
+
+async function handleStripeLegacySubscriptionAdopt(ctx: ApiRouteContext): Promise<Response> {
+  const body = await readJsonObject(ctx.request, {
+    limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES,
+    malformed: "throw"
+  });
+  const subscriptionId = typeof body.subscriptionId === "string" ? body.subscriptionId : "";
+  if (!/^sub_[A-Za-z0-9]{4,250}$/.test(subscriptionId)) {
+    return jsonResponse({ error: "invalid_stripe_subscription_id" }, { status: 400 });
+  }
+  let backfillFromIso: string;
+  try {
+    if (typeof body.backfillYear !== "number") throw new StripeAnnualStatementConfigurationError("invalid");
+    backfillFromIso = stripeUsYearWindow(ctx.env, body.backfillYear).startIso;
+  } catch (error) {
+    if (error instanceof StripeAnnualStatementConfigurationError) {
+      return jsonResponse({ error: "invalid_backfill_year" }, { status: 400 });
+    }
+    throw error;
+  }
+  const dryRun = body.dryRun !== false;
+  let configuration: ReturnType<typeof resolveStripeConfiguration>;
+  try {
+    configuration = resolveStripeConfiguration(ctx.env);
+  } catch (error) {
+    if (error instanceof StripeConfigurationError) {
+      return jsonResponse({ error: "stripe_unavailable" }, { status: 503 });
+    }
+    throw error;
+  }
+  if (configuration.mock) {
+    return jsonResponse({ error: "stripe_legacy_adoption_unavailable" }, { status: 503 });
+  }
+  let result;
+  try {
+    result = await adoptLegacyStripeSubscription({
+      repo: ctx.repo,
+      gateway: createStripeGateway(configuration),
+      subscriptionId,
+      livemode: configuration.livemode,
+      backfillFromIso,
+      dryRun,
+      now: nowIso()
+    });
+  } catch (error) {
+    if (error instanceof StripeLegacyAdoptionError) {
+      return jsonResponse({ error: error.code }, { status: 409 });
+    }
+    const providerError = stripeProviderErrorSummary(error);
+    if (providerError) {
+      logWorkerError(ctx.env, "stripe_legacy_adoption_provider_failed", error);
+      return jsonResponse({ error: "stripe_provider_error", provider: providerError }, { status: 502 });
+    }
+    throw error;
+  }
+  if (!dryRun) {
+    try {
+      await ctx.repo.createAudit({
+        actorType: "USER",
+        actorId: ctx.actor!.id,
+        action: "STRIPE_LEGACY_SUBSCRIPTION_ADOPTED",
+        entityType: "stripe_checkout",
+        entityId: result.checkoutId,
+        summary: "Suscripción heredada de Stripe incorporada",
+        metadata: {
+          giftType: result.giftType,
+          amountCents: result.amountCents,
+          invoicesRecorded: result.invoices.recorded,
+          invoicesAlreadyRecorded: result.invoices.alreadyRecorded,
+          backfilledCents: result.backfilledCents
+        }
+      });
+    } catch (error) {
+      logWorkerError(ctx.env, "stripe_legacy_adoption_audit_failed", error);
+    }
+  }
+  return jsonResponse(result);
+}
+
+function stripeProviderErrorSummary(error: unknown): { type: string; code: string | null; statusCode: number | null } | null {
+  if (!error || typeof error !== "object" || !("type" in error)) return null;
+  const type = String(error.type);
+  if (!type.startsWith("Stripe")) return null;
+  const statusCode = "statusCode" in error ? Number(error.statusCode) : NaN;
+  return {
+    type,
+    code: "code" in error && typeof error.code === "string" ? error.code : null,
+    statusCode: Number.isInteger(statusCode) ? statusCode : null
+  };
 }
 
 async function handleStripeWebhookSecretStage(ctx: ApiRouteContext): Promise<Response> {

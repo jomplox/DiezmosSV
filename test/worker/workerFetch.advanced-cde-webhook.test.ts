@@ -3,6 +3,7 @@ import worker from "../../src/worker/index";
 import { EnvironmentNotAllowedError } from "../../src/worker/services/environmentPolicy";
 import { IssuancePipeline } from "../../src/worker/services/pipeline";
 import type { WompiWebhook } from "../../src/worker/types";
+import { makeIntent } from "./fixtures";
 import { TEST_RESEND_REQUEST_ID } from "./support/documentDeliveryFixtures";
 import {
   advancedCdeDraft,
@@ -137,6 +138,42 @@ async function postRawSignedWompi(
   );
 }
 
+const OWNER_SESSION = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" } as const;
+const OPERATOR_SESSION = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" } as const;
+
+function referencedQuickBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    amount: "3000.00",
+    donorName: "Donante Referenciado",
+    donorDocumentType: "13",
+    donorDocument: "10000002-7",
+    donorEmail: "donante@example.org",
+    donorAddress: "Calle Ejemplo 123",
+    donorDepartamento: "06",
+    donorMunicipio: "23",
+    donorDistrito: "14",
+    paymentProvider: "N1CO",
+    paymentReference: "N1-40001",
+    paymentAuthorization: "000123",
+    ...overrides
+  };
+}
+
+function postQuickDte(db: InMemoryD1, body: unknown, appEnv: string, queued: unknown[]): Promise<Response> {
+  return worker.fetch(
+    new Request("https://example.org/api/test/dte", {
+      method: "POST",
+      headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }),
+    env(db, {
+      APP_ENV: appEnv,
+      EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
+      ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
+    })
+  );
+}
+
 describe("advanced CDE generation", () => {
   it.each(["/api/test/dte/advanced-template", "/api/test/dte/advanced"])(
     "restricts caller-controlled CDE generation to owners at %s",
@@ -166,7 +203,6 @@ describe("advanced CDE generation", () => {
   );
 
   it.each([
-    ["production", "/api/test/dte"],
     ["production", "/api/test/dte/advanced-template"],
     ["production", "/api/test/dte/advanced"],
     ["preview", "/api/test/dte"],
@@ -193,6 +229,116 @@ describe("advanced CDE generation", () => {
     expect(db.documents).toHaveLength(0);
     expect(send).not.toHaveBeenCalled();
     expect(db.audits).toHaveLength(0);
+  });
+
+  it("lets a production owner issue a payment-referenced quick CDE in 01", async () => {
+    const db = new InMemoryD1();
+    const queued: unknown[] = [];
+    db.sessionUser = { ...OWNER_SESSION };
+
+    const response = await postQuickDte(db, referencedQuickBody(), "production", queued);
+
+    expect(response.status).toBe(202);
+    expect(db.documents).toHaveLength(1);
+    const generated = JSON.parse(db.documents[0].plain_json);
+    expect(generated.identificacion).toMatchObject({ ambiente: "01", tipoDte: "15" });
+    expect(generated.otrosDocumentos[0]).toMatchObject({ descDocumento: "Referencia n1co", detalleDocumento: "N1-40001" });
+    expect(generated.resumen.pagos[0].referencia).toBe("000123");
+    expect(generated.receptor.direccion).toMatchObject({ departamento: "06", municipio: "23", distrito: "14" });
+    expect(db.documents[0]).toMatchObject({ wompi_event_id: null, environment: "01", amount_cents: 300000, status: "PENDING" });
+    expect(queued).toEqual([{ advancedDocumentId: db.documents[0].id }]);
+    const audit = db.audits.find((entry) => entry.action === "QUICK_CDE_CREATED");
+    expect(JSON.parse(String(audit?.metadata_json))).toEqual({
+      source: "quick_direct_generation",
+      paymentProvider: "N1CO",
+      paymentReference: "N1-40001",
+      paymentAuthorization: "000123"
+    });
+  });
+
+  it("restricts production quick CDEs to owners", async () => {
+    const db = new InMemoryD1();
+    const queued: unknown[] = [];
+    db.sessionUser = { ...OPERATOR_SESSION };
+
+    const response = await postQuickDte(db, referencedQuickBody(), "production", queued);
+
+    expect(response.status).toBe(403);
+    expect(db.documents).toHaveLength(0);
+    expect(queued).toEqual([]);
+  });
+
+  it("refuses a production quick CDE without a payment reference before consuming a control number", async () => {
+    const db = new InMemoryD1();
+    const queued: unknown[] = [];
+    db.sessionUser = { ...OWNER_SESSION };
+    const sequenceBefore = db.nextSequence;
+
+    const response = await postQuickDte(
+      db,
+      referencedQuickBody({ paymentProvider: "", paymentReference: "", paymentAuthorization: "" }),
+      "production",
+      queued
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: "missing_payment_reference" });
+    expect(db.documents).toHaveLength(0);
+    expect(queued).toEqual([]);
+    expect(db.nextSequence).toBe(sequenceBefore);
+  });
+
+  it("refuses a second live CDE for the same payment reference", async () => {
+    const db = new InMemoryD1();
+    const queued: unknown[] = [];
+    db.sessionUser = { ...OWNER_SESSION };
+
+    const first = await postQuickDte(db, referencedQuickBody(), "production", queued);
+    expect(first.status).toBe(202);
+    const sequenceAfterFirst = db.nextSequence;
+
+    const second = await postQuickDte(db, referencedQuickBody({ amount: "2000.00" }), "production", queued);
+
+    expect(second.status).toBe(409);
+    await expect(second.json()).resolves.toMatchObject({
+      error: "duplicate_payment_reference",
+      numeroControl: db.documents[0].numero_control
+    });
+    expect(db.documents).toHaveLength(1);
+    expect(queued).toHaveLength(1);
+    expect(db.nextSequence).toBe(sequenceAfterFirst);
+  });
+
+  it("re-issues a payment reference whose earlier CDE MH rejected", async () => {
+    const db = new InMemoryD1();
+    const queued: unknown[] = [];
+    db.sessionUser = { ...OWNER_SESSION };
+
+    expect((await postQuickDte(db, referencedQuickBody(), "production", queued)).status).toBe(202);
+    db.documents[0].status = "REJECTED";
+
+    const retry = await postQuickDte(db, referencedQuickBody(), "production", queued);
+
+    expect(retry.status).toBe(202);
+    expect(db.documents).toHaveLength(2);
+  });
+
+  it("rejects an incomplete payment reference even where it is optional", async () => {
+    const db = new InMemoryD1();
+    const queued: unknown[] = [];
+    db.sessionUser = { ...OPERATOR_SESSION };
+
+    const response = await postQuickDte(
+      db,
+      referencedQuickBody({ paymentAuthorization: "" }),
+      "staging",
+      queued
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: "incomplete_payment_reference" });
+    expect(db.documents).toHaveLength(0);
+    expect(queued).toEqual([]);
   });
 
   it("locks emission settings to the deployment's allowed ambiente", async () => {
@@ -1209,6 +1355,7 @@ describe("Wompi webhook integration", () => {
 
   it("normalizes the stored raw Wompi body before generating the queued CDE", async () => {
     const db = new InMemoryD1();
+    db.donationIntents.push({ ...makeIntent({ id: "di_pipeline_1", amount_cents: 2500, wompi_id_enlace: 555002 }) });
     const secret = "wompi-secret";
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
@@ -1217,6 +1364,8 @@ describe("Wompi webhook integration", () => {
       IdTransaccion: "wompi_pipeline_tx_1",
       ResultadoTransaccion: "ExitosaAprobada",
       EsProductiva: false,
+      IdExterno: "di_pipeline_1",
+      EnlacePago: { Id: 555002, IdentificadorEnlaceComercio: "di_pipeline_1" },
       cliente: {
         DocumentoIdentidad: "10000000-1",
         Nombre: "Example",

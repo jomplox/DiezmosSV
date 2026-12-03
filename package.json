@@ -14,11 +14,11 @@
     "cf:branding:migrate": "node scripts/migrate-runtime-branding-logo.mjs",
     "cf:whoami": "node scripts/run-private-wrangler.mjs whoami",
     "cf:migrate:staging": "node scripts/assert-release-provenance.mjs --env staging && node scripts/d1-migration-preflight.mjs --binding DB --env staging && node scripts/d1-schema-compatibility.mjs migrate --binding DB --env staging",
-    "cf:deploy:staging": "node scripts/assert-release-provenance.mjs --env staging && node scripts/assert-runtime-branding-logo.mjs --env staging && npm run build:private -- --env staging && node scripts/run-private-wrangler.mjs deploy --env staging --keep-vars",
+    "cf:deploy:staging": "node scripts/assert-release-provenance.mjs --env staging && node scripts/assert-runtime-branding-logo.mjs --env staging && npm run build:private -- --env staging && node scripts/run-private-wrangler.mjs versions upload --env staging --keep-vars && node scripts/wait-for-asset-propagation.mjs && node scripts/run-private-wrangler.mjs deploy --env staging --keep-vars",
     "cf:cutover:staging": "node scripts/assert-fiscal-cutover.mjs && node scripts/assert-release-provenance.mjs --env staging && node scripts/assert-runtime-branding-logo.mjs --env staging && npm run cf:migrate:staging && npm run cf:deploy:staging",
     "cf:tail:staging": "node scripts/assert-release-provenance.mjs --env staging && node scripts/run-private-wrangler.mjs tail --env staging",
     "cf:migrate:prod": "node scripts/assert-fiscal-cutover.mjs && node scripts/assert-release-provenance.mjs --env production && node scripts/d1-migration-preflight.mjs --binding DB --env production && node scripts/d1-schema-compatibility.mjs migrate --binding DB --env production",
-    "cf:deploy:prod": "node scripts/assert-fiscal-cutover.mjs && node scripts/assert-release-provenance.mjs --env production && node scripts/assert-runtime-branding-logo.mjs --env production && npm run build:private -- --env production && node scripts/run-private-wrangler.mjs deploy --env production --keep-vars",
+    "cf:deploy:prod": "node scripts/assert-fiscal-cutover.mjs && node scripts/assert-release-provenance.mjs --env production && node scripts/assert-runtime-branding-logo.mjs --env production && npm run build:private -- --env production && node scripts/run-private-wrangler.mjs versions upload --env production --keep-vars && node scripts/wait-for-asset-propagation.mjs && node scripts/run-private-wrangler.mjs deploy --env production --keep-vars",
     "cf:tail:prod": "node scripts/assert-release-provenance.mjs --env production && node scripts/run-private-wrangler.mjs tail --env production",
     "smoke:staging": "node scripts/staging-smoke.mjs",
     "test": "vitest run",
@@ -41,26 +41,26 @@
   },
   "dependencies": {
     "@stripe/react-stripe-js": "6.8.1",
-    "@stripe/stripe-js": "9.13.0",
+    "@stripe/stripe-js": "9.14.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
-    "lucide-react": "^1.33.0",
+    "lucide-react": "^1.34.0",
     "pdf-lib": "^1.17.1",
     "qrcode": "^1.5.4",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8",
+    "react-dom": "^19.3.0",
     "stripe": "22.6.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.1",
+    "@playwright/test": "^1.64.0",
     "@types/node": "^26.2.0",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.4",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.2.2",
-    "vitest": "^4.1.11",
-    "wrangler": "^4.124.0"
+    "vitest": "^5.0.3",
+    "wrangler": "^4.148.0"
   }
 }

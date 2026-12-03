@@ -1,12 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
   analyticsRangePresets,
+  barLabelIndices,
+  formatChartCents,
+  niceScale,
+  weeklyStats,
+  changePct,
+  formatChange,
+  formatDayRange,
+  attentionItems,
   formatMonthLabel,
   formatWeekLabel,
   monthlyChartModel,
   yoyChartModel,
+  sequentialFillPct,
   filterGiftType,
   heatmapMax,
+  heatmapHourRange,
+  arrowKeyIndex,
   funnelStages,
   type ClientAnalytics,
   type GiftTypeFilter
@@ -70,6 +81,32 @@ describe("yoyChartModel", () => {
   });
 });
 
+describe("yoyChartModel prior-year availability", () => {
+  it("reports no prior year while every prior month is empty", () => {
+    const model = yoyChartModel([
+      { month: "07", currentCents: 68700, priorCents: 0 },
+      { month: "08", currentCents: 342700, priorCents: 0 }
+    ]);
+    expect(model.hasPrior).toBe(false);
+  });
+
+  it("reports a prior year as soon as one prior month has gifts", () => {
+    const model = yoyChartModel([
+      { month: "07", currentCents: 68700, priorCents: 0 },
+      { month: "08", currentCents: 0, priorCents: 1200 }
+    ]);
+    expect(model.hasPrior).toBe(true);
+  });
+});
+
+describe("sequentialFillPct", () => {
+  it("scales a 0-100 share onto a fill that tops out at 60%", () => {
+    expect(sequentialFillPct(0)).toBe(0);
+    expect(sequentialFillPct(50)).toBe(30);
+    expect(sequentialFillPct(100)).toBe(60);
+  });
+});
+
 describe("filterGiftType", () => {
   const analytics = {
     giving: {
@@ -122,5 +159,151 @@ describe("heatmapMax", () => {
       ])
     ).toBe(7);
     expect(heatmapMax([])).toBe(0);
+  });
+});
+
+describe("niceScale", () => {
+  it("rounds a money peak up to round dollar gridlines", () => {
+    // $59,800 peak -> gridlines every $20,000 up to $60,000 (values in cents).
+    expect(niceScale(5_980_000)).toEqual({ max: 6_000_000, ticks: [0, 2_000_000, 4_000_000, 6_000_000] });
+  });
+
+  it("keeps count axes on whole numbers", () => {
+    expect(niceScale(3, { integer: true })).toEqual({ max: 3, ticks: [0, 1, 2, 3] });
+    expect(niceScale(1, { integer: true })).toEqual({ max: 1, ticks: [0, 1] });
+  });
+
+  it("gives an empty series a single baseline", () => {
+    expect(niceScale(0)).toEqual({ max: 1, ticks: [0] });
+  });
+});
+
+describe("formatChartCents", () => {
+  it("labels chart values in whole dollars with thousands separators", () => {
+    expect(formatChartCents(2_500_000)).toBe("$25,000");
+    expect(formatChartCents(125_050)).toBe("$1,251");
+  });
+});
+
+describe("barLabelIndices", () => {
+  it("labels only the peak and the latest bar, even when every label would fit", () => {
+    expect([...barLabelIndices([5, 9, 3], 60, () => 40)].sort()).toEqual([1, 2]);
+  });
+
+  it("labels only the peak and the latest bar when labels would collide", () => {
+    expect([...barLabelIndices([9, 3, 2, 4], 12, () => 40)].sort()).toEqual([0, 3]);
+  });
+
+  it("drops the latest label when a taller neighbouring bar would cut through it", () => {
+    expect([...barLabelIndices([5, 3, 9, 4], 12, () => 40)]).toEqual([2]);
+  });
+
+  it("skips zero-height bars", () => {
+    expect([...barLabelIndices([0, 0], 60, () => 20)]).toEqual([]);
+  });
+});
+
+describe("heatmapHourRange", () => {
+  it("spans the first to the last hour that has a gift, ignoring empty cells", () => {
+    expect(
+      heatmapHourRange([
+        { day: 0, hour: 2, count: 0 },
+        { day: 6, hour: 8, count: 4 },
+        { day: 2, hour: 20, count: 3 }
+      ])
+    ).toEqual({ from: 8, to: 20 });
+  });
+
+  it("keeps the whole day when there is nothing to trim to", () => {
+    expect(heatmapHourRange([])).toEqual({ from: 0, to: 23 });
+  });
+});
+
+describe("arrowKeyIndex", () => {
+  it("enters the series from either end", () => {
+    expect(arrowKeyIndex("ArrowRight", null, 5)).toBe(0);
+    expect(arrowKeyIndex("ArrowLeft", null, 5)).toBe(4);
+  });
+
+  it("steps one position and stops at the ends", () => {
+    expect(arrowKeyIndex("ArrowRight", 1, 5)).toBe(2);
+    expect(arrowKeyIndex("ArrowLeft", 1, 5)).toBe(0);
+    expect(arrowKeyIndex("ArrowRight", 4, 5)).toBe(4);
+    expect(arrowKeyIndex("ArrowLeft", 0, 5)).toBe(0);
+  });
+
+  it("jumps to either end and leaves on Escape", () => {
+    expect(arrowKeyIndex("Home", 3, 5)).toBe(0);
+    expect(arrowKeyIndex("End", 1, 5)).toBe(4);
+    expect(arrowKeyIndex("Escape", 2, 5)).toBeNull();
+  });
+
+  it("ignores other keys and empty series", () => {
+    expect(arrowKeyIndex("a", 2, 5)).toBeUndefined();
+    expect(arrowKeyIndex("ArrowRight", null, 0)).toBeUndefined();
+  });
+});
+
+describe("weeklyStats", () => {
+  it("summarizes the period total, weekly average and best week", () => {
+    expect(
+      weeklyStats([
+        { key: "2026-10-05", value: 10_000 },
+        { key: "2026-10-12", value: 40_000 },
+        { key: "2026-10-19", value: 25_000 }
+      ])
+    ).toEqual({ total: 75_000, average: 25_000, peak: { key: "2026-10-12", value: 40_000 } });
+  });
+
+  it("reports no best week for an empty series", () => {
+    expect(weeklyStats([])).toEqual({ total: 0, average: 0, peak: null });
+  });
+});
+
+describe("changePct", () => {
+  it("returns the percentage change against the comparison total", () => {
+    expect(changePct(11500, 10000)).toBe(15);
+    expect(changePct(7500, 10000)).toBe(-25);
+    expect(changePct(10000, 10000)).toBe(0);
+  });
+
+  it("has no percentage when there is nothing to compare against", () => {
+    expect(changePct(5000, 0)).toBeNull();
+  });
+});
+
+describe("formatChange", () => {
+  it("marks the direction with an arrow and a sign-free percentage", () => {
+    expect(formatChange(15)).toBe("▲ 15 %");
+    expect(formatChange(-25.44)).toBe("▼ 25.4 %");
+    expect(formatChange(0)).toBe("= 0 %");
+  });
+});
+
+describe("formatDayRange", () => {
+  it("prints both days and the year once", () => {
+    expect(formatDayRange({ from: "2026-11-01", to: "2026-11-30" })).toBe("01/11 – 30/11/2026");
+  });
+
+  it("prints both years when the range crosses a year", () => {
+    expect(formatDayRange({ from: "2025-12-15", to: "2026-01-14" })).toBe("15/12/2025 – 14/01/2026");
+  });
+});
+
+describe("attentionItems", () => {
+  it("lists nothing when no CDE and no payment is waiting", () => {
+    expect(attentionItems({ failedDocuments: 0, moreFailedDocuments: false, paymentsWithoutCde: 0 })).toEqual([]);
+  });
+
+  it("names each kind of pending item with its count", () => {
+    expect(attentionItems({ failedDocuments: 3, moreFailedDocuments: false, paymentsWithoutCde: 1 })).toEqual([
+      "3 CDE con fallo",
+      "1 pago sin CDE"
+    ]);
+    expect(attentionItems({ failedDocuments: 0, moreFailedDocuments: false, paymentsWithoutCde: 2 })).toEqual(["2 pagos sin CDE"]);
+  });
+
+  it("says more than the page size when the failed CDE list has another page", () => {
+    expect(attentionItems({ failedDocuments: 50, moreFailedDocuments: true, paymentsWithoutCde: 0 })).toEqual(["más de 50 CDE con fallo"]);
   });
 });

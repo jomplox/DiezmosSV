@@ -1,7 +1,6 @@
 import type {
   DonationGiftType,
   DonationIntentDocumentType,
-  DonationIntentListItem,
   DonationIntentRecord,
   WompiPaymentLink
 } from "../../types";
@@ -350,40 +349,6 @@ export async function expireDonationIntentsByIds(
     .run();
 }
 
-// Newest-first listing for the admin "Donaciones en línea" panel (Task 5). The
-// LEFT JOIN exposes the emitted CDE's numero_control AND its donor_name for
-// COMPLETED intents (which carry document_id) and leaves both null for every other
-// status. The donante shown in the panel comes from the document (lifted from the
-// webhook), since the intent no longer stores name/email.
-export async function listRecentDonationIntents(
-  db: D1Database,
-  limit = 50
-): Promise<DonationIntentListItem[]> {
-  // Least privilege: allowlist only the columns the admin "Donaciones en línea" panel
-  // renders (status, tipo, amount, donante-from-document, numero de control, fecha).
-  // A prior `SELECT donation_intents.*` shipped donor PII (donor_document, donor_email),
-  // the client IP, and the Wompi payment-link URLs to the browser even though nothing
-  // renders them.
-  const rows = await db
-    .prepare(
-      `SELECT donation_intents.id,
-                donation_intents.status,
-                donation_intents.amount_cents,
-                donation_intents.document_id,
-                donation_intents.gift_type,
-                donation_intents.created_at,
-                dte_documents.numero_control AS numero_control,
-                dte_documents.donor_name AS document_donor_name
-         FROM donation_intents
-         LEFT JOIN dte_documents ON dte_documents.id = donation_intents.document_id
-         ORDER BY donation_intents.created_at DESC, donation_intents.id DESC
-         LIMIT ?`
-    )
-    .bind(Math.min(Math.max(Math.trunc(limit), 1), 100))
-    .all<DonationIntentListItem>();
-  return rows.results ?? [];
-}
-
 // Single indexed lookup (idx_donation_intents_document_id, migration 0009) for the
 // document detail's donor-data-verified badge: is there a COMPLETED intent that
 // produced this CDE?
@@ -408,4 +373,181 @@ export async function hasAuditAction(
     .bind(action, entityType, entityId)
     .first<{ id: string }>();
   return Boolean(row);
+}
+
+// n1co (migration 0049). The switch is a single CAS: only an unpaid, unexpired
+// LINK_CREATED Wompi intent whose fiscal data is attached moves to n1co, once.
+export async function switchIntentToN1co(
+  db: D1Database,
+  id: string,
+  link: { orderId: number; orderCode: string; paymentLinkUrl: string },
+  now: string
+): Promise<DonationIntentRecord | null> {
+  return db
+    .prepare(
+      `UPDATE donation_intents
+          SET payment_provider = 'N1CO',
+              n1co_order_id = COALESCE(n1co_order_id, ?),
+              n1co_order_code = COALESCE(n1co_order_code, ?),
+              n1co_payment_link_url = COALESCE(n1co_payment_link_url, ?),
+              updated_at = ?
+        WHERE id = ?
+          AND payment_provider = 'WOMPI'
+          AND status = 'LINK_CREATED'
+          AND paid_at IS NULL
+          AND donor_document IS NOT NULL
+          AND expires_at > ?
+        RETURNING *`
+    )
+    .bind(link.orderId, link.orderCode, link.paymentLinkUrl, now, id, now)
+    .first<DonationIntentRecord>();
+}
+
+// Stores the n1co order prepared behind a Wompi intent. The intent stays on Wompi:
+// nothing reads this order until switchIntentToN1co makes it the provider, and the
+// switch keeps whichever identity reached the row first.
+export async function prepareIntentN1coLink(
+  db: D1Database,
+  id: string,
+  link: { orderId: number; orderCode: string; paymentLinkUrl: string },
+  now: string
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `UPDATE donation_intents
+          SET n1co_order_id = ?,
+              n1co_order_code = ?,
+              n1co_payment_link_url = ?,
+              updated_at = ?
+        WHERE id = ?
+          AND payment_provider = 'WOMPI'
+          AND paid_at IS NULL
+          AND n1co_order_id IS NULL
+        RETURNING id`
+    )
+    .bind(link.orderId, link.orderCode, link.paymentLinkUrl, now, id)
+    .first<{ id: string }>();
+  return row !== null;
+}
+
+// An intent above Wompi's tope is born on n1co: a fresh PENDING row that never had
+// a Wompi link takes its n1co order identity and becomes LINK_CREATED in one step.
+export async function attachIntentN1coLink(
+  db: D1Database,
+  id: string,
+  link: { orderId: number; orderCode: string; paymentLinkUrl: string },
+  now: string
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `UPDATE donation_intents
+          SET payment_provider = 'N1CO',
+              n1co_order_id = ?,
+              n1co_order_code = ?,
+              n1co_payment_link_url = ?,
+              status = 'LINK_CREATED',
+              updated_at = ?
+        WHERE id = ?
+          AND status = 'PENDING'
+          AND payment_provider = 'WOMPI'
+          AND wompi_id_enlace IS NULL
+        RETURNING id`
+    )
+    .bind(link.orderId, link.orderCode, link.paymentLinkUrl, now, id)
+    .first<{ id: string }>();
+  return row !== null;
+}
+
+export async function markN1coIntentPaid(
+  db: D1Database,
+  id: string,
+  expectedOrderId: number,
+  donorPhone: string | null,
+  now: string
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE donation_intents
+          SET paid_at = ?,
+              updated_at = ?,
+              donor_phone = COALESCE(donor_phone, ?)
+        WHERE id = ?
+          AND payment_provider = 'N1CO'
+          AND n1co_order_id = ?
+          AND status IN ('LINK_CREATED', 'EXPIRED')
+          AND paid_at IS NULL`
+    )
+    .bind(now, now, donorPhone, id, expectedOrderId)
+    .run();
+}
+
+// First observation of PAID wins; every later webhook or reconciliation reads the
+// same instant back, so the canonical event body never differs between replays.
+export async function observeN1coPaid(
+  db: D1Database,
+  id: string,
+  expectedOrderId: number,
+  now: string
+): Promise<string | null> {
+  const row = await db
+    .prepare(
+      `UPDATE donation_intents
+          SET n1co_paid_observed_at = COALESCE(n1co_paid_observed_at, ?)
+        WHERE id = ?
+          AND payment_provider = 'N1CO'
+          AND n1co_order_id = ?
+        RETURNING n1co_paid_observed_at`
+    )
+    .bind(now, id, expectedOrderId)
+    .first<{ n1co_paid_observed_at: string | null }>();
+  return row?.n1co_paid_observed_at ?? null;
+}
+
+// n1co retries a webhook for only ~6 s, so unpaid n1co intents are polled by
+// their stored order code, never by n1co's /Orders list filters (which silently
+// ignore unknown fields and return every order).
+export async function listIntentsForN1coReconciliation(
+  db: D1Database,
+  createdAfter: string,
+  checkedBefore: string,
+  limit = INTENT_RECONCILIATION_SWEEP_LIMIT
+): Promise<DonationIntentRecord[]> {
+  const safeLimit = Math.max(1, Math.min(Math.trunc(limit), INTENT_RECONCILIATION_SWEEP_LIMIT));
+  const result = await db
+    .prepare(
+      `SELECT *
+         FROM donation_intents
+        WHERE payment_provider = 'N1CO'
+          AND n1co_order_code IS NOT NULL
+          AND status IN ('LINK_CREATED','EXPIRED')
+          AND paid_at IS NULL
+          AND created_at >= ?
+          AND (n1co_checked_at IS NULL OR n1co_checked_at < ?)
+        ORDER BY COALESCE(n1co_checked_at, created_at) ASC, id ASC
+        LIMIT ?`
+    )
+    .bind(createdAfter, checkedBefore, safeLimit)
+    .all<DonationIntentRecord>();
+  return result.results;
+}
+
+// Claims the next order lookup for one intent: callers that lose the CAS skip the
+// network call, so overlapping polls, webhooks, and cron ticks cost n1co one GET.
+export async function claimN1coCheck(
+  db: D1Database,
+  id: string,
+  checkedAt: string,
+  checkedBefore: string
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE donation_intents
+          SET n1co_checked_at = ?
+        WHERE id = ?
+          AND payment_provider = 'N1CO'
+          AND (n1co_checked_at IS NULL OR n1co_checked_at < ?)`
+    )
+    .bind(checkedAt, id, checkedBefore)
+    .run();
+  return Number(result.meta?.changes ?? 0) === 1;
 }

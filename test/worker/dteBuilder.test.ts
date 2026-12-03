@@ -10,6 +10,7 @@ import {
   RECEPTOR_ADDRESS_FALLBACK,
   resolveDonorComplemento
 } from "../../src/worker/domain/dteBuilder";
+import { DocumentSchemaValidationError, validateCde } from "../../src/worker/domain/schema";
 import type { DteDocumentRecord, EmisorConfig, WompiWebhook } from "../../src/worker/types";
 import { emisorConfig } from "./fixtures";
 
@@ -34,6 +35,36 @@ describe("DTE builders", () => {
     expect(document.cuerpoDocumento[0].descripcion).toBe("DONACIÓN");
   });
 
+  it("names the provider in the payment reference: Wompi unchanged, n1co labelled n1co", () => {
+    const wompi = buildCdeDocument(wompiSample as WompiWebhook, emisorConfig, {
+      sequence: 1,
+      issuedAt: new Date("2026-06-02T14:05:20.742-06:00")
+    }) as Record<string, any>;
+    const n1co = buildCdeDocument({
+      IdCuenta: "",
+      FechaTransaccion: "2026-10-10T18:00:00.000Z",
+      Monto: "25.50",
+      IdTransaccion: "n1co-22805",
+      ResultadoTransaccion: "ExitosaAprobada",
+      CodigoAutorizacion: "831000",
+      Cantidad: 1,
+      EsProductiva: false,
+      Proveedor: "N1CO",
+      EnlacePago: { Id: 22805, IdentificadorEnlaceComercio: "di_n1co" },
+      Cliente: { Nombre: "Ana Pérez", EMail: "ana@example.org" }
+    }, emisorConfig, { sequence: 2, issuedAt: new Date("2026-10-10T12:00:00-06:00") }) as Record<string, any>;
+
+    expect(wompi.otrosDocumentos[0].descDocumento).toBe("Referencia Wompi");
+    expect(wompi.apendice[0]).toMatchObject({ campo: "IdTransaccion", etiqueta: "Wompi" });
+    expect(n1co.otrosDocumentos[0]).toMatchObject({ descDocumento: "Referencia n1co", detalleDocumento: "n1co-22805" });
+    expect(n1co.apendice.slice(0, 3)).toEqual([
+      { campo: "IdTransaccion", etiqueta: "n1co", valor: "n1co-22805" },
+      { campo: "Autorizacion", etiqueta: "Código de autorización", valor: "831000" },
+      { campo: "Aplicativo", etiqueta: "Aplicativo", valor: "n1co" }
+    ]);
+    expect(n1co.resumen.pagos[0]).toMatchObject({ montoPago: 25.5, referencia: "831000" });
+  });
+
   it("uses the approved employee activity for domestic donations and preserves explicit activity", () => {
     const document = buildCdeDocument(wompiSample as WompiWebhook, emisorConfig, { sequence: 1 }) as Record<string, any>;
     expect(document.receptor).toMatchObject({ codDomiciliado: 1, codActividad: "10001", descActividad: "Empleados" });
@@ -49,6 +80,32 @@ describe("DTE builders", () => {
       Cliente: { ...wompiSample.Cliente, CodigoPais: "US" }
     } as WompiWebhook, emisorConfig, { sequence: 1 }) as Record<string, any>;
     expect(document.receptor).toMatchObject({ codDomiciliado: 2, codActividad: null, descActividad: null });
+  });
+
+  it.each(["10000002-7", "100000027"])("keeps DUI and employee activity fiscal-ready across issuance paths: %s", (dui) => {
+    const webhook = buildCdeDocument({
+      ...wompiSample,
+      Cliente: { ...wompiSample.Cliente, DocumentoIdentidad: dui }
+    } as WompiWebhook, emisorConfig, { sequence: 1 });
+    const direct = buildDirectCdeDocument({
+      donorName: "Donante Demo", donorDocumentType: "13", donorDocument: dui, amount: "10.00"
+    }, emisorConfig, { sequence: 2 });
+    const advancedInput = structuredClone(direct) as Record<string, any>;
+    advancedInput.receptor.numDocumento = dui;
+    advancedInput.receptor.codActividad = null;
+    advancedInput.receptor.descActividad = null;
+    const advanced = buildAdvancedCdeDocument(advancedInput, emisorConfig, { sequence: 3 });
+
+    for (const document of [webhook, direct, advanced]) {
+      expect(document.receptor).toMatchObject({
+        tipoDocumento: "13", numDocumento: "100000027",
+        codActividad: "10001", descActividad: "Empleados"
+      });
+      // The retention-document rename must never leak into a donation receptor.
+      expect(document.receptor).not.toHaveProperty("numeroDocumento");
+    }
+    expect(advancedInput.receptor.numDocumento).toBe(dui);
+    expect(advancedInput.receptor.codActividad).toBeNull();
   });
 
   it("uses a reserved generation code for a Wompi CDE", () => {
@@ -75,6 +132,54 @@ describe("DTE builders", () => {
     expect(document.cuerpoDocumento[0].valor).toBe(1.11);
     expect(document.resumen.valorTotal).toBe(1.11);
     expect(document.resumen.pagos[0].montoPago).toBe(1.11);
+  });
+
+  // A float multipleOf check rejected ~12% of cent amounts (21.15 / 1e-8 is
+  // 2114999999.9999998), stranding completed entregas without a CDE. Every cent amount
+  // is an exact multiple of the schema's 0.01 and 1e-8 as MH reads the JSON.
+  it("builds a schema-valid CDE for every cent amount up to $1,000", () => {
+    const document = buildCdeDocument({ ...wompiSample, Monto: "21.15" } as WompiWebhook, emisorConfig, {
+      sequence: 1,
+      issuedAt: new Date("2026-10-29T20:38:49.827-06:00")
+    }) as Record<string, any>;
+    const rejected: number[] = [];
+    for (let cents = 1; cents <= 100_000; cents += 1) {
+      const amount = Number((cents / 100).toFixed(2));
+      document.cuerpoDocumento[0].valorUni = amount;
+      document.cuerpoDocumento[0].valor = amount;
+      document.resumen.valorTotal = amount;
+      document.resumen.pagos[0].montoPago = amount;
+      try {
+        validateCde(document);
+      } catch {
+        rejected.push(amount);
+      }
+    }
+
+    expect(rejected.slice(0, 10)).toEqual([]);
+  });
+
+  it.each([
+    ["/resumen/valorTotal", "must be multiple of 0.01", (draft: Record<string, any>) => {
+      draft.resumen.valorTotal = 21.155;
+    }],
+    ["/cuerpoDocumento/0/valor", "must be multiple of 1e-8", (draft: Record<string, any>) => {
+      draft.cuerpoDocumento[0].valor = 21.150000001;
+    }]
+  ])("still rejects an amount finer than the schema allows at %s", (path, message, corrupt) => {
+    const draft = buildCdeDocument(wompiSample as WompiWebhook, emisorConfig, {
+      sequence: 1,
+      issuedAt: new Date("2026-06-02T14:05:20.742-06:00")
+    }) as Record<string, any>;
+    corrupt(draft);
+
+    let detail = "";
+    try {
+      buildAdvancedCdeDocument(draft, emisorConfig, { sequence: 2, environment: "00" });
+    } catch (error) {
+      detail = error instanceof DocumentSchemaValidationError ? error.detail : String(error);
+    }
+    expect(detail).toBe(`${path} ${message}`);
   });
 
   it("pins the CDE descripcion to DONACIÓN even when the Wompi link carries a product name", () => {
@@ -180,6 +285,60 @@ describe("DTE builders", () => {
       distrito: emisorConfig.direccion.distrito,
       complemento: FALLBACK_COMPLEMENTO
     });
+  });
+
+  it("carries a verified payment reference and the donor's own geography on a quick CDE", () => {
+    const document = buildDirectCdeDocument(
+      {
+        donorName: "Donante Referenciado",
+        donorDocumentType: "13",
+        donorDocument: "10000002-7",
+        amount: "3000.00",
+        donorAddress: "Calle Ejemplo 123",
+        donorDepartamento: "06",
+        donorMunicipio: "23",
+        donorDistrito: "14"
+      },
+      emisorConfig,
+      {
+        sequence: 4,
+        environment: "01",
+        issuedAt: new Date("2026-06-02T14:05:20.742-06:00"),
+        payment: { providerLabel: "n1co", reference: "N1-40001", authorization: "000123" }
+      }
+    ) as Record<string, any>;
+
+    expect(document.otrosDocumentos).toEqual([
+      { codDocAsociado: 1, descDocumento: "Referencia n1co", detalleDocumento: "N1-40001" }
+    ]);
+    expect(document.resumen.pagos).toEqual([
+      { codigo: emisorConfig.paymentMethodCode, montoPago: 3000, referencia: "000123" }
+    ]);
+    expect(document.apendice).toEqual([
+      { campo: "Origen", etiqueta: "Origen", valor: "DTE rápido" },
+      { campo: "IdTransaccion", etiqueta: "n1co", valor: "N1-40001" },
+      { campo: "Autorizacion", etiqueta: "Código de autorización", valor: "000123" }
+    ]);
+    expect(JSON.stringify(document)).not.toContain("Donación offline");
+    expect(document.receptor.direccion).toEqual({
+      departamento: "06",
+      municipio: "23",
+      distrito: "14",
+      complemento: "Calle Ejemplo 123"
+    });
+  });
+
+  it("refuses a partial or uncatalogued quick CDE geography", () => {
+    const base = { donorName: "Donante Directo", donorDocument: "SIN-DOCUMENTO", donorDocumentType: "37", amount: "5.00" };
+    const options = { sequence: 3, environment: "00" as const };
+
+    expect(() => buildDirectCdeDocument({ ...base, donorDepartamento: "06" }, emisorConfig, options))
+      .toThrow("Complete departamento, municipio y distrito");
+    expect(() => buildDirectCdeDocument(
+      { ...base, donorDepartamento: "06", donorMunicipio: "99", donorDistrito: "14" },
+      emisorConfig,
+      options
+    )).toThrow(/CAT-013/);
   });
 
   it("accepts valid DUI check-digit vectors in CDE receptor data", () => {

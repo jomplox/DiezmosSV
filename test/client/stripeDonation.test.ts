@@ -95,20 +95,18 @@ describe("Stripe donor browser contract", () => {
     expect(STRIPE_FREQ_ONCE_LABEL).toBe("Única");
     expect(STRIPE_FREQ_MONTHLY_LABEL).toBe("Mensual");
     expect(stripeIntro("Iglesia Ejemplo Central")).toBe(
-      "Su aporte apoya a Iglesia Ejemplo Central en El Salvador y se procesa en EE. UU. por Friends of Iglesia Ejemplo Central (501c3)."
+      "Procesado en EE. UU. por Friends of Iglesia Ejemplo Central (501c3)."
     );
     expect(stripeIntro(null)).toBe(
-      "Su aporte apoya a esta iglesia en El Salvador y se procesa en EE. UU. por una organización estadounidense 501c3."
+      "Procesado en EE. UU. por una organización estadounidense 501c3."
     );
     expect(stripeIntroSegments("Iglesia Ejemplo Central")).toEqual({
-      beneficiary: "Su aporte apoya a Iglesia Ejemplo Central en El Salvador",
-      processing: "y se procesa en EE. UU. por",
+      processing: "Procesado en EE. UU. por",
       legalOrganizationName: "Friends of Iglesia Ejemplo Central",
       legalOrganizationQualifier: "(501c3)."
     });
     expect(stripeIntroSegments(null)).toEqual({
-      beneficiary: "Su aporte apoya a esta iglesia en El Salvador",
-      processing: "y se procesa en EE. UU. por una organización estadounidense 501c3.",
+      processing: "Procesado en EE. UU. por una organización estadounidense 501c3.",
       legalOrganizationName: null,
       legalOrganizationQualifier: ""
     });
@@ -208,7 +206,8 @@ describe("Stripe donor page source contract", () => {
     expect(donarSource).toContain("stripeAttemptRef.current");
     expect(donarSource).toContain("giftType: stripeGiftType");
     expect(donarSource).toContain("<StripeDonationForm");
-    expect(donarSource).not.toContain("window.location.assign");
+    // Stripe stays embedded, as does every SV provider: the donor page never hands off same-tab.
+    expect(donarSource.match(/window\.location\.assign\(/g) ?? []).toHaveLength(0);
   });
 
   it("delegates the entire form to Stripe Embedded Checkout without pinning payment methods", () => {

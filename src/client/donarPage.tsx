@@ -1,6 +1,7 @@
 import { markDonorBrandingSettled } from "./donorReady";
 import svFlag from "./assets/sv-flag.svg";
 import { GIVEBUTTER_ICON_DATA_URI } from "./assets/givebutterIcon";
+import { N1CO_ICON_DATA_URI } from "./assets/n1coIcon";
 import { AlertCircle, CheckCircle2, ShieldCheck, SquareArrowOutUpRight } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -94,6 +95,7 @@ import {
 import { ORG_LOGO_PATHS, ORG_LOGO_VIEW_BOX } from "../worker/services/orgLogo";
 import { getCat008Districts, getCat013Municipalities, type CatalogOption } from "../shared/catalogs";
 import { formatDui, isValidDui } from "../shared/dui";
+import { formatUsdAmount } from "../shared/money";
 import { formatNit, isValidNitFormat } from "../shared/nit";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -256,10 +258,32 @@ const emptyDonationForm: DonationFormInput = {
 type DonarStage = "form" | "widget" | "thanks" | "closed";
 type DonarStep = 1 | 2 | 3;
 
+// A desktop pointer gets the provider's page in a new tab (the PayPal pattern);
+// touch devices stay in one tab, where a second tab is easy to lose.
+const DONAR_PROVIDER_TAB_QUERY = "(hover: hover) and (pointer: fine)";
+
+// n1co's checkout is embedded on Paso 3, and its cancelUrl brings the donor back to
+// this page inside that same frame. Only a frame of our own page counts: reading a
+// cross-origin parent's location throws.
+function framedBySelf(): boolean {
+  if (window.parent === window) {
+    return false;
+  }
+  try {
+    return window.parent.location.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 interface DonarIntent {
   intentId: string;
-  urlEnlace: string;
-  urlEnlaceLargo: string;
+  // Null when the gift is above Wompi's tope and the intent was born on n1co.
+  urlEnlace: string | null;
+  urlEnlaceLargo: string | null;
+  paymentProvider?: "WOMPI" | "N1CO";
+  // The server offers n1co only when it can both mint the link and verify its webhook.
+  n1coAvailable?: boolean;
 }
 
 // The built-in default logo, reusing the vector paths shared with the worker's PDF
@@ -475,6 +499,15 @@ export function DonarPage() {
   // (min(78vh, 820px)) until the first message. Tablet/desktop can then track the full
   // content height; mobile CSS caps the frame and keeps Wompi's own scrolling available.
   const [embedHeight, setEmbedHeight] = useState<number | null>(null);
+  // n1co alternative on Paso 3: the switch request in flight, its donor-facing failure,
+  // and the n1co page embedded in place of the Wompi form once the switch succeeds.
+  const [n1coRedirecting, setN1coRedirecting] = useState(false);
+  const [n1coError, setN1coError] = useState("");
+  const [n1coEmbedUrl, setN1coEmbedUrl] = useState<string | null>(null);
+  const [n1coFrameLoaded, setN1coFrameLoaded] = useState(false);
+  // Set once a provider's page is open in its own tab: this page waits for the entrega.
+  const [providerTab, setProviderTab] = useState<{ name: "Wompi" | "n1co"; url: string } | null>(null);
+  const [opensProviderTab] = useState(() => window.matchMedia(DONAR_PROVIDER_TAB_QUERY).matches);
   // Explicit focus targets: the hero amount input after a quick-fill and the
   // summary's Editar control on an embedded handoff step.
   const heroInputRef = useRef<HTMLInputElement | null>(null);
@@ -809,6 +842,23 @@ export function DonarPage() {
     };
   }, [stage, intent, verifyingWompiClose]);
 
+  // Backing out of n1co's embedded page lands this page inside that frame: reload it
+  // at the top so the donor starts over on one page, not one nested in another.
+  useEffect(() => {
+    if (framedBySelf()) {
+      window.top!.location.replace(window.location.href);
+    }
+  }, []);
+
+  // A gift above Wompi's tope has no Wompi form: n1co's page is the only way on, so it
+  // is embedded unprompted. A failure leaves the dock to retry.
+  useEffect(() => {
+    if (stage !== "widget" || intent?.paymentProvider !== "N1CO" || n1coEmbedUrl || n1coRedirecting || n1coError) {
+      return;
+    }
+    void chooseN1co();
+  }, [stage, intent, n1coEmbedUrl, n1coRedirecting, n1coError]);
+
   // Paso 1 → Paso 2. The SV and U.S. doors both gate on amount; U.S. gift type
   // is always an explicit state choice and travels in the Stripe request.
   function continueFromMonto(event: FormEvent) {
@@ -852,6 +902,9 @@ export function DonarPage() {
         body: donationIntentBody(form)
       });
       setHandoff("loading");
+      setN1coError("");
+      setN1coEmbedUrl(null);
+      setProviderTab(null);
       setIntent(created);
       setStage("widget");
       setStep(3);
@@ -859,6 +912,35 @@ export function DonarPage() {
       setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  // The donor picked n1co over the default Wompi form. The server mints the n1co link
+  // and retires the Wompi one before answering, so there are never two live ways to
+  // give for one intent. n1co's page then loads in the Wompi form's place, and the
+  // status poll moves this page to thanks once the entrega is received.
+  async function chooseN1co() {
+    if (!intent || n1coRedirecting) {
+      return;
+    }
+    setN1coError("");
+    setN1coRedirecting(true);
+    try {
+      const { paymentLinkUrl } = await donarApi<{ paymentLinkUrl: string }>(
+        `${DONAR_INTENT_PATH}/${encodeURIComponent(intent.intentId)}/n1co`,
+        { method: "POST", body: {} }
+      );
+      setN1coFrameLoaded(false);
+      setN1coEmbedUrl(paymentLinkUrl);
+    } catch (err) {
+      if (err instanceof DonarApiError && err.code === "intent_already_paid") {
+        // Wompi already received this entrega: confirm it instead of offering a second.
+        setHandoff("verifying");
+        return;
+      }
+      setN1coError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setN1coRedirecting(false);
     }
   }
 
@@ -916,6 +998,9 @@ export function DonarPage() {
     // Inline errors belong to a submit attempt on the screen being left.
     setFieldErrors({});
     if (step === 3) {
+      setN1coError("");
+      setN1coEmbedUrl(null);
+      setProviderTab(null);
       setIntent(null);
       setStage("form");
       setStep(2);
@@ -1043,10 +1128,14 @@ export function DonarPage() {
           <span>{DONAR_LANDING_HEADING}</span>
           {usDonation ? <UsFlagIcon className="donar-title-lane-flag" /> : <SvTitleWorldIcon />}
         </h1>
-        {step > 1 && (
-          <p className="donar-step-label">
-            {step === 2 && !usDonation ? DONAR_STEP_TITLE_DATOS : DONAR_STEP_TITLE_ENTREGA}
-          </p>
+        {step > 1 && !providerStep && <p className="donar-step-label">{DONAR_STEP_TITLE_DATOS}</p>}
+        {/* Provider steps pair the step label with the gift summary: stacked on
+            desktop, folded into one line on phones so the hosted form gains room. */}
+        {providerStep && (
+          <div className="donar-provider-head">
+            <p className="donar-step-label">{DONAR_STEP_TITLE_ENTREGA}</p>
+            {summary}
+          </div>
         )}
 
         {/* Paso 1 assurance: right under the heading, name the legal document this
@@ -1353,25 +1442,27 @@ export function DonarPage() {
             owns the embedded form and dynamically renders eligible methods. */}
         {step === 2 && usDonation && (
           <div className={`donar-stripe donar-step${givebutterAvailable ? " donar-stripe-has-provider-dock" : ""}`}>
-            {summary}
             <div className="donar-handoff">
               {/* tabIndex={-1} makes this programmatically focusable without adding a
                   tab stop: it is the landing point when the donor returns to Stripe. */}
               <p className="donar-intro" ref={stripeIntroRef} tabIndex={-1}>
-                {stripeIntroduction.beneficiary}<span className="donar-intro-flag"><DonarFlagBadge country="sv" /></span>{" "}
                 {stripeIntroduction.processing}
                 {stripeIntroduction.legalOrganizationName && (
                   <>
                     {" "}
-                    <a
-                      className="donar-intro-organization-link"
-                      href={GIVEBUTTER_ABOUT_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {stripeIntroduction.legalOrganizationName}
-                    </a>{" "}
-                    {stripeIntroduction.legalOrganizationQualifier}
+                    {/* The legal name and its qualifier move to the next line as one unit
+                        instead of breaking mid-name or stranding "(501c3)". */}
+                    <span className="donar-intro-legal">
+                      <a
+                        className="donar-intro-organization-link"
+                        href={GIVEBUTTER_ABOUT_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {stripeIntroduction.legalOrganizationName}
+                      </a>{" "}
+                      {stripeIntroduction.legalOrganizationQualifier}
+                    </span>
                   </>
                 )}
               </p>
@@ -1480,15 +1571,58 @@ export function DonarPage() {
           </div>
         )}
 
-        {/* Paso 3 — Entrega (SV door). Summary line above the existing Wompi
-            handoff: embedded checkout iframe, manual backup, polling, neutral close. */}
+        {/* Paso 3 — Entrega (SV door). The summary rides in the provider head above
+            the Wompi handoff: embedded checkout iframe, manual backup, polling, neutral close. */}
         {step === 3 && !usDonation && (
-          <div className="donar-step donar-wompi">
-            {summary}
-
+          <div className={`donar-step donar-wompi${stage === "widget" && intent?.n1coAvailable ? " donar-wompi-has-provider-dock" : ""}`}>
             {stage === "widget" && intent && (
               <div className="donar-handoff">
-                <p className="donar-intro">Complete su entrega de forma segura con Wompi. Al finalizar, verá aquí la confirmación.</p>
+                {/* Above Wompi's tope the server mints only an n1co link: no Wompi form
+                    is shown that would decline the gift, and the dock is the way on. */}
+                {providerTab ? (
+                  <>
+                    <div className="donar-widget-loading" role="status">
+                      <span className="donar-spinner" aria-hidden="true" />
+                      Complete su entrega en la pestaña de {providerTab.name}. Al finalizar, verá aquí la confirmación.
+                    </div>
+                    <a className="link-button donar-wompi-hint" href={providerTab.url} target="_blank" rel="noopener noreferrer">
+                      ¿No ve la pestaña de {providerTab.name}? Ábrala aquí
+                    </a>
+                  </>
+                ) : n1coEmbedUrl ? (
+                  <>
+                    {/* Only the generic line is redundant beside the frame on phones;
+                        the over-tope explanation says why n1co replaced Wompi. */}
+                    <p className={intent.paymentProvider === "N1CO" ? "donar-intro" : "donar-intro donar-provider-intro"}>
+                      {intent.paymentProvider === "N1CO"
+                        ? "Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co."
+                        : "Complete su entrega de forma segura con n1co. Al finalizar, verá aquí la confirmación."}
+                    </p>
+                    {!n1coFrameLoaded && (
+                      <div className="donar-widget-loading" role="status">
+                        <span className="donar-spinner" aria-hidden="true" />
+                        Preparando su entrega con n1co…
+                      </div>
+                    )}
+                    <iframe
+                      className="donar-hosted-surface donar-embed donar-n1co-embed"
+                      src={n1coEmbedUrl}
+                      title="Entrega segura con n1co"
+                      onLoad={() => setN1coFrameLoaded(true)}
+                    />
+                    <a
+                      className="link-button donar-wompi-hint"
+                      href={n1coEmbedUrl} target="_blank" rel="noopener noreferrer"
+                      onClick={() => setProviderTab({ name: "n1co", url: n1coEmbedUrl })}
+                    >
+                      ¿Problemas con el formulario? Continúe aquí
+                    </a>
+                  </>
+                ) : intent.paymentProvider === "N1CO" ? (
+                  <p className="donar-intro">Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.</p>
+                ) : (
+                <>
+                <p className="donar-intro donar-provider-intro">Complete su entrega de forma segura con Wompi. Al finalizar, verá aquí la confirmación.</p>
                 {/* The iframe stays mounted for the WHOLE widget stage. Wompi posts
                     { message: "close" } both when the donor backs out and when it hands
                     off to the bank's 3DS challenge — and that challenge renders inside
@@ -1510,14 +1644,50 @@ export function DonarPage() {
                 )}
                 <iframe
                   className="donar-hosted-surface donar-embed"
-                  src={widgetUrlFrom(intent.urlEnlaceLargo)}
+                  src={widgetUrlFrom(intent.urlEnlaceLargo ?? "")}
                   title="Entrega segura con Wompi"
                   style={embedHeight ? { height: embedHeight } : undefined}
                   onLoad={() => setHandoff((current) => (current === "verifying" ? current : "ready"))}
                 />
-                <a className="link-button donar-wompi-hint" href={intent.urlEnlace}>
+                <a
+                  className="link-button donar-wompi-hint"
+                  href={intent.urlEnlace ?? undefined}
+                  target={opensProviderTab ? "_blank" : undefined}
+                  rel={opensProviderTab ? "noopener noreferrer" : undefined}
+                  onClick={() => {
+                    if (opensProviderTab && intent.urlEnlace) {
+                      setProviderTab({ name: "Wompi", url: intent.urlEnlace });
+                    }
+                  }}
+                >
                   ¿Problemas con el formulario? Continúe aquí
                 </a>
+                </>
+                )}
+                {n1coError && <p className="auth-notice" role="alert">{n1coError}</p>}
+                {/* Second-class alternative for donors already in the n1co ecosystem,
+                    shaped like the U.S. Givebutter dock. Wompi stays the default form. */}
+                {intent.n1coAvailable && !providerTab && !n1coEmbedUrl && (
+                  <div className="donar-provider-dock">
+                    <button
+                      type="button"
+                      className="donar-provider-choice donar-provider-choice-n1co"
+                      disabled={n1coRedirecting}
+                      onClick={() => void chooseN1co()}
+                    >
+                      <img src={N1CO_ICON_DATA_URI} alt="" aria-hidden="true" />
+                      <span className="donar-provider-choice-copy">
+                        <strong>
+                          {n1coRedirecting
+                            ? "Preparando su entrega con n1co…"
+                            : form.giftType === "OFRENDA" ? "Ofrendar con n1co" : "Diezmar con n1co"}
+                        </strong>
+                        <small>(Con su cuenta n1co)</small>
+                      </span>
+                      <span className="donar-provider-choice-arrow" aria-hidden="true">→</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1541,7 +1711,7 @@ function DonarThankYou({ monto, supportEmail }: { monto?: string; supportEmail: 
           <CheckCircle2 size={56} />
         </div>
         <h1>{DONAR_THANK_YOU_TITLE}</h1>
-        {monto && <p className="donar-thanks-amount">Monto: ${monto}</p>}
+        {monto && <p className="donar-thanks-amount">Monto: {formatUsdAmount(monto)}</p>}
         <DonarSupport supportEmail={supportEmail} />
         <p className="donar-intro">{DONAR_THANK_YOU_BODY}</p>
       </div>

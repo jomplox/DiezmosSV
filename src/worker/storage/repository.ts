@@ -1,4 +1,4 @@
-import type { Ambiente, ContingencyBatchLineRecord, ContingencyBatchRecord, DonationIntentListItem, DonationIntentRecord, DteDocumentRecord, FiscalCorrectionRecord, WompiDocumentIdentifiers, WompiEventRecord, WompiIssuanceFailureItem, WompiIssuanceRetrySnapshot, WompiPaymentLink, WompiWebhook } from "../types";
+import type { Ambiente, ContingencyBatchLineRecord, ContingencyBatchRecord, DonationIntentRecord, DteDocumentRecord, FiscalCorrectionRecord, WompiDocumentIdentifiers, WompiEventRecord, WompiIssuanceFailureItem, WompiIssuanceRetrySnapshot, WompiPaymentLink, WompiWebhook } from "../types";
 import type { AuditRequestContext } from "../services/requestContext";
 import type { ContactSourceRow } from "../services/contacts";
 import {
@@ -61,6 +61,7 @@ import {
   INTENT_RECONCILIATION_SWEEP_LIMIT as DONATION_INTENT_RECONCILIATION_SWEEP_LIMIT,
   applyIntentDatosWithCapability as applyIntentDatosWithCapabilityRepository,
   attachIntentLink as attachIntentLinkRepository,
+  attachIntentN1coLink as attachIntentN1coLinkRepository,
   completeIntentForPostAcceptOwner as completeIntentForPostAcceptOwnerRepository,
   createDonationIntent as createDonationIntentRepository,
   expireDonationIntentsByIds as expireDonationIntentsByIdsRepository,
@@ -69,18 +70,25 @@ import {
   hasAuditAction as hasAuditActionRepository,
   listIntentsForWompiReconciliation as listIntentsForWompiReconciliationRepository,
   listIntentsExpiringBefore as listIntentsExpiringBeforeRepository,
-  listRecentDonationIntents as listRecentDonationIntentsRepository,
   markIntentCompleted as markIntentCompletedRepository,
   markIntentPaid as markIntentPaidRepository,
   touchIntentWompiReconciliationCheck as touchIntentWompiReconciliationCheckRepository,
+  listIntentsForN1coReconciliation as listIntentsForN1coReconciliationRepository,
+  markN1coIntentPaid as markN1coIntentPaidRepository,
+  observeN1coPaid as observeN1coPaidRepository,
+  switchIntentToN1co as switchIntentToN1coRepository,
+  prepareIntentN1coLink as prepareIntentN1coLinkRepository,
+  claimN1coCheck as claimN1coCheckRepository,
   type CreateDonationIntentInput,
   type IntentDatosInput
 } from "./repository/donationIntents";
 import {
+  adoptLegacyStripeCheckout as adoptLegacyStripeCheckoutRepository,
   applyStripeRefund as applyStripeRefundRepository,
   attachStripeCheckoutSession as attachStripeCheckoutSessionRepository,
   attachStripeInvoicePaymentIntent as attachStripeInvoicePaymentIntentRepository,
   claimNextStripeAcknowledgment as claimNextStripeAcknowledgmentRepository,
+  claimStripeAdoptionIntroduction as claimStripeAdoptionIntroductionRepository,
   claimStripeWebhookEvent as claimStripeWebhookEventRepository,
   failStripeCheckoutCreation as failStripeCheckoutCreationRepository,
   finalizeStripeAcknowledgment as finalizeStripeAcknowledgmentRepository,
@@ -100,6 +108,7 @@ import {
   reclaimStripeCheckoutCreation as reclaimStripeCheckoutCreationRepository,
   reconcileStripeAcknowledgment as reconcileStripeAcknowledgmentRepository,
   recordStripeGiftAndAcknowledgment as recordStripeGiftAndAcknowledgmentRepository,
+  recordSuppressedStripeInvoiceGift as recordSuppressedStripeInvoiceGiftRepository,
   recordStripePaymentMethodForCheckout as recordStripePaymentMethodForCheckoutRepository,
   recordStripePaymentMethodForInvoiceByPaymentIntent as recordStripePaymentMethodForInvoiceByPaymentIntentRepository,
   recordStripeWebhookPaymentMethodEvidence as recordStripeWebhookPaymentMethodEvidenceRepository,
@@ -155,7 +164,10 @@ import {
   earliestDteDocumentCreatedAt as earliestDteDocumentCreatedAtRepository,
   listDonationIntentsForAnalytics as listDonationIntentsForAnalyticsRepository,
   listEmailDeliveriesForAnalytics as listEmailDeliveriesForAnalyticsRepository,
-  listWompiLaneDocumentsForAnalytics as listWompiLaneDocumentsForAnalyticsRepository
+  listDocumentsForAnalytics as listDocumentsForAnalyticsRepository,
+  listStripeGiftsForAnalytics as listStripeGiftsForAnalyticsRepository,
+  sumGivingByChannel as sumGivingByChannelRepository,
+  type GivingChannelTotals
 } from "./repository/analyticsReads";
 import {
   RETENTION_PAGE_SIZE,
@@ -185,6 +197,11 @@ import {
   type DonorExplorerFilters,
   type DonorExplorerPage
 } from "./repository/donors";
+import {
+  listDonations as listDonationsRepository,
+  type DonationLedgerFilters,
+  type DonationLedgerPage
+} from "./repository/donationsLedger";
 import {
   claimCorrectedWompiEventIssuance as claimCorrectedWompiEventIssuanceRepository,
   claimInitialWompiIssuanceAttempt as claimInitialWompiIssuanceAttemptRepository,
@@ -216,6 +233,7 @@ import {
   createAndAttachDocumentInvalidationEvent as createAndAttachDocumentInvalidationEventRepository,
   createClaimedWompiDteDocument as createClaimedWompiDteDocumentRepository,
   createDteDocument as createDteDocumentRepository,
+  findLiveDteDocumentByPaymentReference as findLiveDteDocumentByPaymentReferenceRepository,
   getDteDocument as getDteDocumentRepository,
   getDteDocumentByWompiEvent as getDteDocumentByWompiEventRepository,
   hasHandledEmail as hasHandledEmailRepository,
@@ -529,6 +547,24 @@ export class Repository {
     input: Parameters<typeof finalizeStripeAcknowledgmentRepository>[1]
   ): Promise<boolean> {
     return finalizeStripeAcknowledgmentRepository(this.db, input);
+  }
+
+  async adoptLegacyStripeCheckout(
+    input: Parameters<typeof adoptLegacyStripeCheckoutRepository>[1]
+  ): Promise<StripeCheckoutRecord | null> {
+    return adoptLegacyStripeCheckoutRepository(this.db, input);
+  }
+
+  async recordSuppressedStripeInvoiceGift(
+    input: Parameters<typeof recordSuppressedStripeInvoiceGiftRepository>[1]
+  ): ReturnType<typeof recordSuppressedStripeInvoiceGiftRepository> {
+    return recordSuppressedStripeInvoiceGiftRepository(this.db, input);
+  }
+
+  async claimStripeAdoptionIntroduction(
+    input: Parameters<typeof claimStripeAdoptionIntroductionRepository>[1]
+  ): Promise<boolean> {
+    return claimStripeAdoptionIntroductionRepository(this.db, input);
   }
 
   async getStripeAcknowledgmentEvidenceSource(
@@ -979,6 +1015,22 @@ export class Repository {
     return attachIntentLinkRepository(this.db, id, link);
   }
 
+  async attachIntentN1coLink(
+    id: string,
+    link: { orderId: number; orderCode: string; paymentLinkUrl: string },
+    now: string
+  ): Promise<boolean> {
+    return attachIntentN1coLinkRepository(this.db, id, link, now);
+  }
+
+  async prepareIntentN1coLink(
+    id: string,
+    link: { orderId: number; orderCode: string; paymentLinkUrl: string },
+    now: string
+  ): Promise<boolean> {
+    return prepareIntentN1coLinkRepository(this.db, id, link, now);
+  }
+
   async applyIntentDatosWithCapability(
     id: string,
     datosTokenHash: string,
@@ -1006,6 +1058,34 @@ export class Repository {
     direccionComplemento: string | null = null
   ): Promise<void> {
     return markIntentPaidRepository(this.db, id, expectedLinkId, donorPhone, direccionComplemento);
+  }
+
+  async switchIntentToN1co(
+    id: string,
+    link: { orderId: number; orderCode: string; paymentLinkUrl: string },
+    now: string
+  ): Promise<DonationIntentRecord | null> {
+    return switchIntentToN1coRepository(this.db, id, link, now);
+  }
+
+  async markN1coIntentPaid(id: string, expectedOrderId: number, donorPhone: string | null, now: string): Promise<void> {
+    return markN1coIntentPaidRepository(this.db, id, expectedOrderId, donorPhone, now);
+  }
+
+  async observeN1coPaid(id: string, expectedOrderId: number, now: string): Promise<string | null> {
+    return observeN1coPaidRepository(this.db, id, expectedOrderId, now);
+  }
+
+  async listIntentsForN1coReconciliation(
+    createdAfter: string,
+    checkedBefore: string,
+    limit = DONATION_INTENT_RECONCILIATION_SWEEP_LIMIT
+  ): Promise<DonationIntentRecord[]> {
+    return listIntentsForN1coReconciliationRepository(this.db, createdAfter, checkedBefore, limit);
+  }
+
+  async claimN1coCheck(id: string, checkedAt: string, checkedBefore: string): Promise<boolean> {
+    return claimN1coCheckRepository(this.db, id, checkedAt, checkedBefore);
   }
 
   async listIntentsForWompiReconciliation(
@@ -1047,12 +1127,6 @@ export class Repository {
     return expireDonationIntentsByIdsRepository(this.db, ids, updatedAt);
   }
 
-  async listRecentDonationIntents(
-    limit = 50
-  ): Promise<DonationIntentListItem[]> {
-    return listRecentDonationIntentsRepository(this.db, limit);
-  }
-
   async getCompletedIntentForDocument(documentId: string): Promise<{ id: string } | null> {
     return getCompletedIntentForDocumentRepository(this.db, documentId);
   }
@@ -1079,6 +1153,14 @@ export class Repository {
     contingencyPeriodId?: string | null;
   }): Promise<DteDocumentRecord> {
     return createDteDocumentRepository(this.db, this as unknown as DteDocumentHost, input);
+  }
+
+  async findLiveDteDocumentByPaymentReference(
+    environment: Ambiente,
+    descDocumento: string,
+    detalleDocumento: string
+  ): Promise<Pick<DteDocumentRecord, "id" | "numero_control" | "status"> | null> {
+    return findLiveDteDocumentByPaymentReferenceRepository(this.db, environment, descDocumento, detalleDocumento);
   }
 
   async createClaimedWompiDteDocument(input: {
@@ -1150,6 +1232,10 @@ export class Repository {
     return listDonorsRepository(this.db, filters);
   }
 
+  async listDonations(filters: DonationLedgerFilters): Promise<DonationLedgerPage> {
+    return listDonationsRepository(this.db, filters);
+  }
+
   // Earliest issued document's created_at, used by the backups panel to bound the
   // expected month range when the archive predates (or is emptier than) the DB.
   // Returns null when there are no documents at all.
@@ -1206,19 +1292,19 @@ export class Repository {
     );
   }
 
-  // ----- Analítica (carril Wompi) -----
+  // ----- Analítica -----
   //
   // Lectores paginados por keyset (mismo estilo que aggregateAnnualDonors) que
-  // alimentan las funciones puras de src/worker/services/analytics.ts. TODOS filtran
-  // por environment y por el rango [startIso, endIso), y el carril Wompi se restringe
-  // con wompi_event_id IS NOT NULL: los CDE emitidos a mano (rápido/avanzado) quedan
-  // fuera POR DISEÑO porque nunca llevan wompi_event_id.
+  // alimentan las funciones puras de src/worker/services/analytics.ts. Los de
+  // documentos filtran por environment y por el rango [startIso, endIso) y traen ambos
+  // carriles: el de Wompi y los CDE emitidos a mano (sin wompi_event_id).
 
-  // Documentos del carril Wompi emitidos en el rango, con la geografía y el tipo de
-  // regalo del intent correlacionado (LEFT JOIN por document_id) proyectados a cada
-  // fila para que la función pura no tenga que unir en memoria. Filtra por issued_at
-  // y pagina por (issued_at, id).
-  async listWompiLaneDocumentsForAnalytics(
+  // Documentos emitidos en el rango, de ambos carriles (Wompi y emitidos a mano), con la
+  // geografía y el tipo de regalo del intent correlacionado (LEFT JOIN por document_id)
+  // proyectados a cada fila para que la función pura no tenga que unir en memoria; un
+  // CDE emitido a mano no tiene intent y los lleva en null. Filtra por issued_at y
+  // pagina por (issued_at, id).
+  async listDocumentsForAnalytics(
     range: { startIso: string; endIso: string },
     environment: Ambiente,
     cursor: { issuedAt: string; id: string } | null,
@@ -1228,10 +1314,10 @@ export class Repository {
       Pick<
         DteDocumentRecord,
         "id" | "wompi_event_id" | "environment" | "status" | "donor_email" | "donor_name" | "amount_cents" | "issued_at" | "accepted_at" | "transmission_deferred_at"
-      > & { direccion_departamento: string | null; donor_pais: string | null; gift_type: string | null }
+      > & { direccion_departamento: string | null; direccion_municipio: string | null; donor_pais: string | null; gift_type: string | null }
     >
   > {
-    return listWompiLaneDocumentsForAnalyticsRepository(this.db, range, environment, cursor, limit);
+    return listDocumentsForAnalyticsRepository(this.db, range, environment, cursor, limit);
   }
 
   // Intents del carril Wompi creados en el rango, correlacionados a su ambiente vía el
@@ -1252,8 +1338,8 @@ export class Repository {
     return listDonationIntentsForAnalyticsRepository(this.db, range, environment, cursor, limit);
   }
 
-  // Entregas de correo del carril Wompi en el rango: solo las adjuntas a documentos con
-  // wompi_event_id en el ambiente pedido. Pagina por (created_at, id).
+  // Entregas de correo en el rango, adjuntas a documentos del ambiente pedido (ambos
+  // carriles). Pagina por (created_at, id).
   async listEmailDeliveriesForAnalytics(
     range: { startIso: string; endIso: string },
     environment: Ambiente,
@@ -1261,6 +1347,24 @@ export class Repository {
     limit = RETENTION_PAGE_SIZE
   ): Promise<Array<{ id: string; document_id: string; status: string; created_at: string }>> {
     return listEmailDeliveriesForAnalyticsRepository(this.db, range, environment, cursor, limit);
+  }
+
+  async listStripeGiftsForAnalytics(
+    range: { startIso: string; endIso: string },
+    cursor: { settledAt: string; id: string } | null,
+    limit = RETENTION_PAGE_SIZE
+  ): Promise<
+    Array<{ id: string; donor_email: string | null; donor_name: string | null; amount_cents: number; settled_at: string; gift_type: string; country: string | null }>
+  > {
+    return listStripeGiftsForAnalyticsRepository(this.db, range, cursor, limit);
+  }
+
+  async sumGivingByChannel(
+    range: { startIso: string; endIso: string },
+    environment: Ambiente,
+    includeStripe: boolean
+  ): Promise<GivingChannelTotals> {
+    return sumGivingByChannelRepository(this.db, range, environment, includeStripe);
   }
 
   async updateDocumentSigned(id: string, signedJws: string, expectedStatus: string): Promise<boolean> {

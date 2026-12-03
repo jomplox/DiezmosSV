@@ -602,7 +602,7 @@ describe("document invalidation", () => {
     expect((await repository.listAcceptedDteDocumentsForExport()).map((document) => document.id)).toEqual(["doc_definitive"]);
     expect((await repository.listAcceptedDocumentsInYear(range, null)).map((document) => document.id)).toEqual(["doc_definitive"]);
     expect((await repository.listAcceptedWompiContactRows("00", null)).map((row) => row.id)).toEqual(["doc_definitive"]);
-    expect((await repository.listWompiLaneDocumentsForAnalytics(range, "00", null)).map((document) => document.id)).toEqual(["doc_definitive"]);
+    expect((await repository.listDocumentsForAnalytics(range, "00", null)).map((document) => document.id)).toEqual(["doc_definitive"]);
   });
 
   it("emails an invalidation notice when MH accepts the invalidation event", async () => {
@@ -709,7 +709,7 @@ describe("document invalidation", () => {
       email_type: "dteInvalidation",
       document_status_at_send: "INVALIDATED",
       template_version: expect.stringMatching(/^dteInvalidation:sha256:[a-f0-9]{64}$/),
-      pdf_renderer_version: "cde-pdf:v5",
+      pdf_renderer_version: "cde-pdf:v7",
       pdf_sha256: invalidationPdfSha256,
       dte_json_sha256: await sha256Hex(invalidationJsonBytes),
       provider_delivery_id: providerDeliveryId,

@@ -104,6 +104,8 @@ export interface YoyChartModel {
   current: number[];
   prior: number[];
   maxCents: number;
+  // False until some prior-year month has gifts; the overlay is not drawn before then.
+  hasPrior: boolean;
 }
 
 // Current vs prior-year overlay on a shared scale for the YoY line chart.
@@ -113,8 +115,15 @@ export function yoyChartModel(series: AnalyticsYoyPoint[]): YoyChartModel {
     months: series.map((point) => point.month),
     current: series.map((point) => point.currentCents),
     prior: series.map((point) => point.priorCents),
-    maxCents
+    maxCents,
+    hasPrior: series.some((point) => point.priorCents > 0)
   };
+}
+
+// Cohort and heatmap cells mix the chart color into the surface by this percentage. A
+// 0-100 share tops out at 60% so the dark figure printed on the darkest cell stays legible.
+export function sequentialFillPct(share: number): number {
+  return Math.round(share * 0.6);
 }
 
 // The giving series shown for a gift-type filter. "Todos" is the full monthly total;
@@ -151,4 +160,147 @@ export function heatmapMax(cells: AnalyticsHeatmapCell[]): number {
   return cells.reduce((max, cell) => Math.max(max, cell.count), 0);
 }
 
+// Hours drawn on the heatmap: from the first to the last hour of the day with a gift, so
+// the empty small hours do not take half the grid. The whole day when there is no gift.
+export function heatmapHourRange(cells: AnalyticsHeatmapCell[]): { from: number; to: number } {
+  const hours = cells.filter((cell) => cell.count > 0).map((cell) => cell.hour);
+  return hours.length > 0 ? { from: Math.min(...hours), to: Math.max(...hours) } : { from: 0, to: 23 };
+}
+
 export const DAY_LABELS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
+
+// ----- Chart scales and labels -----
+
+export interface ValueScale {
+  max: number;
+  ticks: number[];
+}
+
+// Rounds a series peak up to a "nice" axis top with 3–4 evenly spaced gridlines
+// (1, 2, 2.5 or 5 × a power of ten). Count axes stay on whole numbers.
+export function niceScale(peak: number, options: { integer?: boolean } = {}): ValueScale {
+  if (!(peak > 0)) {
+    return { max: 1, ticks: [0] };
+  }
+  const raw = peak / 4;
+  const magnitude = 10 ** Math.floor(Math.log10(raw));
+  const multipliers = options.integer ? [1, 2, 5, 10] : [1, 2, 2.5, 5, 10];
+  const multiplier = multipliers.find((candidate) => candidate * magnitude >= raw) ?? 10;
+  let step = Number((multiplier * magnitude).toPrecision(12));
+  if (options.integer) {
+    step = Math.max(1, Math.ceil(step));
+  }
+  const max = Math.ceil(peak / step) * step;
+  const ticks: number[] = [];
+  for (let tick = 0; tick <= max; tick += step) {
+    ticks.push(Number(tick.toPrecision(12)));
+  }
+  return { max, ticks };
+}
+
+const WHOLE_DOLLARS = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0
+});
+
+// Axis and bar labels read in whole dollars ("$25,000"); exact cents stay in the
+// tooltips and tables.
+export function formatChartCents(amountCents: number): string {
+  return WHOLE_DOLLARS.format(amountCents / 100);
+}
+
+// Which bars get a printed value: the peak and the latest one. Every other value is read
+// off the gridlines or the tooltip. The latest label is dropped when a taller bar in a
+// slot it spills into would cut through it.
+export function barLabelIndices(values: number[], slotWidth: number, labelWidth: (index: number) => number): Set<number> {
+  const filled = values.flatMap((value, index) => (value > 0 ? [index] : []));
+  if (filled.length === 0) {
+    return new Set();
+  }
+  const peak = filled.reduce((best, index) => (values[index] > values[best] ? index : best), filled[0]);
+  const latest = filled[filled.length - 1];
+  const reach = Math.max(0, Math.ceil(labelWidth(latest) / 2 / slotWidth - 0.5));
+  const clear = values.slice(Math.max(0, latest - reach), latest).every((value) => value <= values[latest]);
+  return new Set(clear ? [peak, latest] : [peak]);
+}
+
+// Keyboard stepping through a row of positions (chart categories, section tabs): the
+// arrows move one step and stop at the ends, Home/End jump, Escape leaves (null).
+// Returns undefined for a key that does not move the position.
+export function arrowKeyIndex(key: string, current: number | null, count: number): number | null | undefined {
+  if (count === 0) {
+    return undefined;
+  }
+  switch (key) {
+    case "ArrowRight":
+      return current === null ? 0 : Math.min(current + 1, count - 1);
+    case "ArrowLeft":
+      return current === null ? count - 1 : Math.max(current - 1, 0);
+    case "Home":
+      return 0;
+    case "End":
+      return count - 1;
+    case "Escape":
+      return null;
+    default:
+      return undefined;
+  }
+}
+
+export interface WeeklyStats {
+  total: number;
+  average: number;
+  peak: { key: string; value: number } | null;
+}
+
+export function weeklyStats(points: Array<{ key: string; value: number }>): WeeklyStats {
+  const total = points.reduce((sum, point) => sum + point.value, 0);
+  const peak = points.reduce<WeeklyStats["peak"]>((best, point) => (!best || point.value > best.value ? point : best), null);
+  return {
+    total,
+    average: points.length > 0 ? Math.round(total / points.length) : 0,
+    peak: peak ? { key: peak.key, value: peak.value } : null
+  };
+}
+
+// Percentage change against a comparison total; null when there is nothing to compare against.
+export function changePct(current: number, comparison: number): number | null {
+  return comparison > 0 ? ((current - comparison) / comparison) * 100 : null;
+}
+
+// 15 -> "▲ 15 %", -25.44 -> "▼ 25.4 %". The arrow carries the direction, so it never
+// depends on color.
+export function formatChange(pct: number): string {
+  const size = Math.round(Math.abs(pct) * 10) / 10;
+  return size === 0 ? "= 0 %" : `${pct > 0 ? "▲" : "▼"} ${size} %`;
+}
+
+// { from: "2026-11-01", to: "2026-11-30" } -> "01/11 – 30/11/2026"; both years when they differ.
+export function formatDayRange(range: { from: string; to: string }): string {
+  const [fromYear, fromMonth, fromDay] = range.from.split("-");
+  const [toYear, toMonth, toDay] = range.to.split("-");
+  const start = fromYear === toYear ? `${fromDay}/${fromMonth}` : `${fromDay}/${fromMonth}/${fromYear}`;
+  return `${start} – ${toDay}/${toMonth}/${toYear}`;
+}
+
+// What the Fallos view is holding for the operator. Both counts come from the same two
+// requests that view makes, so the strip in Analítica cannot disagree with it.
+export interface AttentionCounts {
+  failedDocuments: number;
+  moreFailedDocuments: boolean;
+  paymentsWithoutCde: number;
+}
+
+// { failedDocuments: 3, paymentsWithoutCde: 1 } -> ["3 CDE con fallo", "1 pago sin CDE"]; empty when nothing waits.
+export function attentionItems(counts: AttentionCounts): string[] {
+  const items: string[] = [];
+  if (counts.failedDocuments > 0) {
+    items.push(`${counts.moreFailedDocuments ? "más de " : ""}${counts.failedDocuments} CDE con fallo`);
+  }
+  if (counts.paymentsWithoutCde > 0) {
+    items.push(`${counts.paymentsWithoutCde} ${counts.paymentsWithoutCde === 1 ? "pago" : "pagos"} sin CDE`);
+  }
+  return items;
+}

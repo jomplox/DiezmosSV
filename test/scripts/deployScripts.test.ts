@@ -80,10 +80,10 @@ describe("remote deploy and migration scripts", () => {
 
   it("wires the branding gate into both deploy scripts", () => {
     expect(packageJson.scripts["cf:deploy:staging"]).toBe(
-      "node scripts/assert-release-provenance.mjs --env staging && node scripts/assert-runtime-branding-logo.mjs --env staging && npm run build:private -- --env staging && node scripts/run-private-wrangler.mjs deploy --env staging --keep-vars"
+      "node scripts/assert-release-provenance.mjs --env staging && node scripts/assert-runtime-branding-logo.mjs --env staging && npm run build:private -- --env staging && node scripts/run-private-wrangler.mjs versions upload --env staging --keep-vars && node scripts/wait-for-asset-propagation.mjs && node scripts/run-private-wrangler.mjs deploy --env staging --keep-vars"
     );
     expect(packageJson.scripts["cf:deploy:prod"]).toBe(
-      "node scripts/assert-fiscal-cutover.mjs && node scripts/assert-release-provenance.mjs --env production && node scripts/assert-runtime-branding-logo.mjs --env production && npm run build:private -- --env production && node scripts/run-private-wrangler.mjs deploy --env production --keep-vars"
+      "node scripts/assert-fiscal-cutover.mjs && node scripts/assert-release-provenance.mjs --env production && node scripts/assert-runtime-branding-logo.mjs --env production && npm run build:private -- --env production && node scripts/run-private-wrangler.mjs versions upload --env production --keep-vars && node scripts/wait-for-asset-propagation.mjs && node scripts/run-private-wrangler.mjs deploy --env production --keep-vars"
     );
     expect(packageJson.scripts["cf:branding:check"]).toBe(
       "node scripts/assert-runtime-branding-logo.mjs"

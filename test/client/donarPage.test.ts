@@ -29,7 +29,6 @@ import {
   STRIPE_MONTHLY_LABEL,
   STRIPE_US_COUNTRY_CODE,
   stripeIntro,
-  stripeIntroSegments,
   DONAR_CHANGE_DOOR_LABEL,
   DONAR_DOOR_EEUU_DESC,
   DONAR_DOOR_EEUU_LABEL,
@@ -880,7 +879,7 @@ describe("donar wizard source contract", () => {
     // it directly keeps the donor inside the wizard: no popup, no overlay.
     expect(donarSource).toContain("<iframe");
     expect(donarSource).toContain('className="donar-hosted-surface donar-embed"');
-    expect(donarSource).toContain("src={widgetUrlFrom(intent.urlEnlaceLargo)}");
+    expect(donarSource).toContain("src={widgetUrlFrom(intent.urlEnlaceLargo ?? \"\")}");
     expect(stylesSource).toContain(".donar-embed");
   });
 
@@ -1149,19 +1148,21 @@ describe("Stripe donar page source contract", () => {
   it("shows the production 501c3 explanation and mounts the Stripe form in place", () => {
     const intro = stripeIntro("Iglesia Ejemplo Central");
     expect(donarSource).toContain("stripeIntroSegments(branding.organizationName)");
-    expect(stripeIntroSegments("Iglesia Ejemplo Central").beneficiary).toContain(
-      "Iglesia Ejemplo Central en El Salvador"
-    );
     expect(intro).toContain("Friends of Iglesia Ejemplo Central (501c3)");
-    // The US door funds the SAME church — the intro says so, never implying a
-    // different beneficiary.
-    expect(intro).toContain("apoya a Iglesia Ejemplo Central en El Salvador");
+    // One legal line: who processes the gift. The beneficiary is named right
+    // below it by Stripe's "Donación a {organización}" line, which our worker
+    // sets — repeating it here wrapped the disclosure onto three ragged lines.
+    expect(intro).toBe("Procesado en EE. UU. por Friends of Iglesia Ejemplo Central (501c3).");
+    expect(intro).not.toContain("El Salvador");
+    // The legal name and "(501c3)" wrap as one unit, never mid-name.
+    expect(pageSource).toContain('<span className="donar-intro-legal">');
+    expect(stylesSource).toMatch(/\.donar-intro-legal\s*\{[^}]*display:\s*inline-block;[^}]*max-width:\s*100%/);
     expect(pageSource).toContain("<StripeDonationForm");
     expect(pageSource).toContain("session={stripeSessionAttempt.session}");
   });
 
   it("uses neutral donor copy when public branding has no configured organization", () => {
-    expect(stripeIntro(null)).toContain("apoya a esta iglesia en El Salvador");
+    expect(stripeIntro(null)).toBe("Procesado en EE. UU. por una organización estadounidense 501c3.");
     expect(stripeIntro("   ")).toContain("una organización estadounidense 501c3");
     expect(stripeIntro(null)).not.toMatch(/ExampleOrganization|ExamplePerson1/);
   });
@@ -1237,6 +1238,131 @@ describe("Stripe donar page source contract", () => {
     expect(pageSource).toContain("donationIntentBody(");
     expect(pageSource).toContain("DONAR_INTENT_PATH");
     expect(pageSource).toContain("STRIPE_CHECKOUT_PATH");
+  });
+});
+
+// n1co is a second-class alternative on the SV door: Wompi's embedded form stays the
+// default on Paso 3, and donors already in the n1co ecosystem get a small dock (same
+// shape as the U.S. Givebutter dock) that loads n1co's hosted page in its place.
+describe("donar n1co alternative", () => {
+  const svEntrega = donarSource.slice(
+    donarSource.indexOf("{/* Paso 3 — Entrega (SV door)"),
+    donarSource.indexOf("function DonarThankYou")
+  );
+  const n1coDock = svEntrega.slice(svEntrega.indexOf("donar-provider-dock"));
+
+  it("offers the dock only when the server advertises n1co, below the default Wompi form", () => {
+    expect(donarSource).toMatch(/interface DonarIntent \{[^}]*n1coAvailable\?: boolean;/);
+    expect(svEntrega).toContain("intent.n1coAvailable && !providerTab && !n1coEmbedUrl && (");
+    // Wompi's iframe renders first and unconditionally; the dock never replaces it.
+    expect(svEntrega.indexOf('className="donar-hosted-surface donar-embed"')).toBeGreaterThan(-1);
+    expect(svEntrega.indexOf("donar-provider-dock")).toBeGreaterThan(
+      svEntrega.indexOf('className="donar-hosted-surface donar-embed"')
+    );
+    expect(donarSource.match(/className="donar-hosted-surface donar-embed"/g) ?? []).toHaveLength(1);
+  });
+
+  it("hands a gift above Wompi's tope to n1co alone, with no Wompi form to fail on", () => {
+    // n1co's page is embedded unprompted: there is no other way on for this gift.
+    const autoEmbed = donarSource.slice(donarSource.indexOf('intent?.paymentProvider !== "N1CO"') - 200);
+    expect(autoEmbed.slice(0, 600)).toContain("void chooseN1co()");
+    expect(donarSource).toMatch(/interface DonarIntent \{[^}]*urlEnlace: string \| null;[^}]*urlEnlaceLargo: string \| null;/);
+    expect(donarSource).toMatch(/interface DonarIntent \{[^}]*paymentProvider\?: "WOMPI" \| "N1CO";/);
+    const n1coOnly = svEntrega.slice(svEntrega.indexOf('intent.paymentProvider === "N1CO" ? ('));
+    expect(n1coOnly.length).toBeLessThan(svEntrega.length);
+    const n1coBranch = n1coOnly.slice(0, n1coOnly.indexOf(") : ("));
+    expect(n1coBranch).toContain("Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.");
+    expect(n1coBranch).not.toContain("<iframe");
+    expect(n1coBranch).not.toContain("donar-wompi-hint");
+    // The Wompi form lives only in the other branch, and the dock follows both.
+    const wompiBranch = n1coOnly.slice(n1coOnly.indexOf(") : ("));
+    expect(wompiBranch.indexOf('className="donar-hosted-surface donar-embed"')).toBeGreaterThan(-1);
+    expect(wompiBranch.indexOf("intent.n1coAvailable && !providerTab && !n1coEmbedUrl && (")).toBeGreaterThan(
+      wompiBranch.indexOf('className="donar-hosted-surface donar-embed"')
+    );
+  });
+
+  it("names the gift and the n1co account in the dock, with the bundled n1co mark", () => {
+    expect(n1coDock).toContain("N1CO_ICON_DATA_URI");
+    expect(n1coDock).toContain('"Ofrendar con n1co"');
+    expect(n1coDock).toContain('"Diezmar con n1co"');
+    expect(n1coDock).toContain("(Con su cuenta n1co)");
+    expect(n1coDock).toContain("donar-provider-choice donar-provider-choice-n1co");
+    expect(stylesSource).toMatch(/\.donar-provider-choice-n1co img\s*\{[^}]*background:\s*#000000;/);
+  });
+
+  it("switches the intent server-side, then embeds n1co's page in place of the Wompi form", () => {
+    const chooser = donarSource.slice(donarSource.indexOf("async function chooseN1co"));
+    expect(chooser).toContain("`${DONAR_INTENT_PATH}/${encodeURIComponent(intent.intentId)}/n1co`");
+    expect(chooser).toContain('method: "POST"');
+    expect(chooser.slice(0, chooser.indexOf("} catch (err) {"))).toContain("setN1coEmbedUrl(paymentLinkUrl)");
+    // The donor never leaves this page for n1co, and no tab is opened on their behalf.
+    expect(donarSource.match(/window\.open\(/g) ?? []).toHaveLength(0);
+    expect(donarSource).not.toContain("window.location.assign(paymentLinkUrl)");
+
+    const embedded = svEntrega.slice(svEntrega.indexOf("n1coEmbedUrl ? ("));
+    expect(embedded.length).toBeLessThan(svEntrega.length);
+    const branch = embedded.slice(0, embedded.indexOf(") : "));
+    expect(branch).toContain("<iframe");
+    expect(branch).toContain('className="donar-hosted-surface donar-embed donar-n1co-embed"');
+    expect(branch).toContain("src={n1coEmbedUrl}");
+    expect(branch).toContain('title="Entrega segura con n1co"');
+    // Its escape hatch opens n1co in its own tab, and this page then waits for it.
+    expect(branch).toContain('href={n1coEmbedUrl} target="_blank" rel="noopener noreferrer"');
+    expect(branch).toContain('setProviderTab({ name: "n1co", url: n1coEmbedUrl })');
+    expect(branch).toContain("¿Problemas con el formulario? Continúe aquí");
+  });
+
+  it("breaks out to the top when n1co's frame returns the donor to this page", () => {
+    // n1co's cancelUrl loads the donor page inside the very frame that embedded n1co.
+    const breakout = donarSource.slice(donarSource.indexOf("function framedBySelf"));
+    expect(breakout.length).toBeLessThan(donarSource.length);
+    expect(breakout.slice(0, 600)).toContain("window.parent.location.origin === window.location.origin");
+    expect(donarSource).toContain("window.top!.location.replace(window.location.href)");
+  });
+
+  it("opens Wompi's escape link in a new tab on desktop and waits here, like n1co", () => {
+    // The Wompi form's hatch is the last one; n1co's embed carries its own above it.
+    const hint = svEntrega.slice(svEntrega.lastIndexOf("<a", svEntrega.lastIndexOf("¿Problemas con el formulario? Continúe aquí")));
+    expect(hint).toMatch(/^<a\s+className="link-button donar-wompi-hint"\s+href=\{intent\.urlEnlace \?\? undefined\}/);
+    expect(hint).toContain('target={opensProviderTab ? "_blank" : undefined}');
+    expect(hint).toContain('rel={opensProviderTab ? "noopener noreferrer" : undefined}');
+    expect(hint).toContain('setProviderTab({ name: "Wompi", url: intent.urlEnlace })');
+  });
+
+  it("waits on our page while the donor completes the entrega in the provider's tab", () => {
+    const waiting = svEntrega.slice(svEntrega.indexOf("providerTab ? ("));
+    expect(waiting.length).toBeLessThan(svEntrega.length);
+    const panel = waiting.slice(0, waiting.indexOf(") : "));
+    expect(panel).toContain('role="status"');
+    expect(panel).toContain("donar-spinner");
+    expect(panel).toContain("Complete su entrega en la pestaña de {providerTab.name}. Al finalizar, verá aquí la confirmación.");
+    expect(panel).toContain('href={providerTab.url} target="_blank" rel="noopener noreferrer"');
+    expect(panel).toContain("¿No ve la pestaña de {providerTab.name}? Ábrala aquí");
+    expect(panel).not.toContain("<iframe");
+    expect(panel).not.toContain("donar-provider-dock");
+  });
+
+  it("treats an entrega Wompi already received as verifying, never as a second gift", () => {
+    const chooser = donarSource.slice(donarSource.indexOf("async function chooseN1co"));
+    expect(chooser).toContain('err.code === "intent_already_paid"');
+    expect(chooser.slice(chooser.indexOf('"intent_already_paid"'))).toMatch(/^[^}]*setHandoff\("verifying"\)/);
+  });
+
+  it("disables the dock while the n1co entrega is being prepared and keeps Wompi on failure", () => {
+    expect(n1coDock).toContain("disabled={n1coRedirecting}");
+    expect(n1coDock).toContain('"Preparando su entrega con n1co…"');
+    expect(svEntrega).toContain("{n1coError && <p className=\"auth-notice\" role=\"alert\">{n1coError}</p>}");
+  });
+
+  it("keeps the mobile dock in flow so it never covers the Wompi form", () => {
+    expect(svEntrega).toContain("donar-wompi-has-provider-dock");
+    expect(stylesSource).toMatch(/\.donar-wompi-has-provider-dock \.donar-provider-dock\s*\{[^}]*position:\s*static;/);
+  });
+
+  it("shows n1co's hosted page the brand title, never transactional wording", () => {
+    const n1coApiSource = readFileSync(resolve(import.meta.dirname, "../../src/worker/services/n1coApi.ts"), "utf8");
+    expect(n1coApiSource).toContain('const ORDER_NAME = "Diezmos y Ofrendas";');
   });
 });
 

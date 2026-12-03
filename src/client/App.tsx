@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   FileText,
   FlaskConical,
+  HandCoins,
   LineChart,
   Braces,
   KeyRound,
@@ -30,7 +31,7 @@ import {
   Users
 } from "lucide-react";
 import { Fragment, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import type { AlertEmailState, AuditRow, BackupMonth, BackupsGrid, BackupVerifyResult, CredentialStatus, DocumentListPage, DonationIntentListItem, DteDocument, EmailSenderState, EmailTemplateScope, EmailTemplateSettings, EmailTemplateValue, EmissionEnvironmentState, FiscalCorrectionData, FiscalCorrectionProtectedContext, FiscalReconciliationState, ReceiptEmailDeliveryState, StripeAcknowledgmentReconciliationItem, StripeAnnualStatementPreview, StripeAnnualStatementPreviewDonor, StripeAnnualStatementSendResult, StripeSettingsState, User, WompiIssuanceFailureItem, WompiNotificationSettings } from "./types";
+import type { AlertEmailState, AuditRow, BackupMonth, BackupsGrid, BackupVerifyResult, CredentialStatus, DocumentListPage, DonationLedgerPage, DteDocument, EmailSenderState, EmailTemplateScope, EmailTemplateSettings, EmailTemplateValue, EmissionEnvironmentState, FiscalCorrectionData, FiscalCorrectionProtectedContext, FiscalReconciliationState, ReceiptEmailDeliveryState, StripeAcknowledgmentReconciliationItem, StripeAnnualStatementPreview, StripeAnnualStatementPreviewDonor, StripeAnnualStatementSendResult, StripeSettingsState, User, WompiIssuanceFailureItem, WompiNotificationSettings } from "./types";
 import {
   resolveAuthBootstrapStatus,
   shouldShowBootstrapMode,
@@ -59,9 +60,10 @@ import {
   type StripeOrganizationPendingWrite
 } from "./credentialSettings";
 import { AnalyticsView } from "./analyticsView";
-import { analyticsRangePresets, type AnalyticsRangePreset, type GiftTypeFilter } from "./analytics";
+import { analyticsRangePresets, type AnalyticsRangePreset, type AttentionCounts, type GiftTypeFilter } from "./analytics";
 import { DonorsView } from "./donorsView";
 import type { DonorExplorerPage } from "./donors";
+import { DonationsView } from "./donationsView";
 import type { AnalyticsResponse } from "./types";
 import { auditActionLabel, auditActorLabel, auditLocationLabel, auditProtocolLabel, AUDIT_CONTEXT_LABELS, auditSummaryLabel, catalogOptionLabel, documentDisplayStatus, entityLabel, environmentLabel, parseAuditContext, roleLabel, statusLabel, userFacingErrorMessage } from "./displayText";
 import {
@@ -74,7 +76,7 @@ import {
 } from "./fiscalCorrectionDialog";
 import { PASSWORD_POLICY_REQUIREMENTS, passwordPolicyFailures, passwordPolicySatisfied } from "../shared/passwordPolicy";
 import { isValidEmail } from "../shared/email";
-import { formatCents } from "../shared/money";
+import { formatCents, formatUsdAmount } from "../shared/money";
 import type { FiscalReceptorCorrection } from "../shared/fiscalCorrection";
 import {
   CAT012_DEPARTMENTS,
@@ -106,6 +108,7 @@ import {
   normalizeCat020CountryCode
 } from "../shared/catalogs";
 import { cleanDui, isDuiDocumentType, isValidDui } from "../shared/dui";
+import { MANUAL_PAYMENT_PROVIDERS, parseManualPaymentReference } from "../shared/manualPaymentReference";
 import { formatElSalvadorDateTime } from "../shared/legalWindows";
 import { cloneEmailTemplates, CredentialsPanel, scopedEmailTemplates } from "./credentialsPanel";
 import {
@@ -118,7 +121,6 @@ import {
   type ContactsPeriod,
   contactsPeriodRange,
   ExportPanel,
-  OnlineDonationsPanel,
   StripeAnnualStatementPanel,
   stripeStatementPreviewPath
 } from "./exportsPanel";
@@ -132,7 +134,7 @@ import {
 } from "./documentsView";
 
 type Role = "VIEWER" | "OPERATOR" | "ADMIN" | "OWNER";
-type View = "documents" | "donors" | "failures" | "contingency" | "audit" | "analytics" | "users" | "exports" | "credentials";
+type View = "documents" | "donations" | "donors" | "failures" | "contingency" | "audit" | "analytics" | "users" | "exports" | "credentials";
 export type FiscalCorrectionTarget =
   | { kind: "WOMPI_EVENT"; id: string }
   | { kind: "DTE_DOCUMENT"; id: string };
@@ -216,6 +218,7 @@ export function shouldRetainResendRequestIdAfterFailure(
 
 const navItems: Array<{ id: View; label: string; icon: typeof FileText; minRole?: Role }> = [
   { id: "documents", label: "Documentos", icon: FileText },
+  { id: "donations", label: "Donaciones", icon: HandCoins, minRole: "ADMIN" },
   { id: "donors", label: "Donantes", icon: ContactRound, minRole: "ADMIN" },
   { id: "failures", label: "Fallos", icon: AlertTriangle },
   { id: "contingency", label: "Contingencia", icon: Unplug },
@@ -225,6 +228,23 @@ const navItems: Array<{ id: View; label: string; icon: typeof FileText; minRole?
   { id: "exports", label: "Exportar", icon: FileSpreadsheet, minRole: "ADMIN" },
   { id: "credentials", label: "Configuración", icon: Settings, minRole: "OWNER" }
 ];
+
+// Sidebar sections, in display order. Record<View, …> makes the compiler reject a view
+// with no section, so a new nav item can never silently drop out of the sidebar.
+const NAV_GROUP_LABELS = { operacion: "Operación", analisis: "Análisis", administracion: "Administración" } as const;
+type NavGroup = keyof typeof NAV_GROUP_LABELS;
+const navGroupByView: Record<View, NavGroup> = {
+  documents: "operacion",
+  donations: "operacion",
+  donors: "operacion",
+  failures: "operacion",
+  contingency: "operacion",
+  analytics: "analisis",
+  exports: "analisis",
+  audit: "administracion",
+  users: "administracion",
+  credentials: "administracion"
+};
 
 export const credentialSettingsSectionIcons: Record<CredentialSettingsSectionId, typeof FileText> = {
   ambiente: Settings,
@@ -457,7 +477,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [contactsTo, setContactsTo] = useState(todayDateValue);
   const [contactsGiftType, setContactsGiftType] = useState<"todos" | "DIEZMO" | "OFRENDA">("todos");
   const [contactsColumns, setContactsColumns] = useState<Set<string>>(() => new Set(CONTACT_EXPORT_COLUMNS.map((column) => column.key)));
-  const [donationIntents, setDonationIntents] = useState<DonationIntentListItem[]>([]);
   const [backups, setBackups] = useState<BackupMonth[]>([]);
   const [backupVerifyByMonth, setBackupVerifyByMonth] = useState<Record<string, BackupVerifyResult>>({});
   const [donorVerifiedDocId, setDonorVerifiedDocId] = useState<string | null>(null);
@@ -492,6 +511,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsEnvironment, setAnalyticsEnvironment] = useState<"00" | "01" | null>(null);
+  const [analyticsAttention, setAnalyticsAttention] = useState<AttentionCounts | null>(null);
   const [analyticsPresetId, setAnalyticsPresetId] = useState<AnalyticsRangePreset["id"]>("trimestre");
   const [analyticsFrom, setAnalyticsFrom] = useState(() => analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!.from);
   const [analyticsTo, setAnalyticsTo] = useState(() => analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!.to);
@@ -686,6 +706,23 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     return preset ? { from: preset.from, to: preset.to } : { from: analyticsFrom, to: analyticsTo };
   }, [analyticsPresetId, analyticsPresets, analyticsFrom, analyticsTo]);
 
+  // The header badge names the active emission environment on every view, so it loads
+  // once per session. Best-effort: on failure the badge is simply not shown.
+  useEffect(() => {
+    if (!token || emissionEnvironment) {
+      return;
+    }
+    let cancelled = false;
+    void accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment")
+      .then((result) => {
+        if (!cancelled) setEmissionEnvironment(result.emissionEnvironment);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [token, emissionEnvironment]);
+
   // Default the ambiente selector to the ACTIVE emission environment the first time the
   // Analítica view is opened (loaded lazily so the rest of the app never pays for it).
   useEffect(() => {
@@ -734,6 +771,35 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       cancelled = true;
     };
   }, [view, token, analyticsEnvironment, analyticsRange.from, analyticsRange.to]);
+
+  // Operator strip in Analítica: the same two requests the Fallos view makes, so the two
+  // cannot disagree about what is pending. Re-read every time the view is opened; on
+  // failure the strip stays hidden rather than claiming that all is well.
+  useEffect(() => {
+    if (view !== "analytics" || !token) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      accountApi<DocumentListPage>(`/api/documents?attention=failures&limit=${DOCUMENT_PAGE_SIZE}`),
+      accountApi<{ failures: WompiIssuanceFailureItem[] }>("/api/wompi-events/issuance-failures")
+    ])
+      .then(([page, result]) => {
+        if (!cancelled) {
+          setAnalyticsAttention({
+            failedDocuments: page.documents.length,
+            moreFailedDocuments: page.hasMore,
+            paymentsWithoutCde: result.failures.length
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAnalyticsAttention(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view, token]);
 
   // The document list does not carry the donor-data-verified flag (it is a per-CDE
   // indexed lookup on the server), so fetch the selected document's detail to learn it.
@@ -1041,14 +1107,12 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         f960Preview,
         certificateResult,
         stripeStatementResult,
-        donationIntentResult,
         backupsResult,
         environmentResult
       ] = await Promise.all([
         accountApi<F960Preview>(`/api/exports/f960?${params}`),
         certificateResultPromise,
         stripeStatementResultPromise,
-        accountApi<{ intents: DonationIntentListItem[] }>("/api/donations/intents"),
         accountApi<BackupsGrid>("/api/admin/backups"),
         accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment")
       ]);
@@ -1077,7 +1141,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         if (stripeStatementRequest && stripeStatementResult?.status === "fulfilled") {
           commitStripeStatementPreview(stripeStatementRequest, stripeStatementResult.value, false);
         }
-        setDonationIntents(donationIntentResult.intents);
         setBackups(backupsResult.months);
         setEmissionEnvironment(environmentResult.emissionEnvironment);
       });
@@ -1225,7 +1288,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setContactsTo(todayDateValue());
     setContactsGiftType("todos");
     setContactsColumns(new Set(CONTACT_EXPORT_COLUMNS.map((column) => column.key)));
-    setDonationIntents([]);
     setBackups([]);
     setBackupVerifyByMonth({});
     setDonorVerifiedDocId(null);
@@ -2901,31 +2963,51 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
           </button>
         </div>
-        <nav>
-          {visibleNavItems.map((item) => {
-            const Icon = item.icon;
+        <nav aria-label="Navegación principal">
+          {(Object.keys(NAV_GROUP_LABELS) as NavGroup[]).map((group) => {
+            const items = visibleNavItems.filter((item) => navGroupByView[item.id] === group);
+            if (items.length === 0) return null;
             return (
-              <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => changeView(item.id)} aria-label={item.label} title={item.label}>
-                <Icon size={18} />
-                <span className="nav-label">{item.label}</span>
-              </button>
+              <div key={group} className="nav-group" role="group" aria-labelledby={`nav-group-${group}`}>
+                <span id={`nav-group-${group}`} className="nav-group-label">{NAV_GROUP_LABELS[group]}</span>
+                {items.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => changeView(item.id)} aria-label={item.label} title={item.label}>
+                      <Icon size={18} />
+                      <span className="nav-label">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </nav>
-        <div className="profile">
-          <span>{user.name}</span>
-          <strong>{roleLabel(user.role)}</strong>
-        </div>
       </aside>
 
       <main className="workspace">
         <header className="topbar">
           <div>
-            <h1>{navItems.find((item) => item.id === view)?.label}</h1>
+            <div className="topbar-heading">
+              <h1>{navItems.find((item) => item.id === view)?.label}</h1>
+              {emissionEnvironment && (
+                <span
+                  className={emissionEnvironment.environment === "01" ? "environment-badge production" : "environment-badge test"}
+                  title="Ambiente de emisión activo"
+                >
+                  <span className="visually-hidden">Ambiente de emisión activo: </span>
+                  {environmentLabel(emissionEnvironment.environment)}
+                </span>
+              )}
+            </div>
             <p>{viewSubtitle(view)}</p>
           </div>
           <div className="topbar-actions">
-            <button className="icon-button" onClick={logout} title="Cerrar sesión">
+            <div className="topbar-user">
+              <strong>{user.name}</strong>
+              <span>{roleLabel(user.role)}</span>
+            </div>
+            <button className="icon-button" onClick={logout} title="Cerrar sesión" aria-label="Cerrar sesión">
               <LogOut size={17} />
             </button>
           </div>
@@ -2945,7 +3027,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             )}
             <section className="document-layout">
               <div className="table-panel">
-              <div className="toolbar">
+              <div className="toolbar document-toolbar">
                 <label className="search">
                   <Search size={16} />
                   <input
@@ -3091,7 +3173,9 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             analytics={analytics}
             loading={analyticsLoading}
             environment={analyticsEnvironment ?? "00"}
-            activeEnvironment={analyticsEnvironment}
+            activeEnvironment={emissionEnvironment?.environment ?? null}
+            attention={analyticsAttention}
+            onOpenFailures={() => changeView("failures")}
             presets={analyticsPresets}
             presetId={analyticsPresetId}
             from={analyticsRange.from}
@@ -3111,6 +3195,13 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             onFromChange={setAnalyticsFrom}
             onToChange={setAnalyticsTo}
             onGiftFilterChange={setAnalyticsGiftFilter}
+          />
+        )}
+
+        {view === "donations" && can(user, "ADMIN") && (
+          <DonationsView
+            loadPage={(params) => accountApi<DonationLedgerPage>(`/api/donations?${params.toString()}`)}
+            onError={handleApiFailure}
           />
         )}
 
@@ -3234,7 +3325,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
               onDownloadAll={downloadAllBackup}
               onExport={exportBackupMonth}
             />
-            <OnlineDonationsPanel intents={donationIntents} />
           </>
         )}
 
@@ -3442,6 +3532,9 @@ function ContingencyPanel() {
   );
 }
 
+// The quick CDE receptor is always domiciled, so the foreign "00" geography never applies.
+const QUICK_DTE_DEPARTMENTS = CAT012_DEPARTMENTS.filter((department) => department.code !== "00");
+
 function TestDtePanel({
   input,
   busy,
@@ -3457,11 +3550,14 @@ function TestDtePanel({
   onSubmit: () => Promise<void>;
   onAdvanced: () => Promise<void>;
 }) {
+  const updateDepartment = (donorDepartamento: string) =>
+    onChange({ ...input, donorDepartamento, donorMunicipio: "", donorDistrito: "" });
   return (
     <section className="test-panel">
       <div>
         <h2>CDE rápido</h2>
         <p>Registre una donación recibida en persona y emita su comprobante al instante.</p>
+        <p>En producción solo propietarios, y siempre con la referencia del pago (canal, referencia y autorización).</p>
       </div>
       <div className="test-grid">
         <input value={input.amount} onChange={(event) => onChange({ ...input, amount: event.target.value })} placeholder="Monto" aria-label="Monto" inputMode="decimal" />
@@ -3478,6 +3574,51 @@ function TestDtePanel({
         <input value={input.donorDocument} onChange={(event) => onChange({ ...input, donorDocument: event.target.value })} placeholder="Documento" aria-label="Documento" />
         <input value={input.donorEmail} onChange={(event) => onChange({ ...input, donorEmail: event.target.value })} placeholder="Correo" aria-label="Correo" type="email" />
         <input value={input.donorPhone} onChange={(event) => onChange({ ...input, donorPhone: event.target.value })} placeholder="Teléfono" aria-label="Teléfono" />
+        <input className="quick-donor-address" value={input.donorAddress} onChange={(event) => onChange({ ...input, donorAddress: event.target.value })} placeholder="Dirección" aria-label="Dirección del donante" />
+        <span className="quick-select">
+          <CatalogSelect
+            value={input.donorDepartamento}
+            options={QUICK_DTE_DEPARTMENTS}
+            showCodes={false}
+            placeholder="Departamento (opcional)"
+            onChange={updateDepartment}
+            ariaLabel="Departamento del donante"
+          />
+        </span>
+        {input.donorDepartamento && (
+          <>
+            <span className="quick-select">
+              <CatalogSelect
+                value={input.donorMunicipio}
+                options={getCat013Municipalities(input.donorDepartamento)}
+                showCodes={false}
+                placeholder="Municipio"
+                onChange={(donorMunicipio) => onChange({ ...input, donorMunicipio })}
+                ariaLabel="Municipio del donante"
+              />
+            </span>
+            <span className="quick-select">
+              <CatalogSelect
+                value={input.donorDistrito}
+                options={getCat008Districts(input.donorDepartamento)}
+                showCodes={false}
+                placeholder="Distrito"
+                onChange={(donorDistrito) => onChange({ ...input, donorDistrito })}
+                ariaLabel="Distrito del donante"
+              />
+            </span>
+          </>
+        )}
+        <span className="quick-select">
+          <select value={input.paymentProvider} onChange={(event) => onChange({ ...input, paymentProvider: event.target.value })} aria-label="Canal de pago">
+            <option value="">Sin referencia de pago</option>
+            {MANUAL_PAYMENT_PROVIDERS.map((provider) => (
+              <option key={provider.code} value={provider.code}>{provider.label}</option>
+            ))}
+          </select>
+        </span>
+        <input value={input.paymentReference} onChange={(event) => onChange({ ...input, paymentReference: event.target.value })} placeholder="Referencia del pago" aria-label="Referencia del pago" />
+        <input value={input.paymentAuthorization} onChange={(event) => onChange({ ...input, paymentAuthorization: event.target.value })} placeholder="Código de autorización" aria-label="Código de autorización" />
         <button className="primary" disabled={busy} onClick={() => void onSubmit()}>
           <FlaskConical size={16} />
           {busy ? "Generando" : "Generar"}
@@ -3708,7 +3849,7 @@ function AdvancedDteModal({
                   <div><dt>Donante</dt><dd>{form.donorName || "—"}</dd></div>
                   <div><dt>Documento</dt><dd>{form.donorDocument || "—"}</dd></div>
                   <div><dt>Correo</dt><dd>{form.donorEmail || "—"}</dd></div>
-                  <div><dt>Total</dt><dd>${form.valorTotal || "0.00"}</dd></div>
+                  <div><dt>Total</dt><dd>{formatUsdAmount(form.valorTotal)}</dd></div>
                 </dl>
                 <pre className="advanced-json-preview">{preview}</pre>
               </div>
@@ -3978,7 +4119,7 @@ function AuditTable({ rows }: { rows: AuditRow[] }) {
   return (
     <div className="table-scroll">
       <table>
-        <thead><tr><th></th><th>Usuario</th><th>Acción</th><th>Entidad</th><th>Resumen</th><th>IP</th><th>Fecha</th></tr></thead>
+        <thead><tr><th></th><th>Usuario</th><th>Acción</th><th>Entidad</th><th>Resumen</th><th>IP</th><th className="numeric">Fecha</th></tr></thead>
         <tbody>
           {rows.map((row) => {
             const context = parseAuditContext(row.actor_context);
@@ -4390,11 +4531,12 @@ function delay(ms: number): Promise<void> {
 
 const VIEW_SUBTITLES: Record<View, string> = {
   documents: "Emita, envíe por correo y administre los comprobantes de donación (CDE).",
+  donations: "Todas las donaciones en línea recibidas, de El Salvador (Wompi) y EE. UU. (Stripe).",
   donors: "Explore donantes, sus datos de contacto y su historial de entregas.",
   failures: "CDE con errores, rechazos o pagos sin comprobante que requieren su atención.",
   contingency: "El CDE no usa contingencia; cuando Hacienda no responde, queda en trámite y se reintenta automáticamente.",
   audit: "Historial de todas las acciones realizadas en el panel.",
-  analytics: "Tendencias de las donaciones en línea (carril Wompi).",
+  analytics: "Totales y tendencias de las donaciones de todos los canales.",
   users: "Cree cuentas y asigne roles de acceso al panel.",
   credentials: "Credenciales del Ministerio de Hacienda, Wompi y correo.",
   exports: "Exporte los CDE aceptados para el F960 y control interno."
@@ -4895,7 +5037,14 @@ function emptyTestDteInput(): TestDteInput {
     donorEmail: "",
     donorDocumentType: "13",
     donorDocument: "",
-    donorPhone: ""
+    donorPhone: "",
+    donorAddress: "",
+    donorDepartamento: "",
+    donorMunicipio: "",
+    donorDistrito: "",
+    paymentProvider: "",
+    paymentReference: "",
+    paymentAuthorization: ""
   };
 }
 
@@ -4915,6 +5064,10 @@ export function quickDteValidationMessage(input: TestDteInput, options: { requir
   if (donorDuiError) return donorDuiError;
   const donorEmail = input.donorEmail.trim();
   if (donorEmail && !isValidEmail(donorEmail)) return "Ingrese un correo válido";
+  const geography = [input.donorDepartamento, input.donorMunicipio, input.donorDistrito].map((value) => value.trim());
+  if (geography.some(Boolean) && !geography.every(Boolean)) return "Complete departamento, municipio y distrito";
+  const payment = parseManualPaymentReference(input, { required: false });
+  if (!payment.ok) return payment.message;
   return "";
 }
 
@@ -4925,6 +5078,13 @@ interface TestDteInput {
   donorDocumentType: string;
   donorDocument: string;
   donorPhone: string;
+  donorAddress: string;
+  donorDepartamento: string;
+  donorMunicipio: string;
+  donorDistrito: string;
+  paymentProvider: string;
+  paymentReference: string;
+  paymentAuthorization: string;
 }
 
 interface CreateUserInput {

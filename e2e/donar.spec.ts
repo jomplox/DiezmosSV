@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { devices, expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import {
   DONAR_VERIFYING_NOTICE_DELAY_MS,
   GIVEBUTTER_RENDER_TIMEOUT_MS
@@ -80,6 +80,58 @@ async function enterStripeHandoff(page: Page): Promise<void> {
   await page.goto("/donar?ruta=eeuu");
   await page.getByRole("button", { name: "$50", exact: true }).click();
   await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+}
+
+async function providerHeadRowSpread(page: Page): Promise<number> {
+  const boxes = await Promise.all([
+    page.locator(".donar-provider-head .donar-step-label").boundingBox(),
+    page.locator(".donar-provider-head .donar-summary-line").boundingBox(),
+    page.getByRole("button", { name: "Editar", exact: true }).boundingBox()
+  ]);
+  const centers = boxes.map((box) => box!.y + box!.height / 2);
+  return Math.max(...centers) - Math.min(...centers);
+}
+
+async function expectTightProviderChrome(page: Page): Promise<void> {
+  // Phone provider rows hug their text; the buttons keep 38px tap targets that
+  // overflow into the surrounding gaps instead of stretching the rows.
+  const back = page.getByRole("button", { name: /Atrás/ });
+  const edit = page.getByRole("button", { name: "Editar", exact: true });
+  expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(38);
+  expect((await edit.boundingBox())!.height).toBeGreaterThanOrEqual(38);
+  expect((await page.locator(".donar-card-top").boundingBox())!.height).toBeLessThanOrEqual(26);
+  expect((await page.locator(".donar-provider-head").boundingBox())!.height).toBeLessThanOrEqual(26);
+}
+
+async function providerHeadLayout(page: Page): Promise<{
+  wrapped: boolean;
+  separator: string;
+  labelToSummaryGap: number;
+}> {
+  return page.locator(".donar-provider-head").evaluate((head) => {
+    const label = head.querySelector(".donar-step-label")!.getBoundingClientRect();
+    const line = head.querySelector(".donar-summary-line")!.getBoundingClientRect();
+    return {
+      wrapped: line.top >= label.bottom,
+      separator: getComputedStyle(head.querySelector(".donar-summary")!, "::before").content,
+      labelToSummaryGap: line.left - label.right
+    };
+  });
+}
+
+async function expectProviderHeadWithoutStrandedSeparator(page: Page): Promise<void> {
+  // One line on a 393pt phone, kept apart by space alone...
+  await page.setViewportSize({ width: 393, height: 852 });
+  const oneLine = await providerHeadLayout(page);
+  expect(oneLine.wrapped).toBe(false);
+  expect(oneLine.labelToSummaryGap).toBeGreaterThanOrEqual(8);
+  // ...so when a narrow phone wraps the summary under the label (an iPhone SE
+  // already does on staging), no separator glyph is left leading the second line.
+  await page.setViewportSize({ width: 320, height: 568 });
+  const wrapped = await providerHeadLayout(page);
+  expect(wrapped.wrapped).toBe(true);
+  expect(wrapped.separator).toBe("none");
+  await page.setViewportSize({ width: 393, height: 852 });
 }
 
 async function rememberNode(locator: Locator, key: string): Promise<void> {
@@ -386,7 +438,7 @@ test("uses neutral donor attribution when public branding has no configured name
   await page.getByRole("button", { name: "EE. UU." }).click();
   await page.getByLabel("Monto").fill("100.00");
   await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
-  await expect(page.locator(".donar-intro")).toContainText("apoya a esta iglesia en El Salvador");
+  await expect(page.locator(".donar-intro")).toHaveText("Procesado en EE. UU. por una organización estadounidense 501c3.");
   await expect(page.getByText(/ExamplePerson1|ExampleOrganization/)).toHaveCount(0);
 });
 
@@ -524,16 +576,38 @@ test("SV embedded form uses the compact mobile provider shell", async ({ page },
   const embed = page.locator("iframe.donar-embed");
   await expect(embed).toBeVisible();
   await expect(page.locator(".donar-card-provider-step")).toBeVisible();
-  for (const width of [393, 320]) {
-    await page.setViewportSize({ width, height: 700 });
+  await expect(page.locator(".donar-screen-provider-step .donar-card-provider-step")).toBeVisible();
+  for (const [width, height] of [[393, 700], [320, 700], [393, 852]]) {
+    await page.setViewportSize({ width, height });
     const box = await embed.boundingBox();
     expect(box!.y).toBeLessThan(260);
-    expect(box!.height).toBeGreaterThan(350);
-    expect(box!.y + box!.height).toBeLessThan(700);
+    // Mock mode offers n1co, whose one-row dock sits under the form (~52px).
+    await expect(page.getByRole("button", { name: /^Diezmar con n1co/ })).toBeInViewport();
+    expect(box!.height).toBeGreaterThan(300);
+    expect(box!.y + box!.height).toBeLessThan(height);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
-    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(701);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(height + 1);
     await expect(page.getByRole("heading", { name: "Diezmos y Ofrendas" })).toBeVisible();
     await expect(page.getByRole("link", { name: "¿Problemas con el formulario? Continúe aquí" })).toBeInViewport();
+  }
+  // Phones fold "SU ENTREGA" and the gift summary into one line under the brand and
+  // drop the redundant Wompi introduction, so the form starts higher.
+  const wompiIntro = page.getByText("Complete su entrega de forma segura con Wompi.", { exact: false });
+  await expect(page.getByRole("heading", { name: "Diezmos y Ofrendas" })).toHaveCSS("font-size", "20px");
+  expect(await providerHeadRowSpread(page)).toBeLessThanOrEqual(4);
+  await expect(wompiIntro).toBeHidden();
+  expect((await embed.boundingBox())!.y).toBeLessThan(120);
+  await expectTightProviderChrome(page);
+  // The escape hatch, the n1co row and the support line stack tight under the form.
+  const bottomStack = await Promise.all([
+    embed.boundingBox(),
+    page.getByRole("link", { name: "¿Problemas con el formulario? Continúe aquí" }).boundingBox(),
+    page.locator(".donar-provider-dock").boundingBox(),
+    page.locator(".donar-support").last().boundingBox()
+  ]);
+  for (let index = 1; index < bottomStack.length; index += 1) {
+    const above = bottomStack[index - 1]!;
+    expect(bottomStack[index]!.y - (above.y + above.height)).toBeLessThanOrEqual(8);
   }
   await page.screenshot({ path: testInfo.outputPath("sv-compact-mobile.png") });
   const frame = page.frames().find((frame) => frame.url().startsWith("https://mock.wompi.sv/"))!;
@@ -543,6 +617,10 @@ test("SV embedded form uses the compact mobile provider shell", async ({ page },
   await expect.poll(() => frame.evaluate(() => window.scrollY)).toBeGreaterThan(0);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
   expect(errors).toEqual([]);
+  // Desktop keeps the stacked step label, bordered summary card and introduction.
+  await page.setViewportSize({ width: 852, height: 987 });
+  expect(await providerHeadRowSpread(page)).toBeGreaterThan(20);
+  await expect(wompiIntro).toBeVisible();
   await page.getByRole("button", { name: "Editar", exact: true }).click();
   await expect(page.getByLabel("Monto")).toBeVisible();
   await expect(page.locator(".donar-card-provider-step")).toHaveCount(0);
@@ -671,7 +749,8 @@ test("the SV wizard walks monto → datos → Wompi handoff", async ({ page }) =
   expect(mobileCardBox!.x + mobileCardBox!.width).toBeCloseTo(mobileViewport.width, 1);
   expect(mobileEmbedBox!.x).toBeCloseTo(0, 1);
   expect(mobileEmbedBox!.x + mobileEmbedBox!.width).toBeCloseTo(mobileViewport.width, 1);
-  expect(mobileEmbedBox!.height).toBeGreaterThan(500);
+  // The in-flow n1co dock (mock mode offers it) takes ~52px from the frame.
+  expect(mobileEmbedBox!.height).toBeGreaterThan(480);
   expect(mobileEmbedBox!.y).toBeLessThan(260);
   expect(mobileEmbedBox!.y + mobileEmbedBox!.height).toBeLessThan(mobileViewport.height);
   expect(await embed.getAttribute("scrolling")).toBeNull();
@@ -698,6 +777,235 @@ test("the SV wizard walks monto → datos → Wompi handoff", async ({ page }) =
 
   await expect(page.getByRole("link", { name: "¿Problemas con el formulario? Continúe aquí" })).toBeVisible();
   expect(new URL(page.url()).pathname).toBe("/");
+});
+
+test("offers n1co as a quiet alternative beneath the default Wompi form", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("https://mock.wompi.sv/**", (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<html><body>mock wompi hosted flow</body></html>"
+  }));
+  // Context-wide: n1co's escape link opens a tab of its own, out of reach of page routes.
+  await page.context().route("https://pay-sandbox.n1co.shop/**", (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<html><body>mock n1co hosted flow</body></html>"
+  }));
+  // The intent and the switch are stubbed: this spec already spends the per-IP
+  // creation budget, and the server-side switch is covered by workerFetch.n1co.
+  await page.route("**/api/donations/intent", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({
+      intentId: "di_e2e_n1co",
+      urlEnlace: "https://mock.wompi.sv/e2e",
+      urlEnlaceLargo: "https://mock.wompi.sv/e2e/largo",
+      n1coAvailable: true
+    })
+  }));
+  let paid = false;
+  await page.route("**/api/donations/intent/di_e2e_n1co/status", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ status: "LINK_CREATED", paid })
+  }));
+  const switchRequests: { method: string; contentType: string | null }[] = [];
+  let switchFails = true;
+  await page.route("**/api/donations/intent/di_e2e_n1co/n1co", (route) => {
+    switchRequests.push({ method: route.request().method(), contentType: route.request().headers()["content-type"] ?? null });
+    return switchFails
+      ? route.fulfill({
+        status: 502,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "n1co_link_failed", message: "No se pudo preparar su entrega con n1co. Puede continuar con Wompi." })
+      })
+      : route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ paymentLinkUrl: "https://pay-sandbox.n1co.shop/mock-e2e" })
+      });
+  });
+  await page.setViewportSize({ width: 671, height: 944 });
+  await enterWompiHandoff(page);
+
+  // Wompi stays the default form; n1co is the small dock below it.
+  const embed = page.locator("iframe.donar-embed");
+  await expect(embed).toBeVisible();
+  const choice = page.getByRole("button", { name: /^Diezmar con n1co/ });
+  await expect(choice).toBeVisible();
+  await expect(choice).toContainText("(Con su cuenta n1co)");
+  await expect(page.getByRole("heading", { name: "Diezmos y Ofrendas" })).toBeVisible();
+  expect((await choice.boundingBox())!.y).toBeGreaterThan((await embed.boundingBox())!.y);
+  // On desktop the n1co card is roomier than the phone dock, with a 42px mark.
+  const desktopChoice = (await choice.boundingBox())!;
+  const column = await choice.evaluate((element) => element.parentElement!.getBoundingClientRect().width);
+  expect(desktopChoice.width).toBeCloseTo(Math.min(520, column), 0);
+  expect(desktopChoice.width).toBeGreaterThan(440);
+  expect(desktopChoice.height).toBeGreaterThanOrEqual(64);
+  expect((await choice.locator("img").boundingBox())!.width).toBeCloseTo(42, 0);
+  await page.screenshot({ path: testInfo.outputPath("sv-n1co-desktop.png"), fullPage: true, animations: "disabled" });
+
+  // On mobile the dock stays in flow under the Wompi escape hatch: it never covers
+  // the form, and it is visible without page scrolling.
+  for (const [width, height] of [[393, 700], [320, 700], [393, 852]]) {
+    await page.setViewportSize({ width, height });
+    const dockTop = (await page.locator(".donar-provider-dock").boundingBox())!.y;
+    const mobileEmbed = (await embed.boundingBox())!;
+    expect(mobileEmbed.y + mobileEmbed.height).toBeLessThanOrEqual(dockTop + 1);
+    const hint = (await page.getByRole("link", { name: "¿Problemas con el formulario? Continúe aquí" }).boundingBox())!;
+    expect(hint.y + hint.height).toBeLessThanOrEqual(dockTop + 1);
+    await expect(choice).toBeInViewport();
+    expect((await choice.locator("img").boundingBox())!.width).toBeCloseTo(30, 0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(height + 1);
+  }
+  await page.screenshot({ path: testInfo.outputPath("sv-n1co-mobile.png"), animations: "disabled" });
+
+  // A failed switch keeps the donor on Wompi with a plain explanation.
+  await choice.click();
+  await expect(page.getByRole("alert")).toHaveText("No se pudo preparar su entrega con n1co. Puede continuar con Wompi.");
+  await expect(embed).toBeVisible();
+  await expect(choice).toBeEnabled();
+
+  // n1co's page then takes the Wompi form's place, right here on Paso 3.
+  switchFails = false;
+  await choice.click();
+  const n1coEmbed = page.locator("iframe.donar-n1co-embed");
+  await expect(n1coEmbed).toHaveAttribute("src", "https://pay-sandbox.n1co.shop/mock-e2e");
+  await expect(page.frameLocator("iframe.donar-n1co-embed").getByText("mock n1co hosted flow")).toBeVisible();
+  await expect(page.locator('iframe[title="Entrega segura con Wompi"]')).toHaveCount(0);
+  await expect(choice).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Diezmos y Ofrendas" })).toBeVisible();
+  expect(page.context().pages()).toHaveLength(1);
+  await page.screenshot({ path: testInfo.outputPath("sv-n1co-embedded.png"), animations: "disabled" });
+
+  // Its escape hatch opens n1co in a tab of its own (no handle back to ours), while
+  // this page waits and moves to thanks once the entrega is received.
+  const opened = page.context().waitForEvent("page");
+  await page.getByRole("link", { name: "¿Problemas con el formulario? Continúe aquí" }).click();
+  const n1coTab = await opened;
+  await n1coTab.waitForURL("https://pay-sandbox.n1co.shop/mock-e2e");
+  await expect(n1coTab.getByText("mock n1co hosted flow")).toBeVisible();
+  expect(await n1coTab.evaluate(() => window.opener)).toBeNull();
+  expect(new URL(page.url()).pathname).toBe("/");
+  await expect(page.getByRole("status")).toHaveText(
+    "Complete su entrega en la pestaña de n1co. Al finalizar, verá aquí la confirmación."
+  );
+  await expect(n1coEmbed).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "¿No ve la pestaña de n1co? Ábrala aquí" }))
+    .toHaveAttribute("href", "https://pay-sandbox.n1co.shop/mock-e2e");
+  await page.screenshot({ path: testInfo.outputPath("sv-n1co-waiting.png"), animations: "disabled" });
+  paid = true;
+  await expect(page.locator(".donar-thanks")).toBeVisible({ timeout: 15_000 });
+  expect(switchRequests).toEqual([
+    { method: "POST", contentType: "application/json" },
+    { method: "POST", contentType: "application/json" }
+  ]);
+  expect(errors).toEqual([]);
+});
+
+test("opens Wompi's escape link in a new tab on desktop and waits for the entrega", async ({ page }) => {
+  await page.route("https://mock.wompi.sv/**", (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<html><body>mock wompi hosted flow</body></html>"
+  }));
+  await page.route("**/api/donations/intent", (route) => route.fulfill({
+    status: 201,
+    contentType: "application/json",
+    body: JSON.stringify({
+      intentId: "di_e2e_wompi_tab",
+      urlEnlace: "https://mock.wompi.sv/e2e-tab",
+      urlEnlaceLargo: "https://mock.wompi.sv/e2e-tab/largo",
+      paymentProvider: "WOMPI",
+      n1coAvailable: true
+    })
+  }));
+  let paid = false;
+  await page.route("**/api/donations/intent/di_e2e_wompi_tab/status", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ status: "LINK_CREATED", paid })
+  }));
+  await enterWompiHandoff(page);
+
+  const opened = page.context().waitForEvent("page");
+  await page.getByRole("link", { name: "¿Problemas con el formulario? Continúe aquí" }).click();
+  const wompiTab = await opened;
+  await expect(wompiTab.getByText("mock wompi hosted flow")).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe("/");
+  await expect(page.getByRole("status")).toHaveText(
+    "Complete su entrega en la pestaña de Wompi. Al finalizar, verá aquí la confirmación."
+  );
+  await expect(page.locator("iframe.donar-embed")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Diezmar con n1co/ })).toHaveCount(0);
+  paid = true;
+  await expect(page.locator(".donar-thanks")).toBeVisible({ timeout: 15_000 });
+});
+
+test.describe("on a phone", () => {
+  const { defaultBrowserType: _browser, ...phone } = devices["Pixel 7"];
+  test.use(phone);
+
+test("hands a gift above Wompi's tope to n1co alone, embedded on Paso 3", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("https://pay-sandbox.n1co.shop/**", (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<html><body>mock n1co hosted flow</body></html>"
+  }));
+  // Stubbed like the dock spec above; the server side is covered by workerFetch.n1co.
+  const intentBodies: { amount?: string }[] = [];
+  await page.route("**/api/donations/intent", (route) => {
+    intentBodies.push(route.request().postDataJSON());
+    return route.fulfill({
+      status: 201,
+      contentType: "application/json",
+      body: JSON.stringify({
+        intentId: "di_e2e_n1co_only",
+        urlEnlace: null,
+        urlEnlaceLargo: null,
+        paymentProvider: "N1CO",
+        n1coAvailable: true
+      })
+    });
+  });
+  await page.route("**/api/donations/intent/di_e2e_n1co_only/status", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ status: "LINK_CREATED", paid: false })
+  }));
+  await page.route("**/api/donations/intent/di_e2e_n1co_only/n1co", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ paymentLinkUrl: "https://pay-sandbox.n1co.shop/mock-e2e-only" })
+  }));
+
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill("1500");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Número de documento").fill(DONOR.dui);
+  await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+  await page.getByLabel("Municipio").selectOption({ index: 1 });
+  await page.getByLabel("Distrito").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+
+  // No Wompi form to decline the gift: n1co's page loads in its place, unprompted.
+  await expect(page.getByText("Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.")).toBeVisible();
+  await expect(page.locator('iframe[title="Entrega segura con Wompi"]')).toHaveCount(0);
+  const n1coEmbed = page.locator("iframe.donar-n1co-embed");
+  await expect(n1coEmbed).toHaveAttribute("src", "https://pay-sandbox.n1co.shop/mock-e2e-only");
+  const n1coFrame = page.frameLocator("iframe.donar-n1co-embed");
+  await expect(n1coFrame.getByText("mock n1co hosted flow")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Diezmar con n1co/ })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()!.width);
+  await page.screenshot({ path: testInfo.outputPath("sv-n1co-only-mobile.png"), animations: "disabled" });
+
+  // n1co's back arrow follows the cancelUrl, landing our donor page inside the frame, which
+  // must reload it at the top. Chrome won't let a public page's frame navigate itself to
+  // 127.0.0.1 (local network access), so the browser drives that navigation here.
+  const n1coPage = page.frames().find((frame) => frame.url() === "https://pay-sandbox.n1co.shop/mock-e2e-only")!;
+  await n1coPage.goto(`${new URL(page.url()).origin}/donar?ruta=sv`).catch(() => {}); // the frame detaches as the top reloads
+  await page.waitForURL((url) => url.pathname === "/" && url.searchParams.get("ruta") === "sv");
+  await expect(page.getByLabel("Monto")).toBeVisible();
+  await expect(n1coEmbed).toHaveCount(0);
+  expect(page.context().pages()).toHaveLength(1);
+  expect(intentBodies.map((body) => body.amount)).toEqual(["1500"]);
+  expect(errors).toEqual([]);
+});
 });
 
 test("a delayed Wompi frame keeps one stable loader and only the quiet escape hatch", async ({ page }) => {
@@ -972,12 +1280,10 @@ test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", as
   await expect(legalOrganizationLink).toHaveAttribute("target", "_blank");
   await expect(legalOrganizationLink).toHaveAttribute("rel", "noopener noreferrer");
   await expect(page.locator(".donar-intro")).toHaveText(
-    `Su aporte apoya a ${BRANDING_DISPLAY_NAME} en El Salvador y se procesa en EE. UU. por Friends of ${BRANDING_DISPLAY_NAME} (501c3).`
+    `Procesado en EE. UU. por Friends of ${BRANDING_DISPLAY_NAME} (501c3).`
   );
-  const introFlag = page.locator(".donar-intro .donar-flag");
-  await expect(introFlag).toBeVisible();
-  await expect(introFlag).toHaveAttribute("aria-hidden", "true");
-  expect(await introFlag.evaluate((element) => element.tagName)).toBe("IMG");
+  // The legal line carries no flag; the brand row's flag already marks the door.
+  await expect(page.locator(".donar-intro .donar-flag")).toHaveCount(0);
   await expect(
     page.getByText("Stripe mostrará en español las opciones disponibles para usted de forma segura.")
   ).toHaveCount(0);
@@ -1417,6 +1723,22 @@ test("Stripe bounds the rendered frame and preserves native scrolling without an
   await page.setViewportSize({ width: 393, height: 852 });
   const stripeViewport = page.getByRole("region", { name: "Formulario seguro de Stripe" });
   await expect(stripeViewport).toBeVisible();
+  expect(await providerHeadRowSpread(page)).toBeLessThanOrEqual(4);
+  await expectTightProviderChrome(page);
+  await expectProviderHeadWithoutStrandedSeparator(page);
+  // The 501c3 disclosure is one legal line: at most two balanced lines on a
+  // phone, and the legal name never breaks across them.
+  const introLines = await page.locator(".donar-handoff > .donar-intro").evaluate((intro) => {
+    const link = intro.querySelector(".donar-intro-organization-link");
+    if (!link) throw new Error("legal organization link is missing");
+    const lineHeight = parseFloat(getComputedStyle(intro).lineHeight);
+    return {
+      lines: Math.round(intro.getBoundingClientRect().height / lineHeight),
+      linkFragments: link.getClientRects().length
+    };
+  });
+  expect(introLines.lines).toBeLessThanOrEqual(2);
+  expect(introLines.linkFragments).toBe(1);
   const viewportMetrics = await stripeViewport.evaluate((element) => {
     const style = getComputedStyle(element);
     return {

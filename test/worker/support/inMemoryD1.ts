@@ -2125,6 +2125,18 @@ export class Statement {
       if (!user) return null;
       return { id: user.id, email: user.email, name: user.name, role: user.role, token_id: token.id, user_id: user.id } as T;
     }
+    if (this.sql.includes("json_extract(plain_json, '$.otrosDocumentos[0].detalleDocumento') = ?")) {
+      const [environment, descDocumento, detalleDocumento] = this.args;
+      const match = [...this.db.documents]
+        .filter((document) => document.environment === environment && !["REJECTED", "INVALIDATED"].includes(String(document.status)))
+        .sort((left, right) => String(left.created_at).localeCompare(String(right.created_at)))
+        .find((document) => {
+          const plain = JSON.parse(String(document.plain_json)) as { otrosDocumentos?: Array<Record<string, unknown>> };
+          const reference = plain.otrosDocumentos?.[0];
+          return reference?.descDocumento === descDocumento && reference?.detalleDocumento === detalleDocumento;
+        });
+      return (match ? { id: match.id, numero_control: match.numero_control, status: match.status } : null) as T | null;
+    }
     if (this.sql.includes("SELECT MIN(created_at) AS earliest FROM dte_documents")) {
       const earliest = this.db.documents
         .map((document) => String(document.created_at))
@@ -2378,14 +2390,67 @@ export class Statement {
         .slice(0, limit);
       return { results: documents as T[] };
     }
-    // ----- Analítica (carril Wompi) -----
-    // Documentos: dte_documents con wompi_event_id, LEFT JOIN a donation_intents por
+    // ----- Analítica -----
+    if (this.sql.includes("FROM dte_documents AS giving")) {
+      const [environment, startIso, endIso] = this.args.map(String);
+      const channels = new Map<string, { channel: string; count: number; total_cents: number }>();
+      for (const document of this.db.documents) {
+        if (
+          document.status !== "ACCEPTED" ||
+          (document.fiscal_operation_claim_id ?? null) !== null ||
+          document.environment !== environment ||
+          String(document.issued_at) < startIso ||
+          String(document.issued_at) >= endIso
+        ) {
+          continue;
+        }
+        const channel = document.wompi_event_id == null ? "MANUAL" : "ONLINE";
+        const total = channels.get(channel) ?? { channel, count: 0, total_cents: 0 };
+        total.count += 1;
+        total.total_cents += Number(document.amount_cents);
+        channels.set(channel, total);
+      }
+      return { results: [...channels.values()] as T[] };
+    }
+    if (this.sql.includes("FROM stripe_gifts AS giving")) {
+      const [startIso, endIso] = this.args.map(String);
+      const gifts = this.db.stripeGifts.filter(
+        (gift) => gift.status !== "REFUNDED" && String(gift.settled_at) >= startIso && String(gift.settled_at) < endIso
+      );
+      const total = gifts.reduce((sum: number, gift) => sum + Number(gift.amount_cents) - Number(gift.refunded_amount_cents), 0);
+      return { results: [{ count: gifts.length, total_cents: total }] as T[] };
+    }
+    if (this.sql.includes("FROM stripe_gifts AS gift")) {
+      const [startIso, endIso] = [String(this.args[0]), String(this.args[1])];
+      let gifts = this.db.stripeGifts.filter(
+        (gift) => gift.status !== "REFUNDED" && String(gift.settled_at) >= startIso && String(gift.settled_at) < endIso
+      );
+      if (this.sql.includes("(gift.settled_at, gift.id) > (?, ?)")) {
+        const [afterSettled, afterId] = [String(this.args[2]), String(this.args[3])];
+        gifts = gifts.filter(
+          (gift) => String(gift.settled_at) > afterSettled || (String(gift.settled_at) === afterSettled && String(gift.id) > afterId)
+        );
+      }
+      gifts.sort((left, right) => String(left.settled_at).localeCompare(String(right.settled_at)) || String(left.id).localeCompare(String(right.id)));
+      const limit = Number(this.args.at(-1) ?? 500);
+      const rows = gifts.slice(0, limit).map((gift) => ({
+        id: gift.id,
+        donor_email: gift.donor_email ?? null,
+        donor_name: gift.donor_name ?? null,
+        amount_cents: Number(gift.amount_cents) - Number(gift.refunded_amount_cents),
+        settled_at: gift.settled_at,
+        gift_type: gift.gift_type,
+        country: typeof gift.donor_address_json === "string" ? (JSON.parse(gift.donor_address_json).country ?? null) : null
+      }));
+      return { results: rows as T[] };
+    }
+    // Documentos de ambos carriles: dte_documents LEFT JOIN donation_intents por
     // document_id, filtrado por environment + ventana issued_at, paginado por (issued_at, id).
-    if (this.sql.includes("FROM dte_documents d") && this.sql.includes("LEFT JOIN donation_intents i") && this.sql.includes("d.wompi_event_id IS NOT NULL")) {
+    // Distinguible por la proyección de i.direccion_municipio.
+    if (this.sql.includes("FROM dte_documents d") && this.sql.includes("LEFT JOIN donation_intents i") && this.sql.includes("i.direccion_municipio AS direccion_municipio")) {
       const [environment, startIso, endIso] = [String(this.args[0]), String(this.args[1]), String(this.args[2])];
       let documents = this.db.documents.filter(
         (document) =>
-          document.wompi_event_id != null &&
           (document.fiscal_operation_claim_id ?? null) === null &&
           document.environment === environment &&
           String(document.issued_at) >= startIso &&
@@ -2427,14 +2492,13 @@ export class Statement {
       const rows = intents.slice(0, limit).map(analyticsIntentRow);
       return { results: rows as T[] };
     }
-    // Emails: email_deliveries JOIN dte_documents (carril Wompi + environment), ventana created_at.
+    // Emails: email_deliveries JOIN dte_documents (environment), ventana created_at.
     if (this.sql.includes("FROM email_deliveries e") && this.sql.includes("JOIN dte_documents d")) {
       const [startIso, endIso, environment] = [String(this.args[0]), String(this.args[1]), String(this.args[2])];
       let deliveries = this.db.emailDeliveries.filter((delivery) => {
         const document = this.db.documents.find((candidate) => candidate.id === delivery.document_id);
         return (
           document != null &&
-          document.wompi_event_id != null &&
           document.environment === environment &&
           String(delivery.created_at) >= startIso &&
           String(delivery.created_at) < endIso
@@ -4914,6 +4978,7 @@ export function analyticsDocumentRow(
     accepted_at: document.accepted_at ?? null,
     transmission_deferred_at: document.transmission_deferred_at ?? null,
     direccion_departamento: intent?.direccion_departamento ?? null,
+    direccion_municipio: intent?.direccion_municipio ?? null,
     donor_pais: intent?.donor_pais ?? null,
     gift_type: intent?.gift_type ?? null
   };

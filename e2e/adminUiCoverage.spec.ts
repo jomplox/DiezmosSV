@@ -151,8 +151,8 @@ async function installOwnerAdmin(page: Page, handleApi?: AdminUiHandler): Promis
       });
       return;
     }
-    if (url.pathname === "/api/donations/intents") {
-      await fulfillJson(route, { intents: [] });
+    if (url.pathname === "/api/donations") {
+      await fulfillJson(route, { donations: [], hasMore: false, nextCursor: null, limit: 50 });
       return;
     }
     if (url.pathname === "/api/admin/backups") {
@@ -250,9 +250,20 @@ test("covers every owner navigation surface with accessible filters and no app r
   });
   const harness = await installOwnerAdmin(page);
 
+  await expect(page.getByTitle("Ambiente de emisión activo")).toContainText("Pruebas");
+  await expect(page.locator(".topbar").getByText(OWNER.name)).toBeVisible();
+  const mainNavigation = page.getByRole("navigation", { name: "Navegación principal" });
+  await expect(mainNavigation.getByRole("group", { name: "Operación" }).getByRole("button", { name: "Documentos" })).toBeVisible();
+  await expect(mainNavigation.getByRole("group", { name: "Análisis" }).getByRole("button", { name: "Analítica" })).toBeVisible();
+  await expect(mainNavigation.getByRole("group", { name: "Administración" }).getByRole("button", { name: "Configuración" })).toBeVisible();
+
   await expect(page.getByRole("heading", { name: "CDE rápido" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Buscar código, donante o correo" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Estado del documento" })).toBeVisible();
+
+  await openView(page, "Donaciones");
+  await expect(page.getByRole("heading", { name: "Buscar donaciones" })).toBeVisible();
+  await expect(page.getByText("No hay donaciones que coincidan con los filtros.")).toBeVisible();
 
   await openView(page, "Donantes");
   await expect(page.getByRole("heading", { name: "Buscar donantes" })).toBeVisible();
@@ -273,7 +284,7 @@ test("covers every owner navigation surface with accessible filters and no app r
   await expect(page.getByText("0 registros cargados.")).toBeVisible();
 
   await openView(page, "Analítica");
-  await expect(page.getByRole("heading", { name: "Filtros" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Filtros" })).toBeVisible();
   await expect(page.getByRole("group", { name: "Filtrar por tipo de donación" })).toBeVisible();
 
   await openView(page, "Usuarios");
@@ -290,6 +301,194 @@ test("covers every owner navigation surface with accessible filters and no app r
 
   expect(harness.unhandledApiRequests).toEqual([]);
   expect(runtimeErrors).toEqual([]);
+});
+
+function analyticsWithData() {
+  const months = [
+    { key: "2026-06", totalCents: 671000, count: 164 },
+    { key: "2026-07", totalCents: 705000, count: 172 },
+    { key: "2026-08", totalCents: 214000, count: 52 }
+  ];
+  return {
+    range: { from: "2026-06-01", to: "2026-08-09" },
+    environment: "00",
+    hasData: true,
+    donorDetail: true,
+    giving: {
+      monthly: months.map((month) => ({ ...month, averageCents: Math.round(month.totalCents / month.count) })),
+      weekly: [
+        { key: "2026-07-27", totalCents: 174000, count: 42 },
+        { key: "2026-08-03", totalCents: 214000, count: 52 }
+      ],
+      giftSplit: months.map((month) => ({ key: month.key, diezmoCents: month.totalCents - 100000, ofrendaCents: 100000, otherCents: 0 })),
+      donorMix: months.map((month) => ({ key: month.key, newDonors: 10, returningDonors: 60 })),
+      yoy: [],
+      topDonors: []
+    },
+    geography: { departments: [], municipalities: [], foreign: [] },
+    funnel: { created: 200, datos: 160, paid: 150, completed: 148, datosDropPct: 20, paidDropPct: 6.3, completedDropPct: 1.3, medianMinutesToPay: 3 },
+    mhHealth: { medianLatencySeconds: 2, p90LatencySeconds: 7, weeklyRejections: [], weeklyDeferred: [] },
+    email: { weekly: [] },
+    cohorts: [{ cohort: "2026-06", size: 40, retention: [100, 70, 55] }],
+    lapsed: { count: 0, donors: [] },
+    heatmap: [
+      { day: 6, hour: 8, count: 4 },
+      { day: 6, hour: 10, count: 12 },
+      { day: 2, hour: 20, count: 3 }
+    ],
+    projection: { currentMonthKey: "2026-08", currentMonthCents: 214000, movingAverageCents: 672000, runRateCents: 737000 },
+    summary: {
+      channels: [
+        { channel: "ONLINE", totalCents: 1590000, count: 388 },
+        { channel: "STRIPE", totalCents: 0, count: 0 },
+        { channel: "MANUAL", totalCents: 410000, count: 12 }
+      ],
+      totalCents: 2000000,
+      count: 400,
+      previous: { range: { from: "2026-03-01", to: "2026-05-09" }, totalCents: 1600000, count: 500 },
+      lastYear: { range: { from: "2025-06-01", to: "2025-08-09" }, totalCents: 0, count: 0 }
+    }
+  };
+}
+
+test("shows one Analítica section at a time and reveals exact chart values on keyboard and hover", async ({ page }) => {
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/analytics") return false;
+    await fulfillJson(route, { analytics: analyticsWithData() });
+    return true;
+  });
+  await openView(page, "Analítica");
+
+  const kpis = page.locator(".analytics-kpis > div");
+  const total = kpis.filter({ hasText: "Total del período" });
+  await expect(total).toContainText("$20,000.00");
+  await expect(total).toContainText("▲ 25 % vs. el período anterior (01/03 – 09/05/2026)");
+  await expect(total).toContainText("Sin donaciones en el mismo período del año anterior");
+  await expect(kpis.nth(1)).toContainText("Donaciones400▼ 20 % vs. el período anterior");
+  const channels = kpis.filter({ hasText: "Por canal" }).getByRole("listitem");
+  await expect(channels).toHaveCount(2);
+  await expect(channels.nth(0)).toContainText("En línea (Wompi)");
+  await expect(channels.nth(0)).toContainText("80 % · 388 donaciones");
+  await expect(channels.nth(1)).toContainText("CDE emitidos a mano");
+  await expect(channels.nth(1)).toContainText("$4,100.00");
+
+  const sections = page.getByRole("tablist", { name: "Secciones de analítica" });
+  await expect(sections.getByRole("tab", { name: "Tendencias de donación" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "Total mensual" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Embudo de conversión" })).toHaveCount(0);
+
+  const granularity = page.getByRole("group", { name: "Granularidad del recaudo" });
+  await granularity.getByRole("button", { name: "Semanal" }).click();
+  await expect(page.getByRole("heading", { name: "Recaudo semanal" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Total mensual" })).toHaveCount(0);
+  await granularity.getByRole("button", { name: "Mensual" }).click();
+
+  const monthlyCard = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Total mensual" }) });
+  const monthlyChart = monthlyCard.getByRole("img", { name: /^Total mensual/ });
+  const tooltip = monthlyCard.getByRole("status");
+  await expect(tooltip).toBeEmpty();
+  // Park the pointer: focusing can scroll the chart under it, and a hovered category
+  // would then be the starting point instead of "no selection".
+  await page.mouse.move(0, 0);
+  await monthlyChart.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tooltip).toContainText("jun 2026");
+  await expect(tooltip).toContainText("$6,710.00");
+  await page.keyboard.press("End");
+  await expect(tooltip).toContainText("ago 2026");
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toBeEmpty();
+
+  const chartBox = await monthlyChart.boundingBox();
+  if (!chartBox) throw new Error("The monthly chart has no layout box.");
+  await page.mouse.move(chartBox.x + chartBox.width - 20, chartBox.y + chartBox.height / 2);
+  await expect(tooltip).toContainText("$2,140.00");
+
+  await sections.getByRole("tab", { name: "Tendencias de donación" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(sections.getByRole("tab", { name: "Embudo y operación" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "Embudo de conversión" })).toBeVisible();
+
+  await sections.getByRole("tab", { name: "Análisis profundo" }).click();
+  const heatmap = page.getByRole("table", { name: /^Mapa de calor/ });
+  await expect(heatmap.getByRole("columnheader", { name: "8", exact: true })).toBeVisible();
+  await expect(heatmap.getByRole("columnheader", { name: "20", exact: true })).toBeVisible();
+  await expect(heatmap.getByRole("columnheader", { name: "7", exact: true })).toHaveCount(0);
+  await expect(heatmap.getByRole("columnheader", { name: "21", exact: true })).toHaveCount(0);
+});
+
+test("tells the operator in Analítica what is pending and which environment is being viewed", async ({ page }) => {
+  let pending = true;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/analytics") {
+      await fulfillJson(route, { analytics: analyticsWithData() });
+      return true;
+    }
+    if (!pending) return false;
+    if (url.pathname === "/api/documents" && url.searchParams.get("attention") === "failures") {
+      await fulfillJson(route, { documents: [{ id: "dte_failed_1" }, { id: "dte_failed_2" }], hasMore: false, nextCursor: null, limit: 50 });
+      return true;
+    }
+    if (url.pathname === "/api/wompi-events/issuance-failures") {
+      await fulfillJson(route, { failures: [{ id: "wompi_failed_1" }] });
+      return true;
+    }
+    return false;
+  });
+  await openView(page, "Analítica");
+
+  const pendingStrip = page.getByRole("region", { name: "Pendientes de operación" });
+  await expect(pendingStrip).toContainText("Requiere atención: 2 CDE con fallo · 1 pago sin CDE");
+
+  await expect(page.getByText("el ambiente de emisión activo es")).toHaveCount(0);
+  await page.getByLabel("Ambiente").selectOption("01");
+  await expect(page.getByText("Está viendo el ambiente Producción; el ambiente de emisión activo es Pruebas.")).toBeVisible();
+  await page.getByLabel("Ambiente").selectOption("00");
+  await expect(page.getByText("el ambiente de emisión activo es")).toHaveCount(0);
+
+  pending = false;
+  await pendingStrip.getByRole("button", { name: "Abrir Fallos" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Fallos" })).toBeVisible();
+
+  await openView(page, "Analítica");
+  await expect(pendingStrip).toContainText("Sin fallos pendientes. Todo en orden.");
+  await expect(pendingStrip.getByRole("button")).toHaveCount(0);
+});
+
+test("shows donor names in Analítica only when the API sends donor detail", async ({ page }) => {
+  let donorDetail = false;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/analytics") return false;
+    const analytics = analyticsWithData();
+    const donor = { donorName: "Donante Ejemplo", donorEmail: "donante@example.org", totalCents: 50000 };
+    await fulfillJson(route, {
+      analytics: {
+        ...analytics,
+        donorDetail,
+        giving: { ...analytics.giving, topDonors: donorDetail ? [{ ...donor, count: 4 }] : [] },
+        lapsed: { count: 1, donors: donorDetail ? [{ ...donor, lastGiftAt: "2026-06-02T18:00:00.000Z" }] : [] }
+      }
+    });
+    return true;
+  });
+  await openView(page, "Analítica");
+  const sections = page.getByRole("tablist", { name: "Secciones de analítica" });
+  const topDonors = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Top 10 donantes recurrentes" }) });
+  const lapsed = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Donantes inactivos" }) });
+
+  await expect(topDonors).toContainText("Los nombres de donantes son visibles solo para administradores.");
+  await expect(topDonors.getByRole("table")).toHaveCount(0);
+  await sections.getByRole("tab", { name: "Análisis profundo" }).click();
+  await expect(lapsed.locator("dd")).toHaveText("1");
+  await expect(lapsed).toContainText("Los nombres de donantes son visibles solo para administradores.");
+  await expect(lapsed.getByRole("table")).toHaveCount(0);
+
+  donorDetail = true;
+  await page.reload();
+  await openView(page, "Analítica");
+  await expect(topDonors.getByRole("table")).toContainText("Donante Ejemplo");
+  await sections.getByRole("tab", { name: "Análisis profundo" }).click();
+  await expect(lapsed.getByRole("table")).toContainText("donante@example.org");
 });
 
 test("edits Salvadoran and U.S. email templates separately while identifying the fixed U.S. PDFs", async ({ page }) => {
@@ -534,20 +733,6 @@ test("paginates every long preview table in Exportar without changing its data s
       netTotalLabel: `$${number}.00`
     };
   });
-  const intents = Array.from({ length: 23 }, (_, index) => {
-    const number = index + 1;
-    return {
-      id: `intent-${number}`,
-      status: "COMPLETED",
-      amount_cents: number * 100,
-      document_id: `document-${number}`,
-      gift_type: number % 2 === 0 ? "OFRENDA" : "DIEZMO",
-      created_at: `2026-08-${String(number).padStart(2, "0")}T12:00:00.000Z`,
-      numero_control: `DTE-${number}`,
-      document_donor_name: `Donante en línea ${number}`
-    };
-  });
-
   await installOwnerAdmin(page, async (route, url) => {
     if (url.pathname === "/api/exports/f960") {
       await fulfillJson(route, { rows, rowCount: rows.length, amountTotal: "276.00" });
@@ -568,10 +753,6 @@ test("paginates every long preview table in Exportar without changing its data s
       });
       return true;
     }
-    if (url.pathname === "/api/donations/intents") {
-      await fulfillJson(route, { intents });
-      return true;
-    }
     return false;
   });
 
@@ -580,13 +761,11 @@ test("paginates every long preview table in Exportar without changing its data s
   const f960 = page.locator("section.export-panel").filter({ has: page.getByRole("heading", { name: "F960", exact: true }) });
   const sv = page.locator("section.export-panel").filter({ has: page.getByRole("heading", { name: "El Salvador — CDE", exact: true }) });
   const us = page.locator("section.export-panel").filter({ has: page.getByRole("heading", { name: "EE. UU. — Stripe", exact: true }) });
-  const online = page.locator("section.export-panel").filter({ has: page.getByRole("heading", { name: "Donaciones en línea", exact: true }) });
 
   for (const [panel, label] of [
     [f960, "F960"],
     [sv, "constancias de El Salvador"],
-    [us, "constancias de EE. UU."],
-    [online, "donaciones en línea"]
+    [us, "constancias de EE. UU."]
   ] as const) {
     await expect(panel.locator("tbody tr")).toHaveCount(10);
     await expect(panel.getByRole("navigation", { name: `Paginación de ${label}` })).toContainText("Página 1 de 3");
@@ -596,6 +775,231 @@ test("paginates every long preview table in Exportar without changing its data s
   await f960Pagination.getByRole("button", { name: "Siguiente" }).click();
   await expect(f960.locator("tbody tr").first()).toContainText("F960 Donante 11");
   await expect(f960Pagination).toContainText("Página 2 de 3");
+});
+
+test("lists both lanes in Donaciones, filters server-side, and loads older gifts by cursor", async ({ page }) => {
+  const requests: URLSearchParams[] = [];
+  const ledgerRow = (overrides: Record<string, unknown>) => ({
+    lane: "SV",
+    receivedAt: "2026-09-28T16:00:44.000Z",
+    amountCents: 2_500,
+    refundedAmountCents: 0,
+    frequency: "ONCE",
+    giftType: "DIEZMO",
+    donorName: null,
+    donorEmail: null,
+    documentId: null,
+    numeroControl: null,
+    documentStatus: null,
+    giftStatus: null,
+    acknowledgmentStatus: null,
+    ...overrides
+  });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/donations") return false;
+    requests.push(url.searchParams);
+    if (url.searchParams.get("cursor") === "page-2") {
+      await fulfillJson(route, {
+        donations: [ledgerRow({ id: "di_older", donorName: "Donante Antiguo", receivedAt: "2026-01-05T16:00:00.000Z" })],
+        hasMore: false,
+        nextCursor: null,
+        limit: 50
+      });
+      return true;
+    }
+    await fulfillJson(route, {
+      donations: [
+        ledgerRow({
+          id: "stripe_gift_ana",
+          lane: "US",
+          amountCents: 22_500,
+          donorName: "Ana C Delgado",
+          donorEmail: "ana@example.org",
+          giftStatus: "PAID",
+          acknowledgmentStatus: "SENT"
+        }),
+        ledgerRow({
+          id: "di_beto",
+          donorName: "Beto Ruiz",
+          documentId: "doc_beto",
+          numeroControl: "DTE-15-M001P004-000000000000042",
+          documentStatus: "ACCEPTED"
+        })
+      ],
+      hasMore: true,
+      nextCursor: "page-2",
+      limit: 50
+    });
+    return true;
+  });
+
+  await openView(page, "Donaciones");
+  const table = page.getByRole("table", { name: "Donaciones" });
+  const ana = table.getByRole("row").filter({ hasText: "Ana C Delgado" });
+  await expect(ana).toContainText("EE. UU.");
+  await expect(ana).toContainText("$225.00");
+  await expect(ana).toContainText("Agradecimiento enviado");
+  const beto = table.getByRole("row").filter({ hasText: "Beto Ruiz" });
+  await expect(beto).toContainText("El Salvador");
+  await expect(beto).toContainText("DTE-15-M001P004-000000000000042");
+
+  await page.getByRole("button", { name: "Cargar más" }).click();
+  await expect(table.getByRole("row").filter({ hasText: "Donante Antiguo" })).toBeVisible();
+  await expect(table.getByRole("row").filter({ hasText: "Ana C Delgado" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cargar más" })).toHaveCount(0);
+
+  await page.getByLabel("Buscar").fill("delgado");
+  await page.getByLabel("País").selectOption("US");
+  await page.getByLabel("Desde").fill("2026-09-01");
+  await page.getByRole("button", { name: "Actualizar" }).click();
+  await expect.poll(() => requests.at(-1)?.get("q")).toBe("delgado");
+  const last = requests.at(-1)!;
+  expect(last.get("lane")).toBe("US");
+  expect(last.get("from")).toBe("2026-09-01");
+  expect(last.get("cursor")).toBeNull();
+});
+
+function listedDocument(index: number, overrides: Record<string, unknown> = {}) {
+  const n = String(index).padStart(2, "0");
+  const at = `2026-08-0${index}T15:00:00.000Z`;
+  return {
+    id: `dte_${n}`,
+    wompi_event_id: `wompi_${n}`,
+    tipo_dte: "15",
+    environment: "00",
+    codigo_generacion: `A1B2C3D4-00${n}-4E5F-8A9B-0C1D2E3F40${n}`,
+    numero_control: `DTE-15-M001P004-0000000000000${n}`,
+    status: "ACCEPTED",
+    plain_json: JSON.stringify({ identificacion: { tipoDte: "15", ambiente: "00" } }),
+    signed_jws: "jws",
+    sello_recibido: `2026ABCDEF0123456789ABCDEF01234567890${n}`,
+    mh_estado: "PROCESADO",
+    mh_observaciones_json: "[]",
+    donor_email: `donante-${n}@example.org`,
+    donor_name: `Donante Ejemplo ${n}`,
+    amount_cents: 2500 * index,
+    issued_at: at,
+    accepted_at: at,
+    contingency_period_id: null,
+    transmission_deferred_at: null,
+    post_accept_finalized_at: at,
+    receipt_email_status: "SENT",
+    receipt_email_requires_review: 0,
+    created_at: at,
+    updated_at: at,
+    ...overrides
+  };
+}
+
+const LONG_DONOR_EMAIL = "maria.fernanda.hernandez.rodriguez@example.org";
+
+async function installDocumentList(page: Page): Promise<void> {
+  const documents = [
+    listedDocument(1),
+    listedDocument(2, { donor_name: "María Fernanda Hernández de Rodríguez", donor_email: LONG_DONOR_EMAIL }),
+    listedDocument(3, { status: "REJECTED", sello_recibido: null, mh_estado: "RECHAZADO", accepted_at: null })
+  ];
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/documents") {
+      await fulfillJson(route, { documents, hasMore: false, nextCursor: null, limit: 50 });
+      return true;
+    }
+    if (/^\/api\/documents\/dte_\d+$/.test(url.pathname)) {
+      await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery: null, fiscalReconciliation: null, audit: [] });
+      return true;
+    }
+    return false;
+  });
+}
+
+test("keeps the Documentos list compact and opens a CDE from the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installDocumentList(page);
+
+  const table = page.getByRole("table");
+  const rows = table.locator("tbody tr");
+  await expect(rows).toHaveCount(3);
+
+  // A long name or email is cut to one line, not wrapped into a tall row, and the
+  // full value stays reachable.
+  const heights = await rows.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
+  for (const height of heights) expect(height).toBeLessThanOrEqual(64);
+  await expect(rows.nth(1).getByTitle(LONG_DONOR_EMAIL)).toBeVisible();
+
+  // The shortened Sello gives its room to the donor until the list is wide enough.
+  await expect(table.getByRole("columnheader", { name: "Sello" })).toBeHidden();
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await expect(table.getByRole("columnheader", { name: "Sello" })).toBeVisible();
+
+  await rows.nth(1).focus();
+  await page.keyboard.press("Enter");
+  await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".detail-panel")).toContainText("DTE-15-M001P004-000000000000002");
+  expect(await rows.nth(1).evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe("none");
+
+  // The detail values share one size with the pinned email row.
+  const donorValue = page.locator(".detail-panel dd", { hasText: "María Fernanda Hernández de Rodríguez" });
+  expect(await donorValue.evaluate((element) => getComputedStyle(element).fontSize)).toBe("14px");
+});
+
+test("lists each CDE as a card on a phone, without sideways scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installDocumentList(page);
+
+  const table = page.getByRole("table");
+  const firstRow = table.locator("tbody tr").first();
+  await firstRow.scrollIntoViewIfNeeded();
+  const overflow = await table.evaluate((element) => {
+    const scroller = element.parentElement as HTMLElement;
+    return scroller.scrollWidth - scroller.clientWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+  for (const text of ["ACEPTADO", "Donante Ejemplo 01", "$25.00", "01/08/2026"]) {
+    await expect(firstRow.getByText(text, { exact: true })).toBeInViewport();
+  }
+  await expect(table.getByRole("columnheader", { name: "Donante" })).toHaveCount(1);
+
+  // The status filter and the refresh button share a row under the search box.
+  const filter = await page.getByLabel("Estado del documento").boundingBox();
+  const refresh = await page.getByTitle("Actualizar").boundingBox();
+  expect(Math.abs((filter?.y ?? 0) + (filter?.height ?? 0) / 2 - ((refresh?.y ?? 100) + (refresh?.height ?? 0) / 2))).toBeLessThanOrEqual(2);
+});
+
+test("keeps Auditoría rows even and the pointer for rows that open something", async ({ page }) => {
+  const entry = (id: string, ip: string | null) => ({
+    id,
+    actor_type: ip ? "USER" : "SYSTEM",
+    actor_id: ip ? "owner" : null,
+    action: "DTE_ACCEPTED",
+    entity_type: "dte_document",
+    entity_id: "dte_01",
+    summary: "CDE aceptado por MH",
+    metadata_json: "{}",
+    created_at: "2026-08-01T15:00:00.000Z",
+    actor_name: ip ? "Propietario Ejemplo" : null,
+    actor_email: ip ? "owner@example.org" : null,
+    actor_ip: ip,
+    actor_context: null
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    await fulfillJson(route, { audit: [entry("audit_1", "203.0.113.7"), entry("audit_2", null)], nextCursor: null });
+    return true;
+  });
+  await openView(page, "Auditoría");
+
+  const table = page.getByRole("table");
+  const rows = table.locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+  const [withContext, withoutContext] = await rows.evaluateAll((elements) =>
+    elements.map((element) => element.getBoundingClientRect().height)
+  );
+  expect(Math.abs(withContext - withoutContext)).toBeLessThanOrEqual(1);
+  expect(await rows.first().evaluate((element) => getComputedStyle(element).cursor)).not.toBe("pointer");
+  expect(
+    await table.getByRole("columnheader", { name: "Fecha" }).evaluate((element) => getComputedStyle(element).textAlign)
+  ).toBe("right");
 });
 
 test("does not dispatch user creation until name and a valid email are present", async ({ page }) => {

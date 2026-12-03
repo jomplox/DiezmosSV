@@ -8,7 +8,7 @@ import { formatDocument } from "../../shared/documentFormat";
 import { onlyDigits } from "../utils/guards";
 import type { DteDocumentRecord } from "../types";
 
-export const DTE_PDF_RENDERER_VERSION = "cde-pdf:v5";
+export const DTE_PDF_RENDERER_VERSION = "cde-pdf:v7";
 
 type PdfColor = ReturnType<typeof rgb>;
 
@@ -277,18 +277,28 @@ function drawPartyBox(
   // fijos pensados para "DUI:"/"NIT:", y el número se imprimía ENCIMA de la etiqueta.
   const documentLabelWidth = Math.max(22, options.bold.widthOfTextAtSize(options.documentLabel, 7.2) + 3);
   drawKeyValue(page, options.documentLabel, safeUpper(options.documentNumber), docX, options.y + options.height - 60, documentLabelWidth, options.regular, options.bold, 7.2, black);
-  const addressFontSize = 7.1;
-  const innerWidth = options.width - 12;
-  const wrapped = clampLines(
-    options.addressLines.flatMap((line) => wrapText(line, options.regular, addressFontSize, innerWidth)),
-    3,
-    options.regular,
-    addressFontSize,
-    innerWidth
-  );
-  wrapped.forEach((line, index) => {
-    drawTextSafe(page, line, { x: left, y: options.y + 26 - index * 10.5, size: addressFontSize, font: options.regular, color: black });
+  const address = fitAddressLines(options.addressLines, options.regular, options.width - 12);
+  address.lines.forEach((line, index) => {
+    drawTextSafe(page, line, { x: left, y: options.y + 26 - index * 10.5, size: address.size, font: options.regular, color: black });
   });
+}
+
+// The party box holds 3 address lines. A long donor address plus its phone and correo can
+// need a fourth at the normal size, and clamping it cut the correo off, so the type steps
+// down until the block fits; only past the smallest size does the tail get clamped.
+const ADDRESS_FONT_SIZES = [7.1, 6.8, 6.5, 6.2, 5.9, 5.6];
+const ADDRESS_MAX_LINES = 3;
+
+function fitAddressLines(addressLines: string[], font: PDFFont, maxWidth: number): { lines: string[]; size: number } {
+  const wrapAt = (size: number) => addressLines.flatMap((line) => wrapText(line, font, size, maxWidth));
+  for (const size of ADDRESS_FONT_SIZES) {
+    const lines = wrapAt(size);
+    if (lines.length <= ADDRESS_MAX_LINES) {
+      return { lines, size };
+    }
+  }
+  const size = ADDRESS_FONT_SIZES[ADDRESS_FONT_SIZES.length - 1];
+  return { lines: clampLines(wrapAt(size), ADDRESS_MAX_LINES, font, size, maxWidth), size };
 }
 
 function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
@@ -484,7 +494,7 @@ function emisorLines(emisor: Party): string[] {
   const address = [safeUpper(addressText(emisor.direccion)), emisor.telefono ? `/ Tel.: ${safeUpper(emisor.telefono)}` : ""].filter(Boolean).join(" ");
   // The box clamps at 3 rendered lines and a full geographic address wraps onto
   // two of them, so the correo rides on the (short) establishment line — a fourth
-  // logical line would be clamped away.
+  // logical line would shrink the whole block's type.
   const correo = emisor.correo ? `Correo: ${clean(emisor.correo)}` : "";
   return [[establishment, correo].filter(Boolean).join(" / "), `• ${address} /`].filter(Boolean);
 }
@@ -577,7 +587,7 @@ function formatDate(value: string | undefined): string {
 }
 
 function formatMoney(value: number, withSymbol = true): string {
-  return `${withSymbol ? "$" : ""}${value.toFixed(2)}`;
+  return `${withSymbol ? "$" : ""}${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function formatQuantity(value: number): string {

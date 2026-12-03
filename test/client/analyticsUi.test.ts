@@ -27,10 +27,12 @@ describe("Analítica navigation and wiring", () => {
   });
 });
 
-describe("Analítica view contract (usted-form Spanish, Wompi lane)", () => {
-  it("states the Wompi-lane scope and excludes manual CDEs in copy", () => {
-    expect(viewSource).toContain("carril Wompi");
-    expect(viewSource).toContain("los CDE emitidos a mano no se incluyen.");
+describe("Analítica view contract (usted-form Spanish)", () => {
+  it("states that totals and charts cover every channel, and names the charts that do not", () => {
+    expect(viewSource).toContain("Los totales y los gráficos incluyen todos los canales.");
+    expect(viewSource).not.toContain("solo las donaciones en línea");
+    expect(viewSource).toContain("Los CDE emitidos a mano no cuentan");
+    expect(viewSource).toContain('MANUAL: "CDE emitidos a mano"');
   });
 
   it("offers the required date-range presets and gift-type filter", () => {
@@ -94,7 +96,42 @@ describe("Analítica view contract (usted-form Spanish, Wompi lane)", () => {
   });
 });
 
+describe("Analítica data on the charts", () => {
+  it("breaks the geography down by departamento, municipio and país", () => {
+    expect(viewSource).toContain('title="Departamentos" buckets={analytics.geography.departments}');
+    expect(viewSource).toContain('title="Municipios" buckets={analytics.geography.municipalities}');
+    expect(viewSource).toContain('title="Extranjero" buckets={analytics.geography.foreign}');
+  });
+
+  it("prints values on the weekly bars and summarizes the weekly series", () => {
+    expect(viewSource).toContain("barLabelIndices(");
+    expect(viewSource).toContain('className="analytics-bar-value');
+    expect(viewSource).toContain("Promedio semanal");
+    expect(viewSource).toContain("Mejor semana");
+  });
+
+  it("draws value gridlines on every bar and line chart", () => {
+    expect(viewSource).toContain("<ValueAxis");
+    expect(viewSource).toContain("niceScale(");
+  });
+
+  it("formats every count with a thousands separator", () => {
+    expect(viewSource).toContain("formatCount(stage.count)");
+    expect(viewSource).toContain("formatCount(donor.count)");
+    expect(viewSource).toContain("formatCount(analytics.lapsed.count)");
+  });
+});
+
 describe("Analítica styles", () => {
+  it("lets the donor tables fit their cards instead of inheriting the 680px table minimum", () => {
+    const tableRule = stylesSource.match(/\.analytics-table \{([^}]*)\}/)?.[1] ?? "";
+    expect(tableRule).toContain("min-width: 0;");
+  });
+
+  it("sets figures in tabular numerals", () => {
+    expect(stylesSource).toMatch(/\.analytics-view \{[^}]*font-variant-numeric: tabular-nums;/);
+  });
+
   it("limits the fixed table layout to the heatmap", () => {
     const sharedTableRule = stylesSource.match(/\.analytics-cohort,\s*\.analytics-heatmap\s*\{([^}]*)\}/)?.[1] ?? "";
     const heatmapRule = stylesSource.match(/}\s*\.analytics-heatmap\s*\{([^}]*)\}/)?.[1] ?? "";
