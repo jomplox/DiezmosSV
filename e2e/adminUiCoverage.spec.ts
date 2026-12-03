@@ -1002,6 +1002,54 @@ test("keeps Auditoría rows even and the pointer for rows that open something", 
   ).toBe("right");
 });
 
+test("labels every CDE rápido field and lays the form out in even rows at each width", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installOwnerAdmin(page);
+
+  const form = page.getByRole("region", { name: "CDE rápido" });
+  await form.getByLabel("Departamento del donante").selectOption({ label: "San Salvador" });
+
+  const names = [
+    "Monto", "Nombre o razón social", "Tipo de documento", "Documento", "Teléfono",
+    "Correo", "Dirección", "Departamento", "Municipio", "Distrito",
+    "Canal de pago", "Referencia del pago", "Código de autorización"
+  ];
+  const labels = form.locator("label");
+  const captions = labels.locator("> span:first-child");
+  await expect(captions).toHaveText(names);
+  for (const caption of await captions.all()) await expect(caption).toBeVisible();
+  expect(await form.locator("input, select").evaluateAll((controls) => controls.every((control) => control.closest("label") !== null))).toBe(true);
+
+  const rows = async () =>
+    new Set(await labels.evaluateAll((elements) => elements.map((element) => Math.round(element.getBoundingClientRect().top)))).size;
+  expect(await rows()).toBe(3);
+
+  await page.setViewportSize({ width: 1024, height: 900 });
+  expect(await rows()).toBe(5);
+
+  await page.setViewportSize({ width: 390, height: 900 });
+  expect(await rows()).toBe(names.length);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
+
+test("labels the user creation fields and lines the button up with them", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installOwnerAdmin(page);
+  await openView(page, "Usuarios");
+
+  const form = page.locator(".user-create");
+  for (const name of ["Nombre", "Correo", "Rol", "Contraseña inicial"]) {
+    await expect(form.getByText(name, { exact: true })).toBeVisible();
+  }
+  const bottoms = await form.locator("input, select, button.primary").evaluateAll((controls) =>
+    controls.map((control) => Math.round(control.getBoundingClientRect().bottom))
+  );
+  expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 1024, height: 900 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+});
+
 test("does not dispatch user creation until name and a valid email are present", async ({ page }) => {
   const harness = await installOwnerAdmin(page);
   await openView(page, "Usuarios");

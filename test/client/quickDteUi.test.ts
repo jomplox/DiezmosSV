@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import { quickDteValidationMessage } from "../../src/client/App";
 
 const appSource = readFileSync(resolve(import.meta.dirname, "../../src/client/App.tsx"), "utf8");
-const stylesSource = readFileSync(resolve(import.meta.dirname, "../../src/client/styles.css"), "utf8");
 
 const NO_REFERENCE = {
   donorAddress: "",
@@ -34,12 +33,10 @@ const REFERENCED_INPUT = {
 };
 
 describe("quick DTE UI contract", () => {
-  it("uses donation wording, compact controls, and human-readable donor document labels", () => {
+  it("uses donation wording and human-readable donor document labels", () => {
     expect(appSource).toContain("Registre una donación recibida en persona y emita su comprobante al instante.");
-    expect(appSource).toContain('placeholder="Nombre o razón social"');
-    expect(appSource).toContain("className=\"quick-document-type\"");
+    expect(appSource).toContain("<span>Nombre o razón social</span>");
     expect(appSource).toContain("showCodes={false}");
-    expect(stylesSource).toContain(".quick-document-type");
   });
 
   it("keeps DUI validation conditional and rejects malformed quick donor email", () => {
@@ -79,7 +76,6 @@ describe("quick DTE UI contract", () => {
     expect(appSource).toContain('aria-label="Referencia del pago"');
     expect(appSource).toContain('aria-label="Código de autorización"');
     expect(appSource).toContain('ariaLabel="Departamento del donante"');
-    expect(stylesSource).toContain(".quick-select");
   });
 
   it("requires a complete, well-formed payment reference and geography when any part is given", () => {

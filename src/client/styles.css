@@ -667,11 +667,12 @@ select,
   resize: vertical;
 }
 
+/* CDE rápido. Every field carries its name above it, so a filled form still says what
+   each value is. The grid has twelve columns on a wide panel, six on a medium one and
+   one on a phone, sized by the panel's own width rather than the viewport's. */
 .test-panel {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
+  gap: 12px;
   min-width: 0;
   width: 100%;
   margin-bottom: 18px;
@@ -679,10 +680,7 @@ select,
   background: var(--accent-tint);
   border: 1px solid var(--accent-tint-border);
   border-radius: var(--card-radius);
-}
-
-.test-panel > div:first-child {
-  padding-top: 6px;
+  container-type: inline-size;
 }
 
 .test-panel h2 {
@@ -694,55 +692,90 @@ select,
   font-size: 12px;
 }
 
-.test-grid,
-.user-create {
-  gap: 8px;
-  align-items: center;
-}
-
 .test-grid {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 12px 10px;
+  align-items: end;
   min-width: 0;
 }
 
-.test-grid input {
-  flex: 1 1 112px;
-  min-width: 96px;
-  width: auto;
+.quick-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  grid-column: span 2;
 }
 
-.test-grid input.quick-donor-name {
-  flex: 2 1 210px;
-  min-width: 196px;
-}
-
-.quick-document-type {
-  flex: 0 1 172px;
-  min-width: 142px;
-}
-
-.quick-document-type select {
-  width: 100%;
-}
-
-.quick-select {
-  flex: 1 1 150px;
-  min-width: 132px;
-}
-
-.quick-select select {
-  width: 100%;
-}
-
-.test-grid input.quick-donor-address {
-  flex: 2 1 210px;
-  min-width: 196px;
-}
-
-.test-grid button {
-  flex: 0 0 auto;
+.quick-field > span:first-child {
+  overflow: hidden;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.quick-field-name {
+  grid-column: span 4;
+}
+
+.quick-field-wide,
+.quick-field-reference {
+  grid-column: span 3;
+}
+
+.quick-field-channel {
+  grid-column: 1 / span 3;
+}
+
+.quick-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  grid-column: span 4;
+}
+
+.quick-actions button {
+  white-space: nowrap;
+}
+
+@container (max-width: 1000px) {
+  .test-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .quick-field-reference {
+    grid-column: span 2;
+  }
+
+  .quick-field-channel {
+    grid-column: 1 / span 2;
+  }
+
+  .quick-actions {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (max-width: 560px) {
+  .test-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .quick-field,
+  .quick-field-channel {
+    grid-column: 1 / -1;
+  }
+
+  .quick-actions button {
+    flex: 1 1 0;
+  }
+}
+
+.user-create {
+  gap: 12px 10px;
+  align-items: end;
 }
 
 .modal-backdrop {
@@ -1227,7 +1260,7 @@ select,
 
 .user-create {
   display: grid;
-  grid-template-columns: repeat(4, minmax(140px, 1fr)) max-content;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   margin-bottom: 16px;
 }
 
@@ -1255,13 +1288,17 @@ select,
 
 .user-settings-grid label,
 .user-settings-grid .form-field,
+.user-create label,
+.user-create .form-field,
 .user-password-box {
   display: grid;
   gap: 6px;
+  min-width: 0;
 }
 
 .user-settings-grid label span,
 .user-settings-grid .form-field > span,
+.user-create label > span,
 .field-label-row > span,
 .user-password-box span {
   color: var(--ink-secondary);
@@ -1273,14 +1310,6 @@ select,
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.role-create-field {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 32px;
-  gap: 6px;
-  align-items: center;
-  min-width: 0;
 }
 
 .help-tooltip {
@@ -5386,15 +5415,10 @@ pre {
     display: none;
   }
 
-  .test-panel {
-    grid-template-columns: 1fr;
-  }
-
   .pre-cde-failure-grid {
     grid-template-columns: 1fr;
   }
 
-  .test-grid,
   .user-create,
   .export-controls {
     grid-template-columns: 1fr;
@@ -5450,13 +5474,6 @@ pre {
   .credential-actions {
     align-items: stretch;
     flex-direction: column;
-  }
-
-  .test-grid input,
-  .quick-document-type,
-  .test-grid button {
-    flex-basis: 100%;
-    width: 100%;
   }
 
   .modal-backdrop {
