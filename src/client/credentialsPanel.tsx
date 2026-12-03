@@ -851,7 +851,11 @@ export function CredentialsPanel({
         <div className="panel-head">
           <div>
             <h2>Estado de secretos</h2>
-            <p>{status?.target.scriptName ?? "Worker no configurado"} · {status?.target.appEnv ?? "sin ambiente"}</p>
+            <p>
+              {status?.target.scriptName ? `Worker ${status.target.scriptName}` : "Worker no configurado"}
+              {" · "}
+              {status?.target.appEnv ? deploymentLabel(status.target.appEnv) : "sin ambiente"}
+            </p>
           </div>
           <button className="icon-button" onClick={() => void onRefresh()} title="Actualizar">
             <RefreshCw size={17} />

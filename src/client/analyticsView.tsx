@@ -89,8 +89,17 @@ export function AnalyticsView(props: AnalyticsViewProps) {
       {props.attention && <AttentionStrip counts={props.attention} onOpenFailures={props.onOpenFailures} />}
       {props.loading && !analytics ? (
         <p className="analytics-card analytics-empty">Cargando analítica…</p>
-      ) : !analytics || !analytics.hasData ? (
+      ) : !analytics ? (
         <p className="analytics-card analytics-empty">{EMPTY}</p>
+      ) : !analytics.hasData ? (
+        <>
+          <p className="analytics-card analytics-empty">{EMPTY}</p>
+          <div className="analytics-panel">
+            <div className="analytics-grid">
+              <TodayCards analytics={analytics} />
+            </div>
+          </div>
+        </>
       ) : (
         <>
           <KpiRow summary={analytics.summary} />
@@ -594,6 +603,16 @@ function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
       <ChartCard title="Mapa de calor (día × hora)" summary="Donaciones en línea y de Stripe por día de la semana y hora, en hora de El Salvador. Los CDE emitidos a mano no cuentan: su hora es la de emisión." span={6}>
         {analytics.heatmap.length === 0 ? <Empty /> : <Heatmap cells={analytics.heatmap} />}
       </ChartCard>
+      <TodayCards analytics={analytics} />
+    </Section>
+  );
+}
+
+// Donantes inactivos and Proyección describe today, not the chosen period, so they are
+// also shown when the period has no donations.
+function TodayCards({ analytics }: { analytics: ClientAnalytics }) {
+  return (
+    <>
       <ChartCard title="Donantes inactivos" summary="Donaron en los 90 días previos pero no en los últimos 30." span={3}>
         {analytics.lapsed.count === 0 ? (
           <p className="analytics-stat analytics-muted">Sin donantes inactivos.</p>
@@ -659,7 +678,7 @@ function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
             : "Proyección simple basada en el ritmo diario; no es un pronóstico."}
         </p>
       </ChartCard>
-    </Section>
+    </>
   );
 }
 

@@ -106,12 +106,9 @@ async function installOwnerAdmin(page: Page, handleApi?: AdminUiHandler): Promis
       return;
     }
     if (url.pathname === "/api/analytics") {
+      // As the worker answers for a period without donations: every field, hasData false.
       await fulfillJson(route, {
-        analytics: {
-          range: { from: "2026-08-01", to: "2026-08-09" },
-          environment: "00",
-          hasData: false
-        }
+        analytics: { ...analyticsWithData(), range: { from: "2026-08-01", to: "2026-08-09" }, hasData: false }
       });
       return;
     }
@@ -1644,6 +1641,35 @@ test("keeps the navigation in view while a long page scrolls", async ({ page }) 
   await expect(page.getByRole("button", { name: "Configuración", exact: true })).toBeInViewport();
 });
 
+test("keeps the Analítica cards about today when the chosen period has no donations", async ({ page }) => {
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/analytics") return false;
+    await fulfillJson(route, {
+      analytics: {
+        ...analyticsWithData(),
+        hasData: false,
+        lapsed: {
+          count: 1,
+          donors: [{ donorName: "Donante Ejemplo", donorEmail: "donante@example.org", totalCents: 10_000, lastGiftAt: "2026-06-01T15:00:00.000Z" }]
+        }
+      }
+    });
+    return true;
+  });
+  await openView(page, "Analítica");
+  await expect(page.getByText("Sin donaciones en este período.")).toBeVisible();
+
+  // Donantes inactivos and Proyección describe today, whatever the period.
+  const lapsed = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Donantes inactivos" }) });
+  await expect(lapsed).toContainText("Inactivos1");
+  const projection = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Proyección" }) });
+  await expect(projection).toContainText("Promedio móvil (3 meses)$6,720.00");
+
+  // The sections about the period itself stay away.
+  await expect(page.getByRole("tablist", { name: "Secciones de analítica" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Retención por cohortes" })).toHaveCount(0);
+});
+
 test("opens the next section from its top after a long one was scrolled", async ({ page }) => {
   const entry = (index: number) => ({
     id: `audit_${index}`,
@@ -1831,6 +1857,9 @@ test("styles the Configuración fields, upload buttons and section list consiste
     return false;
   });
   await openView(page, "Configuración");
+
+  // Estado de secretos names the Worker and its deployment in Spanish.
+  await expect(page.locator(".credential-status-panel .panel-head p")).toHaveText("Worker staging-worker · Staging");
 
   // Section list: every description is readable in full.
   const descriptions = page.getByRole("navigation", { name: "Secciones de credenciales" }).locator(".credential-settings-nav-item small");
