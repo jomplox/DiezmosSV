@@ -115,14 +115,14 @@ import {
   AnnualCertificatePanel,
   BackupsPanel,
   CONTACT_EXPORT_COLUMNS,
-  certificatePreviewPath,
+  certificatePreviewRequest,
   certificateYearOptions,
   ContactsExportPanel,
   type ContactsPeriod,
   contactsPeriodRange,
   ExportPanel,
   StripeAnnualStatementPanel,
-  stripeStatementPreviewPath
+  stripeStatementPreviewRequest
 } from "./exportsPanel";
 import {
   DetailPanel,
@@ -1076,7 +1076,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             ? beginCertificatePreviewReplacement(certificateYear, debouncedCertificateSearch)
             : null;
       const certificateResultPromise = certificateRequest
-        ? accountApi<AnnualCertificatePreview>(certificatePreviewPath(
+        ? accountApi<AnnualCertificatePreview>(...certificatePreviewRequest(
             certificateRequest.year,
             certificateRequest.search,
             certificateRequest.cursor
@@ -1096,7 +1096,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             ? beginStripeStatementPreviewReplacement(stripeStatementYear, debouncedStripeStatementSearch)
             : null;
       const stripeStatementResultPromise = stripeStatementRequest
-        ? accountApi<StripeAnnualStatementPreview>(stripeStatementPreviewPath(
+        ? accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(
             stripeStatementRequest.year,
             stripeStatementRequest.search,
             stripeStatementRequest.cursor
@@ -1990,7 +1990,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     if (!claimToken) return;
     try {
       await runAction("stripe-statements-preview-more", async (control) => {
-        const page = await accountApi<StripeAnnualStatementPreview>(stripeStatementPreviewPath(request.year, request.search, request.cursor));
+        const page = await accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(request.year, request.search, request.cursor));
         if (ownsStripeStatementOperation(claimKey, claimToken)) control.commit(() => commitStripeStatementPreview(request, page, true));
       }, () => isCurrentStripeStatementPreviewRequest(request) && ownsStripeStatementOperation(claimKey, claimToken));
     } finally {
@@ -2036,7 +2036,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           setToast(result.sent > 0 ? `Constancia de EE. UU. ${result.year} enviada a ${donor.donorName}.` : `No se pudo enviar la constancia a ${donor.donorName}.`);
           activePreviewRequest = beginStripeStatementPreviewReplacement(previewRequest.year, previewRequest.search);
         })) return;
-        const refreshed = await accountApi<StripeAnnualStatementPreview>(stripeStatementPreviewPath(activePreviewRequest.year, activePreviewRequest.search, activePreviewRequest.cursor));
+        const refreshed = await accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(activePreviewRequest.year, activePreviewRequest.search, activePreviewRequest.cursor));
         if (ownsStripeStatementOperation(claimKey, claimToken)) control.commit(() => commitStripeStatementPreview(activePreviewRequest, refreshed, false));
       }, () => isCurrentStripeStatementPreviewRequest(activePreviewRequest) && ownsStripeStatementOperation(claimKey, claimToken));
     } finally {
@@ -2207,7 +2207,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     try {
       await runAction("certificates-preview-more", async (control) => {
         const page = await accountApi<AnnualCertificatePreview>(
-          certificatePreviewPath(request.year, request.search, request.cursor)
+          ...certificatePreviewRequest(request.year, request.search, request.cursor)
         );
         if (!ownsCertificateOperation(claimKey, claimToken)) {
           return;
@@ -2298,7 +2298,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           return;
         }
         const refreshed = await accountApi<AnnualCertificatePreview>(
-          certificatePreviewPath(
+          ...certificatePreviewRequest(
             activePreviewRequest.year,
             activePreviewRequest.search,
             activePreviewRequest.cursor
@@ -2939,6 +2939,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     if (nextView !== "failures") {
       clearPreCdeFailures();
     }
+    // The sidebar stays in view, so a section can be opened from far down the previous one.
+    window.scrollTo(0, 0);
     setView(nextView);
   }
 

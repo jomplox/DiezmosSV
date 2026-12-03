@@ -1644,6 +1644,39 @@ test("keeps the navigation in view while a long page scrolls", async ({ page }) 
   await expect(page.getByRole("button", { name: "Configuración", exact: true })).toBeInViewport();
 });
 
+test("opens the next section from its top after a long one was scrolled", async ({ page }) => {
+  const entry = (index: number) => ({
+    id: `audit_${index}`,
+    actor_type: "SYSTEM",
+    actor_id: null,
+    action: "LOGIN",
+    entity_type: "user",
+    entity_id: `entity_${index}`,
+    summary: "Fila de relleno",
+    metadata_json: "{}",
+    created_at: "2026-08-01T15:00:00.000Z",
+    actor_name: null,
+    actor_email: null,
+    actor_ip: null,
+    actor_context: null
+  });
+  // Short enough that Configuración scrolls too: the offset would otherwise survive the change.
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    await fulfillJson(route, { audit: Array.from({ length: 80 }, (_, index) => entry(index)), nextCursor: null });
+    return true;
+  });
+  await openView(page, "Auditoría");
+  await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(80);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(900);
+
+  await openView(page, "Configuración");
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeGreaterThan(100);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
 test("shows Exportar as loading until its first answer arrives", async ({ page }) => {
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
