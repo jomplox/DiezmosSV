@@ -1,14 +1,15 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   AnnualCertificatePanel,
   BackupsPanel,
+  certificatePreviewRequest,
   ExportPanel,
   StripeAnnualStatementPanel,
-  certificatePreviewPath,
-  statementCursorOptions,
-  stripeStatementPreviewPath
+  stripeStatementPreviewRequest
 } from "../../src/client/exportsPanel";
 
 const noop = async () => {};
@@ -154,13 +155,39 @@ describe("Exportar copy and controls", () => {
   });
 });
 
-describe("statement list requests", () => {
-  it("sends the continuation cursor, a donor's email or name, in a header and never in the URL", () => {
-    expect(certificatePreviewPath("2026", " ana ")).toBe("/api/certificates/annual?year=2026&q=ana");
-    expect(stripeStatementPreviewPath("2026", "")).toBe("/api/statements/stripe/annual?year=2026");
-    expect(statementCursorOptions("ana@example.org")).toEqual({ headers: { "X-Statement-After": "ana%40example.org" } });
-    // A donor without an email is keyed by name, which a header cannot carry unencoded.
-    expect(statementCursorOptions("José Álvarez")).toEqual({ headers: { "X-Statement-After": "Jos%C3%A9%20%C3%81lvarez" } });
-    expect(statementCursorOptions(null)).toEqual({});
+describe("Statement preview paging", () => {
+  const builders = [
+    ["/api/certificates/annual", certificatePreviewRequest],
+    ["/api/statements/stripe/annual", stripeStatementPreviewRequest]
+  ] as const;
+
+  it("sends the donor key in a header, never in the URL", () => {
+    for (const [base, build] of builders) {
+      const [path, options] = build("2026", " ana ", "donante+uno@example.org");
+      expect(path).toBe(`${base}?year=2026&q=ana`);
+      expect(options).toEqual({ headers: { "X-Preview-After": "donante%2Buno%40example.org" } });
+    }
+  });
+
+  it("keeps a donor name with accents inside what a header can carry", () => {
+    for (const [, build] of builders) {
+      const [path, options] = build("2026", "", "José Núñez");
+      expect(path).not.toContain("Jos");
+      expect(options.headers?.["X-Preview-After"]).toBe("Jos%C3%A9%20N%C3%BA%C3%B1ez");
+    }
+  });
+
+  it("sends no cursor header for the first page", () => {
+    for (const [base, build] of builders) {
+      expect(build("2026", "", null)).toEqual([`${base}?year=2026`, {}]);
+    }
+  });
+
+  it("builds no admin URL with an after parameter", () => {
+    const dir = join(process.cwd(), "src/client");
+    const offenders = readdirSync(dir)
+      .filter((name) => /\.tsx?$/.test(name))
+      .filter((name) => /[?&]after=/.test(readFileSync(join(dir, name), "utf8")));
+    expect(offenders).toEqual([]);
   });
 });

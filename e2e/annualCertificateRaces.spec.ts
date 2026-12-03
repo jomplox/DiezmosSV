@@ -105,18 +105,18 @@ function bundleBackup(label: "Old" | "New") {
   };
 }
 
+// The continuation is a donor key, so the app sends it in a header, never in the URL.
+function previewCursor(route: Route): string | null {
+  const header = route.request().headers()["x-preview-after"];
+  return header === undefined ? null : decodeURIComponent(header);
+}
+
 function deferred(): { promise: Promise<void>; release: () => void } {
   let release = () => {};
   const promise = new Promise<void>((resolve) => {
     release = resolve;
   });
   return { promise, release };
-}
-
-// The continuation cursor the app sent: a recipient key, percent-encoded in a header.
-function statementCursor(route: Route): string | null {
-  const encoded = route.request().headers()["x-statement-after"];
-  return encoded === undefined ? null : decodeURIComponent(encoded);
 }
 
 async function fulfillJson(route: Route, value: unknown): Promise<void> {
@@ -280,33 +280,6 @@ test("ignores a delayed old-year bulk result and starts the new year without its
   expect(newYearBodies).toEqual([{}]);
 });
 
-test("asks for the next page with the cursor in a header, keeping the donor's email out of the URL", async ({ page }) => {
-  const continuations: Array<{ search: string; cursor: string }> = [];
-
-  await installAdminApp(page, async (route, url) => {
-    if (url.pathname !== "/api/certificates/annual" || route.request().method() !== "GET") {
-      return false;
-    }
-    const after = statementCursor(route);
-    if (after !== null || url.searchParams.has("after")) {
-      continuations.push({ search: url.search, cursor: after ?? "" });
-      await fulfillJson(route, preview(2026, ["Donante Dos"]));
-      return true;
-    }
-    await fulfillJson(route, preview(2026, ["Donante Uno"], {
-      hasMore: true,
-      nextCursor: "donante.ejemplo@example.org"
-    }));
-    return true;
-  });
-
-  await expect(page.getByText("Donante Uno")).toBeVisible();
-  await page.getByRole("button", { name: "Ver más donantes" }).click();
-  await expect(page.getByText("Donante Dos")).toBeVisible();
-
-  expect(continuations).toEqual([{ search: "?year=2026", cursor: "donante.ejemplo@example.org" }]);
-});
-
 test("never appends a delayed old-year continuation after a year and search reset", async ({ page }) => {
   const oldPage = deferred();
   let oldPageRequestSeen = false;
@@ -318,7 +291,7 @@ test("never appends a delayed old-year continuation after a year and search rese
     }
     const year = Number(url.searchParams.get("year"));
     const search = url.searchParams.get("q") ?? "";
-    const after = statementCursor(route);
+    const after = previewCursor(route);
     if (year === 2026 && after === "cursor-2026") {
       oldPageRequestSeen = true;
       await oldPage.promise;
@@ -440,7 +413,7 @@ test("invalidates the visible preview as soon as raw search changes and rejects 
     }
     const year = Number(url.searchParams.get("year"));
     const search = url.searchParams.get("q") ?? "";
-    const after = statementCursor(route);
+    const after = previewCursor(route);
     if (after === "raw-search-cursor") {
       oldPageRequestSeen = true;
       await oldPage.promise;
@@ -485,7 +458,7 @@ test("keeps an old continuation stale when the year changes during the raw-searc
     }
     const year = Number(url.searchParams.get("year"));
     const search = url.searchParams.get("q") ?? "";
-    const after = statementCursor(route);
+    const after = previewCursor(route);
     requests.push({ year, search, after });
     if (year === 2026 && after === "debounce-cursor") {
       oldPageRequestSeen = true;
@@ -532,7 +505,7 @@ test("suppresses a stale continuation HTTP error after a newer year succeeds", a
       return false;
     }
     const year = Number(url.searchParams.get("year"));
-    const after = statementCursor(route);
+    const after = previewCursor(route);
     if (year === 2026 && after === "stale-error-cursor") {
       staleRequestSeen = true;
       await staleError.promise;
@@ -617,7 +590,7 @@ test("still surfaces a current continuation HTTP error and releases its control"
     if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
       return false;
     }
-    const after = statementCursor(route);
+    const after = previewCursor(route);
     if (after === "current-error-cursor") {
       await fulfillError(route, "CURRENT CONTINUATION ERROR");
       return true;
@@ -771,7 +744,7 @@ test("does not let a stale certificate finalizer re-enable a newer unresolved F9
       return false;
     }
     const year = Number(url.searchParams.get("year"));
-    const after = statementCursor(route);
+    const after = previewCursor(route);
     if (year === 2026 && after === "finalizer-cursor") {
       oldPageSeen = true;
       await oldPage.promise;
@@ -912,7 +885,7 @@ test("claims preview pagination synchronously so two native clicks dispatch one 
     if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
       return false;
     }
-    const after = statementCursor(route);
+    const after = previewCursor(route);
     if (after === "pagination-claim-cursor") {
       continuationUrls.push(url.toString());
       await nextPage.promise;
@@ -932,6 +905,7 @@ test("claims preview pagination synchronously so two native clicks dispatch one 
     await expect.poll(() => continuationUrls.length).toBeGreaterThanOrEqual(1);
     await settleReact(page);
     expect(continuationUrls).toHaveLength(1);
+    expect(new URL(continuationUrls[0]).search).toBe("?year=2026");
     await expect(certificateButton(page, "Cargando")).toBeDisabled();
   } finally {
     nextPage.release();
@@ -1022,7 +996,7 @@ test("invalidates a pending certificate operation when the account resets", asyn
     if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
       return false;
     }
-    const after = statementCursor(route);
+    const after = previewCursor(route);
     if (after === "logout-cursor") {
       oldPageSeen = true;
       await oldPage.promise;

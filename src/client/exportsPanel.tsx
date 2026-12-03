@@ -18,6 +18,7 @@ import type {
 } from "./types";
 import { openNativeDatePicker } from "./datePicker";
 import { formatCount, formatUsdAmount } from "../shared/money";
+import { encodePreviewCursor, PREVIEW_CURSOR_HEADER } from "../shared/previewCursor";
 import { environmentLabel } from "./displayText";
 import {
   addMonths,
@@ -343,24 +344,26 @@ export function contactsPeriodRange(period: ContactsPeriod, from: string, to: st
   return null;
 }
 
-// Preview endpoint path for a bounded recipient page. Search and continuation are
-// independent inputs; changing the search starts again without a cursor.
-export function certificatePreviewPath(year: string, search: string): string {
+type PreviewRequest = [path: string, options: { headers?: Record<string, string> }];
+
+function previewSearchParam(search: string): string {
   const trimmed = search.trim();
-  const searchParam = trimmed ? `&q=${encodeURIComponent(trimmed)}` : "";
-  return `/api/certificates/annual?year=${year}${searchParam}`;
+  return trimmed ? `&q=${encodeURIComponent(trimmed)}` : "";
 }
 
-export function stripeStatementPreviewPath(year: string, search: string): string {
-  const trimmed = search.trim();
-  const searchParam = trimmed ? `&q=${encodeURIComponent(trimmed)}` : "";
-  return `/api/statements/stripe/annual?year=${year}${searchParam}`;
+// The continuation is a donor key, usually an e-mail, so it rides a header instead of the URL.
+function previewCursorOptions(after?: string | null): PreviewRequest[1] {
+  return after ? { headers: { [PREVIEW_CURSOR_HEADER]: encodePreviewCursor(after) } } : {};
 }
 
-// The continuation cursor is a recipient key, a donor's email or name. It goes in a
-// header, percent-encoded, and never in the URL: a URL is written to request logs.
-export function statementCursorOptions(after?: string | null): { headers?: Record<string, string> } {
-  return after ? { headers: { "X-Statement-After": encodeURIComponent(after) } } : {};
+// Preview request for a bounded recipient page. Search and continuation are independent
+// inputs; changing the search starts again without a continuation.
+export function certificatePreviewRequest(year: string, search: string, after?: string | null): PreviewRequest {
+  return [`/api/certificates/annual?year=${year}${previewSearchParam(search)}`, previewCursorOptions(after)];
+}
+
+export function stripeStatementPreviewRequest(year: string, search: string, after?: string | null): PreviewRequest {
+  return [`/api/statements/stripe/annual?year=${year}${previewSearchParam(search)}`, previewCursorOptions(after)];
 }
 
 export function StripeAnnualStatementPanel({
