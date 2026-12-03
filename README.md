@@ -531,6 +531,12 @@ unset DIEZMOSSV_DEPLOY_CONFIG
 The explicit branding check and private build above are useful operator preflights; the guarded
 `cf:deploy:prod` command repeats both before its private Wrangler deploy.
 
+Both deploy commands release in two steps. They upload the build as a Worker version that
+serves no traffic, wait two minutes, and only then run the Wrangler deploy. Cloudflare's
+static-asset store is eventually consistent: a new file can take a minute or more to become
+readable at other edge locations, and a release that goes live sooner answers requests for its
+new CSS or JavaScript with an empty 500. Expect each deploy to take about two minutes longer.
+
 **First production deploy only.** The branding gate compares the *running* deployment's donor
 logo, so it cannot pass before a production deployment exists. Bootstrap once, in this order,
 and use `cf:deploy:prod` for every release after that:
