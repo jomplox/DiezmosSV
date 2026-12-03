@@ -13,7 +13,7 @@ describe("public Email Service bindings", () => {
     ["production", publicConfig.env?.production]
   ])("keeps exactly one unrestricted EMAIL binding in %s", (_scope, config) => {
     expect(config?.send_email).toHaveLength(1);
-    expect(config?.send_email[0]?.name).toBe("EMAIL");
-    expect(config?.send_email[0]).not.toHaveProperty("allowed_sender_addresses");
+    expect(config?.send_email?.[0]?.name).toBe("EMAIL");
+    expect(config?.send_email?.[0]).not.toHaveProperty("allowed_sender_addresses");
   });
 });
