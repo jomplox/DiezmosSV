@@ -3202,7 +3202,40 @@ describe("fiscal repository SQL on SQLite", () => {
     expect(await repository.listAcceptedDteDocumentsForExport()).toEqual([]);
     expect(await repository.listAcceptedDocumentsInYear(range, null)).toEqual([]);
     expect(await repository.listAcceptedWompiContactRows("00", null, 100, range)).toEqual([]);
-    expect(await repository.listWompiLaneDocumentsForAnalytics(range, "00", null)).toEqual([]);
+    expect(await repository.listDocumentsForAnalytics(range, "00", null)).toEqual([]);
+    database.close();
+  });
+
+  it("reads hand-issued CDEs and net Stripe gifts for the analytics charts", async () => {
+    const database = migratedDatabase();
+    const d1 = new SqliteD1(database);
+    seedAcceptedDocument(database, "doc_manual_reader", "2026-06-01T12:00:02.000Z", "manual@example.org");
+    const insertGift = database.prepare(
+      `INSERT INTO stripe_gifts (
+         id, source_type, source_id, stripe_payment_intent_id, frequency, amount_cents,
+         refunded_amount_cents, donor_name, donor_email, donor_address_json, settled_at,
+         status, gift_type, created_at, updated_at
+       ) VALUES (?, 'PAYMENT_INTENT', ?, ?, 'ONCE', ?, ?, 'Stripe Donor', 'stripe@example.org', ?, ?, ?, ?, ?, ?)`
+    );
+    const gift = (id: string, amountCents: number, refundedCents: number, status: string, settledAt: string, addressJson: string | null) =>
+      insertGift.run(id, `pi_${id}`, `pi_${id}`, amountCents, refundedCents, addressJson, settledAt, status, "OFFERING", settledAt, settledAt);
+    gift("gift_paid", 1000, 0, "PAID", "2026-06-02T12:00:00.000Z", '{"country":"US"}');
+    gift("gift_partial", 5000, 1500, "PARTIALLY_REFUNDED", "2026-06-03T12:00:00.000Z", null);
+    gift("gift_refunded", 4000, 4000, "REFUNDED", "2026-06-04T12:00:00.000Z", null);
+    gift("gift_outside", 9000, 0, "PAID", "2027-02-01T12:00:00.000Z", null);
+    const repository = new Repository(d1.database);
+    const range = { startIso: "2026-01-01T00:00:00.000Z", endIso: "2027-01-01T00:00:00.000Z" };
+
+    expect((await repository.listDocumentsForAnalytics(range, "00", null)).map((row) => [row.id, row.wompi_event_id])).toEqual([
+      ["doc_manual_reader", null]
+    ]);
+    const firstPage = await repository.listStripeGiftsForAnalytics(range, null, 1);
+    expect(firstPage).toEqual([
+      { id: "gift_paid", donor_email: "stripe@example.org", donor_name: "Stripe Donor", amount_cents: 1000, settled_at: "2026-06-02T12:00:00.000Z", gift_type: "OFFERING", country: "US" }
+    ]);
+    expect(await repository.listStripeGiftsForAnalytics(range, { settledAt: firstPage[0].settled_at, id: firstPage[0].id }, 5)).toEqual([
+      { id: "gift_partial", donor_email: "stripe@example.org", donor_name: "Stripe Donor", amount_cents: 3500, settled_at: "2026-06-03T12:00:00.000Z", gift_type: "OFFERING", country: null }
+    ]);
     database.close();
   });
 

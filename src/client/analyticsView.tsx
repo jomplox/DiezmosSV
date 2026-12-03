@@ -29,7 +29,7 @@ import {
 } from "./analytics";
 import type { AnalyticsCohortRow } from "./types";
 
-// Analítica: tendencias del carril Wompi EXCLUSIVAMENTE. Charts are hand-rolled SVG —
+// Analítica: tendencias de donación de todos los canales. Charts are hand-rolled SVG —
 // no chart dependency — themed with the chart tokens (--chart-1 and its shades) and the
 // semantic variables (--ok, --danger, --warn-accent). Each chart is drawn at its measured pixel width so axis text stays
 // at its real size. Every chart carries an aria-label with a one-sentence Spanish
@@ -164,7 +164,7 @@ function AnalyticsFilters(props: AnalyticsViewProps) {
           <span>Tipo</span>
           <Segmented label="Filtrar por tipo de donación" options={GIFT_FILTERS} value={props.giftFilter} onChange={props.onGiftFilterChange} />
         </div>
-        <p className="analytics-note">Los totales incluyen todos los canales; los gráficos muestran solo las donaciones en línea (Wompi).</p>
+        <p className="analytics-note">Los totales y los gráficos incluyen todos los canales.</p>
       </div>
       {props.activeEnvironment && props.environment !== props.activeEnvironment && (
         <p className="analytics-note">
@@ -369,7 +369,7 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
       )}
       <ChartCard
         title="Diezmo vs. Ofrenda"
-        summary="Reparto mensual entre diezmos y ofrendas."
+        summary="Reparto mensual entre diezmos y ofrendas. Los CDE emitidos a mano no llevan tipo y no aparecen."
         span={3}
         legend={<Legend items={[{ label: "Diezmo", tone: "accent" }, { label: "Ofrenda", tone: "soft" }]} />}
       >
@@ -439,7 +439,7 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
       </ChartCard>
       <ChartCard
         title="Distribución geográfica"
-        summary="Donaciones por departamento (CAT-012), municipio (CAT-013) y país para el extranjero."
+        summary="Donaciones con dirección del donante: en línea por departamento (CAT-012) y municipio (CAT-013), del extranjero por país. Los CDE emitidos a mano no cuentan."
         span={6}
       >
         <GeographyLists analytics={analytics} />
@@ -480,7 +480,7 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
   const maxCount = stages.reduce((max, stage) => Math.max(max, stage.count), 0);
   return (
     <Section id="operacion" summary="Conversión del checkout, salud del Ministerio de Hacienda y entregabilidad de correo.">
-      <ChartCard title="Embudo de conversión" summary="Intenciones creadas, con datos, pagadas y completadas, con su caída por etapa." span={2}>
+      <ChartCard title="Embudo de conversión" summary="Intenciones en línea creadas, con datos, pagadas y completadas, con su caída por etapa." span={2}>
         {analytics.funnel.created === 0 ? (
           <Empty />
         ) : (
@@ -575,7 +575,7 @@ function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
       <ChartCard title="Retención por cohortes" summary="Porcentaje de cada cohorte de primer mes que vuelve a donar en meses posteriores." span={6}>
         {analytics.cohorts.length === 0 ? <Empty /> : <CohortGrid cohorts={analytics.cohorts} />}
       </ChartCard>
-      <ChartCard title="Mapa de calor (día × hora)" summary="Donaciones aceptadas por día de la semana y hora, en hora de El Salvador." span={6}>
+      <ChartCard title="Mapa de calor (día × hora)" summary="Donaciones en línea y de Stripe por día de la semana y hora, en hora de El Salvador. Los CDE emitidos a mano no cuentan: su hora es la de emisión." span={6}>
         {analytics.heatmap.length === 0 ? <Empty /> : <Heatmap cells={analytics.heatmap} />}
       </ChartCard>
       <ChartCard title="Donantes inactivos" summary="Donaron en los 90 días previos pero no en los últimos 30." span={3}>

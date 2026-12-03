@@ -164,7 +164,8 @@ import {
   earliestDteDocumentCreatedAt as earliestDteDocumentCreatedAtRepository,
   listDonationIntentsForAnalytics as listDonationIntentsForAnalyticsRepository,
   listEmailDeliveriesForAnalytics as listEmailDeliveriesForAnalyticsRepository,
-  listWompiLaneDocumentsForAnalytics as listWompiLaneDocumentsForAnalyticsRepository,
+  listDocumentsForAnalytics as listDocumentsForAnalyticsRepository,
+  listStripeGiftsForAnalytics as listStripeGiftsForAnalyticsRepository,
   sumGivingByChannel as sumGivingByChannelRepository,
   type GivingChannelTotals
 } from "./repository/analyticsReads";
@@ -1291,19 +1292,19 @@ export class Repository {
     );
   }
 
-  // ----- Analítica (carril Wompi) -----
+  // ----- Analítica -----
   //
   // Lectores paginados por keyset (mismo estilo que aggregateAnnualDonors) que
-  // alimentan las funciones puras de src/worker/services/analytics.ts. TODOS filtran
-  // por environment y por el rango [startIso, endIso), y el carril Wompi se restringe
-  // con wompi_event_id IS NOT NULL: los CDE emitidos a mano (rápido/avanzado) quedan
-  // fuera POR DISEÑO porque nunca llevan wompi_event_id.
+  // alimentan las funciones puras de src/worker/services/analytics.ts. Los de
+  // documentos filtran por environment y por el rango [startIso, endIso) y traen ambos
+  // carriles: el de Wompi y los CDE emitidos a mano (sin wompi_event_id).
 
-  // Documentos del carril Wompi emitidos en el rango, con la geografía y el tipo de
-  // regalo del intent correlacionado (LEFT JOIN por document_id) proyectados a cada
-  // fila para que la función pura no tenga que unir en memoria. Filtra por issued_at
-  // y pagina por (issued_at, id).
-  async listWompiLaneDocumentsForAnalytics(
+  // Documentos emitidos en el rango, de ambos carriles (Wompi y emitidos a mano), con la
+  // geografía y el tipo de regalo del intent correlacionado (LEFT JOIN por document_id)
+  // proyectados a cada fila para que la función pura no tenga que unir en memoria; un
+  // CDE emitido a mano no tiene intent y los lleva en null. Filtra por issued_at y
+  // pagina por (issued_at, id).
+  async listDocumentsForAnalytics(
     range: { startIso: string; endIso: string },
     environment: Ambiente,
     cursor: { issuedAt: string; id: string } | null,
@@ -1316,7 +1317,7 @@ export class Repository {
       > & { direccion_departamento: string | null; direccion_municipio: string | null; donor_pais: string | null; gift_type: string | null }
     >
   > {
-    return listWompiLaneDocumentsForAnalyticsRepository(this.db, range, environment, cursor, limit);
+    return listDocumentsForAnalyticsRepository(this.db, range, environment, cursor, limit);
   }
 
   // Intents del carril Wompi creados en el rango, correlacionados a su ambiente vía el
@@ -1337,8 +1338,8 @@ export class Repository {
     return listDonationIntentsForAnalyticsRepository(this.db, range, environment, cursor, limit);
   }
 
-  // Entregas de correo del carril Wompi en el rango: solo las adjuntas a documentos con
-  // wompi_event_id en el ambiente pedido. Pagina por (created_at, id).
+  // Entregas de correo en el rango, adjuntas a documentos del ambiente pedido (ambos
+  // carriles). Pagina por (created_at, id).
   async listEmailDeliveriesForAnalytics(
     range: { startIso: string; endIso: string },
     environment: Ambiente,
@@ -1346,6 +1347,16 @@ export class Repository {
     limit = RETENTION_PAGE_SIZE
   ): Promise<Array<{ id: string; document_id: string; status: string; created_at: string }>> {
     return listEmailDeliveriesForAnalyticsRepository(this.db, range, environment, cursor, limit);
+  }
+
+  async listStripeGiftsForAnalytics(
+    range: { startIso: string; endIso: string },
+    cursor: { settledAt: string; id: string } | null,
+    limit = RETENTION_PAGE_SIZE
+  ): Promise<
+    Array<{ id: string; donor_email: string | null; donor_name: string | null; amount_cents: number; settled_at: string; gift_type: string; country: string | null }>
+  > {
+    return listStripeGiftsForAnalyticsRepository(this.db, range, cursor, limit);
   }
 
   async sumGivingByChannel(
