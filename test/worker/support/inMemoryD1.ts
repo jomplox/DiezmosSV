@@ -4956,7 +4956,11 @@ function normalizedCertificateText(value: string | null | undefined): string | n
 }
 
 function annualCertificateRecipientKey(document: DteDocumentRecord): string {
-  return normalizedCertificateText(document.donor_email) ?? normalizedCertificateText(document.donor_name) ?? "(sin identificar)";
+  return (
+    normalizedCertificateText(document.donor_email)?.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) ??
+    normalizedCertificateText(document.donor_name) ??
+    "(sin identificar)"
+  );
 }
 
 export function analyticsDocumentRow(

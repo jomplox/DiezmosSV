@@ -105,6 +105,34 @@ describe("annual-certificate dossier consistency with real SQLite", () => {
     }
   });
 
+  it("sends one complete statement to a donor recorded under two capitalisations of one email", async () => {
+    const database = migratedDatabase();
+    try {
+      seedCertificateDocument(database, {
+        id: "case_first",
+        donorEmail: "Race@Example.org",
+        amountCents: 100,
+        issuedAt: "2025-02-01T16:00:00.000Z"
+      });
+      seedCertificateDocument(database, {
+        id: "case_second",
+        donorEmail: "race@example.org",
+        amountCents: 250,
+        issuedAt: "2025-03-01T16:00:00.000Z"
+      });
+      const harness = buildHarness(database);
+
+      const result = await sendAnnualCertificates(harness.workerEnv, harness.repository, 2025, "reviewer", {});
+
+      expect(result).toMatchObject({ processed: 1, sent: 1, skipped: 0, failed: 0 });
+      expect(harness.emailSend).toHaveBeenCalledTimes(1);
+      expect(harness.emailSend.mock.calls[0]?.[0]).toMatchObject({ to: "Race@Example.org" });
+      expect(auditCount(database, "DONOR_CERTIFICATE_SENT", "Race@Example.org")).toBe(1);
+    } finally {
+      database.close();
+    }
+  });
+
   it("fails a same-aggregate identity replacement once and continues to the next bulk donor", async () => {
     const database = migratedDatabase();
     const drawnText: string[] = [];

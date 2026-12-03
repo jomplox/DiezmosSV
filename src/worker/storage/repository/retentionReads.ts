@@ -192,6 +192,12 @@ export async function listAcceptedDocumentsInYear(
   return rows.results ?? [];
 }
 
+// One donor is one recipient however the email was capitalised on each document: the
+// email is the key in lower case (SQLite's LOWER folds ASCII only, and
+// certificate.ts's dossierSnapshot mirrors that). A donor without an email is keyed by name.
+const ANNUAL_CERTIFICATE_RECIPIENT_KEY_SQL =
+  "COALESCE(NULLIF(LOWER(TRIM(donor_email)), ''), NULLIF(TRIM(donor_name), ''), '(sin identificar)')";
+
 // Bounded annual-certificate summary read. The caller supplies the number of rows it
 // can display/process; this reader adds exactly one sentinel and never returns more
 // than 51 preview summaries or 11 unsent-email summaries. Search chooses matching
@@ -247,7 +253,7 @@ export async function listAnnualCertificateDonorTargets(
          SELECT 1
            FROM audit_logs
           WHERE audit_logs.action = 'DONOR_CERTIFICATE_SENT'
-            AND audit_logs.entity_id = CAST(? AS TEXT) || ':' || grouped.donor_email
+            AND LOWER(audit_logs.entity_id) = LOWER(CAST(? AS TEXT) || ':' || grouped.donor_email)
        )`
     );
     bindings.push(String(options.year));
@@ -263,7 +269,7 @@ export async function listAnnualCertificateDonorTargets(
                 donor_name,
                 amount_cents,
                 issued_at,
-                COALESCE(NULLIF(TRIM(donor_email), ''), NULLIF(TRIM(donor_name), ''), '(sin identificar)') AS recipient_key
+                ${ANNUAL_CERTIFICATE_RECIPIENT_KEY_SQL} AS recipient_key
            FROM dte_documents
           WHERE status = 'ACCEPTED'
             AND fiscal_operation_claim_id IS NULL
@@ -335,7 +341,7 @@ export async function listAnnualCertificateDonorDocuments(
           AND fiscal_operation_claim_id IS NULL
           AND issued_at >= ?
           AND issued_at < ?
-          AND COALESCE(NULLIF(TRIM(donor_email), ''), NULLIF(TRIM(donor_name), ''), '(sin identificar)') = ?
+          AND ${ANNUAL_CERTIFICATE_RECIPIENT_KEY_SQL} = ?
         ORDER BY issued_at ASC, id ASC
         LIMIT ?`
     )

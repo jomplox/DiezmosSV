@@ -583,7 +583,8 @@ function dossierSnapshot(documents: DteDocumentRecord[]): CertificateDossierSnap
   const donorName = normalizedDossierIdentityText(first?.donor_name);
   const donorEmail = normalizedDossierIdentityText(first?.donor_email);
   return {
-    groupKey: donorEmail ?? donorName ?? "(sin identificar)",
+    // Same key the repository groups by: the email with its ASCII letters in lower case.
+    groupKey: donorEmail?.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) ?? donorName ?? "(sin identificar)",
     donorName: donorName ?? donorEmail ?? "(sin identificar)",
     donorEmail,
     count: documents.length,
