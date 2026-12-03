@@ -665,6 +665,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }, [stripeStatementSearch]);
 
   useEffect(() => {
+    // A section opens at its top, not at the offset the last one was left at.
+    window.scrollTo(0, 0);
     document.querySelector(".sidebar nav button.active")?.scrollIntoView?.({ block: "nearest", inline: "center" });
   }, [view]);
 
