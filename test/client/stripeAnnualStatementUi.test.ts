@@ -17,7 +17,7 @@ describe("Stripe annual statement UI contract", () => {
   it("uses the dedicated Stripe endpoints without giving the browser a livemode selector", () => {
     expect(appSource).toContain("/api/statements/stripe/annual?year=");
     expect(appSource).toContain("/api/statements/stripe/annual/send?year=");
-    expect(appSource).toContain("stripeStatementPreviewPath");
+    expect(appSource).toContain("stripeStatementPreviewRequest");
     expect(appSource).not.toContain("stripeStatementLivemode");
   });
 

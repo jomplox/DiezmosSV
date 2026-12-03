@@ -159,6 +159,7 @@ import {
   validateFiscalReceptorCorrection,
   type FiscalReceptorCorrection
 } from "../shared/fiscalCorrection";
+import { decodePreviewCursor, PREVIEW_CURSOR_HEADER } from "../shared/previewCursor";
 import {
   assertDirectCorrectionSourceTrusted,
   buildCorrectedDirectCandidate,
@@ -3405,12 +3406,31 @@ async function handleAnnualCertificatePreview(ctx: ApiRouteContext): Promise<Res
   if (yearError) {
     return jsonResponse({ error: "invalid_certificate_year", message: yearError }, { status: 400 });
   }
+  const after = previewCursor(ctx);
+  if (after === undefined) {
+    return jsonResponse({ error: "invalid_certificate_cursor" }, { status: 400 });
+  }
   return jsonResponse(await buildAnnualCertificatePreview(
     ctx.repo,
     Number(yearParam),
     ctx.url.searchParams.get("q"),
-    ctx.url.searchParams.get("after")
+    after
   ));
+}
+
+// Continuation of a statement preview: a donor key, usually an e-mail. It is read from a
+// header only, and refused in the query string, so it cannot end up in a logged URL.
+// Returns null for the first page and undefined for a cursor that cannot be used.
+function previewCursor(ctx: ApiRouteContext): string | null | undefined {
+  if (ctx.url.searchParams.has("after")) {
+    return undefined;
+  }
+  const header = ctx.request.headers.get(PREVIEW_CURSOR_HEADER);
+  if (header === null) {
+    return null;
+  }
+  const cursor = decodePreviewCursor(header)?.trim();
+  return cursor && cursor.length <= 320 ? cursor : undefined;
 }
 
 async function handleAnnualCertificateSend(ctx: ApiRouteContext): Promise<Response> {
@@ -3515,8 +3535,8 @@ async function handleStripeAnnualStatementPreview(ctx: ApiRouteContext): Promise
   if (yearError) {
     return jsonResponse({ error: "invalid_stripe_annual_statement_year", message: yearError }, { status: 400 });
   }
-  const afterParam = ctx.url.searchParams.get("after");
-  if (afterParam !== null && !stripeAnnualStatementParameter(afterParam)) {
+  const afterParam = previewCursor(ctx);
+  if (afterParam === undefined) {
     return jsonResponse({ error: "invalid_stripe_annual_statement_cursor" }, { status: 400 });
   }
   const searchParam = ctx.url.searchParams.get("q");
