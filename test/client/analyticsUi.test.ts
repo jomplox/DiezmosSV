@@ -153,3 +153,44 @@ describe("Analítica styles", () => {
     expect(stylesSource).toContain("var(--accent)");
   });
 });
+
+describe("Analítica — findings from the production walk", () => {
+  const section = (start: string, end: string): string => {
+    const from = viewSource.indexOf(start);
+    const to = viewSource.indexOf(end, from + start.length);
+    expect(from).toBeGreaterThan(-1);
+    expect(to).toBeGreaterThan(from);
+    return viewSource.slice(from, to);
+  };
+
+  it("agrees the monthly caption with the gift type it names", () => {
+    expect(viewSource).toContain('"todas las donaciones aceptadas"');
+    expect(viewSource).toContain('"los diezmos aceptados"');
+    expect(viewSource).toContain('"las ofrendas aceptadas"');
+    // The participle used to be fixed after the noun: "los diezmos aceptadas".
+    expect(viewSource).not.toContain("${giftLabel} aceptadas");
+  });
+
+  it("puts the Tipo switch on the one chart it changes, not in the page filters", () => {
+    const filters = section("function AnalyticsFilters", "\n}\n");
+    const trends = section("function GivingTrendsPanel", "// ----- ");
+    expect(filters).not.toContain("Filtrar por tipo de donación");
+    expect(trends).toContain('label="Filtrar por tipo de donación"');
+    // Only the monthly chart is split by type; the weekly one is not.
+    expect(trends).toContain('granularity === "mensual" && (');
+  });
+
+  it("keeps English out of the operation summary", () => {
+    expect(viewSource).not.toMatch(/checkout/i);
+  });
+
+  it("says when the inactive-donor list is shorter than its count", () => {
+    expect(viewSource).toContain("analytics.lapsed.count > analytics.lapsed.donors.length");
+    expect(viewSource).toContain("con mayor total histórico");
+  });
+
+  it("shows no projection figure while the worker withholds it", () => {
+    expect(viewSource).toContain("analytics.projection.runRateCents === null");
+    expect(viewSource).toContain("Disponible desde el día 7 del mes");
+  });
+});

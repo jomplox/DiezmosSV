@@ -423,6 +423,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     rowCount: 0,
     amountTotal: "0.00"
   });
+  // False until Exportar's first answer: until then its empty tables are not facts.
+  const [exportsLoaded, setExportsLoaded] = useState(false);
   const [certificateYear, setCertificateYear] = useState(() => String(new Date().getFullYear()));
   const [certificateSearch, setCertificateSearch] = useState("");
   const [debouncedCertificateSearch, setDebouncedCertificateSearch] = useState("");
@@ -1143,6 +1145,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         }
         setBackups(backupsResult.months);
         setEmissionEnvironment(environmentResult.emissionEnvironment);
+        setExportsLoaded(true);
       });
       if (previewFailure) {
         if (certificatePreviewFailure && certificateResult?.status === "rejected") {
@@ -1289,6 +1292,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setContactsGiftType("todos");
     setContactsColumns(new Set(CONTACT_EXPORT_COLUMNS.map((column) => column.key)));
     setBackups([]);
+    setExportsLoaded(false);
     setBackupVerifyByMonth({});
     setDonorVerifiedDocId(null);
     setSelectedDocumentAudit([]);
@@ -3037,6 +3041,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
                     aria-label="Buscar código, donante o correo"
                   />
                 </label>
+                {view !== "failures" && <span className="toolbar-label" aria-hidden="true">Estado</span>}
                 {view !== "failures" && (
                   <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Estado del documento">
                     <option value="">Todos</option>
@@ -3254,6 +3259,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
               startDate={exportStartDate}
               endDate={exportEndDate}
               preview={exportPreview}
+              loading={!exportsLoaded}
               busy={busy}
               onStartDateChange={setExportStartDate}
               onEndDateChange={setExportEndDate}
@@ -3318,6 +3324,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             />
             <BackupsPanel
               months={backups}
+              loading={!exportsLoaded}
               verifyByMonth={backupVerifyByMonth}
               busy={busy}
               onVerify={verifyBackup}

@@ -19,6 +19,7 @@ const STATUS_LABELS: Record<string, string> = {
   OPEN: "Abierta",
   PARTIAL: "Parcial",
   PENDING: "Pendiente",
+  PROCESSED: "Procesado",
   PROCESSING: "Procesando",
   REJECTED: "Rechazado",
   SENT: "Enviado",
@@ -122,7 +123,40 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   WOMPI_ISSUANCE_FAILED: "CDE no creado",
   WOMPI_ISSUANCE_RETRY_QUEUED: "Reintento de creación en cola",
   WOMPI_NOTIFICATIONS_UPDATED: "Notificaciones de Wompi actualizadas",
-  WOMPI_RECEIVED: "Wompi recibido"
+  WOMPI_RECEIVED: "Wompi recibido",
+  DONATION_INTENT_BINDING_REJECTED: "Vínculo con la intención rechazado",
+  DONATION_INTENT_N1CO_SELECTED: "n1co elegido para la intención",
+  DONOR_CERTIFICATE_SENT: "Constancia anual enviada",
+  DONOR_CERTIFICATE_FAILED: "Constancia anual fallida",
+  DTE_ACCEPTED_FINALIZED: "Cierre posterior a la aceptación completado",
+  F960_EXPORTED: "CSV F960 exportado",
+  F960_INSPECTION_EXPORTED: "XLSX F960 exportado",
+  N1CO_RECEIVED: "n1co recibido",
+  N1CO_RECONCILED: "n1co conciliado",
+  N1CO_DUPLICATE: "n1co duplicado",
+  N1CO_ORDER_REJECTED: "Orden n1co rechazada",
+  PROVIDER_CREATION_CAPACITY_EXHAUSTED: "Capacidad de creación de entregas agotada",
+  STAGING_SMOKE_RUN: "Prueba integral de staging",
+  STRIPE_ACKNOWLEDGMENT_SENT: "Constancia de EE. UU. enviada",
+  STRIPE_ACKNOWLEDGMENT_FAILED: "Constancia de EE. UU. fallida",
+  STRIPE_ACKNOWLEDGMENT_REVIEW: "Constancia de EE. UU. requiere revisión",
+  STRIPE_ACKNOWLEDGMENT_RECONCILED: "Constancia de EE. UU. conciliada",
+  STRIPE_ANNUAL_STATEMENT_SENT: "Constancia anual de EE. UU. enviada",
+  STRIPE_ANNUAL_STATEMENT_FAILED: "Constancia anual de EE. UU. fallida",
+  STRIPE_ANNUAL_STATEMENT_REVIEW: "Constancia anual de EE. UU. requiere revisión",
+  STRIPE_ANNUAL_STATEMENTS_RUN: "Envío de constancias anuales de EE. UU.",
+  STRIPE_CREDENTIALS_UPDATED: "Configuración de Stripe actualizada",
+  STRIPE_LEGACY_SUBSCRIPTION_ADOPTED: "Suscripción heredada de Stripe incorporada",
+  STRIPE_WEBHOOK_SECRET_STAGED: "Secreto siguiente del webhook preparado",
+  STRIPE_WEBHOOK_SECRET_PROMOTED: "Secreto del webhook promovido",
+  STRIPE_WEBHOOK_SECRET_CANCELED: "Rotación del secreto del webhook cancelada",
+  WOMPI_ENVIRONMENT_MISMATCH: "Evento Wompi de otro ambiente",
+  WOMPI_EVENT_CONFLICT: "Evento Wompi en conflicto",
+  WOMPI_INVALID_CDE_INPUT: "Datos de Wompi no válidos para el CDE",
+  WOMPI_INVALID_DONOR_DUI: "DUI del donante no válido",
+  WOMPI_NOT_DONATION_LINK: "Evento Wompi ajeno a las donaciones",
+  WOMPI_RECONCILED: "Wompi conciliado",
+  WOMPI_RECONCILIATION_REJECTED: "Conciliación de Wompi rechazada"
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -135,6 +169,11 @@ const ENTITY_LABELS: Record<string, string> = {
   dte_document: "Documento DTE",
   export: "Exportación",
   retention_export: "Exportación de retención",
+  provider_creation_capacity: "Capacidad de creación de entregas",
+  stripe_acknowledgment: "Constancia de EE. UU.",
+  stripe_annual_statement: "Constancia anual de EE. UU.",
+  stripe_annual_statement_run: "Envío de constancias de EE. UU.",
+  stripe_checkout: "Donación de Stripe",
   user: "Usuario",
   wompi_event: "Evento Wompi"
 };
@@ -232,6 +271,14 @@ export function environmentLabel(environment: "00" | "01" | string | null | unde
   if (environment === "01") return "Producción";
   if (environment === "00") return "Pruebas";
   return "—";
+}
+
+// The Worker's APP_ENV, as Configuración names the deployment it is talking to.
+export function deploymentLabel(appEnv: string): string {
+  if (appEnv === "production") return "Producción";
+  if (appEnv === "staging") return "Staging";
+  if (appEnv === "local") return "Local";
+  return appEnv;
 }
 
 export function catalogOptionLabel(label: string): string {

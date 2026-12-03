@@ -10,7 +10,7 @@ describe("Stripe annual statement UI contract", () => {
   it("keeps the U.S. reporting lane explicitly separate from the Salvadoran CDE dossier", () => {
     expect(appSource).toContain("El Salvador — CDE");
     expect(appSource).toContain("EE. UU. — Stripe");
-    expect(appSource).toContain("501(c)(3) acknowledgment");
+    expect(appSource).toContain("constancia 501(c)(3) de EE. UU.");
     expect(appSource).toContain("no es un expediente CDE salvadoreño");
   });
 

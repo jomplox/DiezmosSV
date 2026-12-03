@@ -285,7 +285,7 @@ test("covers every owner navigation surface with accessible filters and no app r
 
   await openView(page, "Analítica");
   await expect(page.getByRole("region", { name: "Filtros" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Filtrar por tipo de donación" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Filtrar por tipo de donación" })).toHaveCount(0);
 
   await openView(page, "Usuarios");
   await expect(page.getByRole("button", { name: "Crear usuario" })).toBeVisible();
@@ -377,13 +377,25 @@ test("shows one Analítica section at a time and reveals exact chart values on k
   await expect(page.getByRole("heading", { name: "Total mensual" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Embudo de conversión" })).toHaveCount(0);
 
+  // The gift-type switch changes the monthly chart only, so it sits on that chart and
+  // not among the page filters, and leaves with it.
+  const giftType = page.getByRole("group", { name: "Filtrar por tipo de donación" });
+  await expect(page.getByRole("region", { name: "Filtros" }).getByRole("group", { name: "Filtrar por tipo de donación" })).toHaveCount(0);
   const granularity = page.getByRole("group", { name: "Granularidad del recaudo" });
   await granularity.getByRole("button", { name: "Semanal" }).click();
   await expect(page.getByRole("heading", { name: "Recaudo semanal" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Total mensual" })).toHaveCount(0);
+  await expect(giftType).toHaveCount(0);
   await granularity.getByRole("button", { name: "Mensual" }).click();
 
   const monthlyCard = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Total mensual" }) });
+  await expect(monthlyCard.getByRole("group", { name: "Filtrar por tipo de donación" })).toBeVisible();
+  await giftType.getByRole("button", { name: "Diezmo" }).click();
+  await expect(monthlyCard).toContainText("Total mensual de los diezmos aceptados en el período.");
+  await giftType.getByRole("button", { name: "Ofrenda" }).click();
+  await expect(monthlyCard).toContainText("Total mensual de las ofrendas aceptadas en el período.");
+  await giftType.getByRole("button", { name: "Todos" }).click();
+  await expect(monthlyCard).toContainText("Total mensual de todas las donaciones aceptadas en el período.");
   const monthlyChart = monthlyCard.getByRole("img", { name: /^Total mensual/ });
   const tooltip = monthlyCard.getByRole("status");
   await expect(tooltip).toBeEmpty();
@@ -1560,4 +1572,299 @@ test("commits webhook promotion before refresh and locks rotation until status r
   await expect(promote).toBeDisabled();
   await expect(cancel).toBeDisabled();
   await expect(page.getByText("Rotación guardada; actualice el estado antes de otra acción.")).toBeVisible();
+});
+
+// ----- Findings from the production walk of 2026-12-03 -----
+
+test("says in Analítica when a figure is withheld or a list is cut short", async ({ page }) => {
+  const lapsedDonor = (index: number) => ({
+    donorName: `Donante Ejemplo ${index}`,
+    donorEmail: `donante${index}@example.org`,
+    totalCents: 10_000 - index,
+    lastGiftAt: "2026-06-01T15:00:00.000Z"
+  });
+  const withheld = {
+    ...analyticsWithData(),
+    lapsed: { count: 28, donors: [lapsedDonor(1), lapsedDonor(2)] },
+    projection: { currentMonthKey: "2026-08", currentMonthCents: 1_000_000, movingAverageCents: 672_000, runRateCents: null }
+  };
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/analytics") return false;
+    await fulfillJson(route, { analytics: withheld });
+    return true;
+  });
+  await openView(page, "Analítica");
+  await page.getByRole("tab", { name: "Análisis profundo" }).click();
+
+  const lapsed = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Donantes inactivos" }) });
+  await expect(lapsed).toContainText("Inactivos28");
+  await expect(lapsed).toContainText("Se muestran los 2 con mayor total histórico.");
+
+  const projection = page.locator(".analytics-card", { has: page.getByRole("heading", { name: "Proyección" }) });
+  await expect(projection.locator(".analytics-projection")).toHaveText("Proyección simple del mes—");
+  await expect(projection).toContainText("Disponible desde el día 7 del mes");
+  await expect(projection).not.toContainText("no es un pronóstico");
+});
+
+test("keeps the navigation in view while a long page scrolls", async ({ page }) => {
+  const entry = (index: number) => ({
+    id: `audit_${index}`,
+    actor_type: "SYSTEM",
+    actor_id: null,
+    action: "DTE_ACCEPTED_FINALIZED",
+    entity_type: "stripe_acknowledgment",
+    entity_id: `entity_${index}`,
+    summary: "Fila de relleno",
+    metadata_json: "{}",
+    created_at: "2026-08-01T15:00:00.000Z",
+    actor_name: null,
+    actor_email: null,
+    actor_ip: null,
+    actor_context: null
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    await fulfillJson(route, { audit: Array.from({ length: 80 }, (_, index) => entry(index)), nextCursor: null });
+    return true;
+  });
+  await openView(page, "Auditoría");
+  await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(80);
+
+  // The two codes production showed in English.
+  await expect(page.getByRole("table").locator("tbody tr").first()).toContainText("Cierre posterior a la aceptación completado");
+  await expect(page.getByRole("table").locator("tbody tr").first()).toContainText("Constancia de EE. UU.");
+
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(900);
+  const sidebar = await page.locator("aside.sidebar").boundingBox();
+  expect(Math.abs(sidebar!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(sidebar!.height - 900)).toBeLessThanOrEqual(1);
+  await expect(page.getByRole("button", { name: "Documentos", exact: true })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Configuración", exact: true })).toBeInViewport();
+});
+
+test("shows Exportar as loading until its first answer arrives", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/admin/backups") return false;
+    await held;
+    await fulfillJson(route, { months: [] });
+    return true;
+  });
+  await openView(page, "Exportar");
+
+  const finalEmptyStates = [
+    "Sin datos para este rango.",
+    "Sin donaciones aceptadas para este año.",
+    "Sin donaciones de Stripe para este año.",
+    "Aún no hay meses cerrados para respaldar."
+  ];
+  await expect(page.getByText("Cargando…")).toHaveCount(5);
+  for (const text of finalEmptyStates) await expect(page.getByText(text)).toHaveCount(0);
+
+  release();
+  for (const text of finalEmptyStates) await expect(page.getByText(text)).toBeVisible();
+  await expect(page.getByText("Cargando…")).toHaveCount(0);
+  await expect(page.getByText("Buscar donante", { exact: true })).toHaveCount(2);
+});
+
+test("fits the Donantes table beside the open detail panel", async ({ page }) => {
+  const donor = (index: number) => ({
+    key: `donor_${index}`,
+    documentType: "13",
+    documentNumber: `0123456${index}-9`,
+    name: `Donante Ejemplo Con Nombre Largo ${index}`,
+    email: `donante.con.un.correo.largo.${index}@example.org`,
+    phone: "7000-0000",
+    department: "06",
+    municipality: "22",
+    district: "01",
+    address: "Colonia Ejemplo, Calle Principal 123",
+    country: null,
+    firstGiftAt: "2026-01-04T15:00:00.000Z",
+    lastGiftAt: "2026-08-02T15:00:00.000Z",
+    giftCount: 12,
+    totalCents: 1_234_500,
+    preferredGiftType: "DIEZMO",
+    source: "MIXED"
+  });
+  await page.setViewportSize({ width: 1525, height: 959 });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/donors") return false;
+    await fulfillJson(route, { donors: [donor(1), donor(2), donor(3)], total: 3, limit: 25, offset: 0, hasMore: false });
+    return true;
+  });
+  await openView(page, "Donantes");
+  await expect(page.getByRole("table", { name: "Donantes" }).locator("tbody tr")).toHaveCount(3);
+  await expect(page.getByRole("button", { name: "Cerrar detalle" })).toBeVisible();
+
+  const overflow = await page.locator(".donor-table-scroll").evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  await expect(page.getByRole("table", { name: "Donantes" }).getByText("02/08/2026", { exact: false }).first()).toBeInViewport({ ratio: 1 });
+});
+
+test("labels the Documentos status filter and lines up the Contingencia cards", async ({ page }) => {
+  await page.setViewportSize({ width: 1525, height: 959 });
+  await installOwnerAdmin(page);
+
+  const label = page.locator(".document-toolbar .toolbar-label");
+  await expect(label).toHaveText("Estado");
+  const [labelBox, filterBox] = await Promise.all([
+    label.boundingBox(),
+    page.getByRole("combobox", { name: "Estado del documento" }).boundingBox()
+  ]);
+  expect(labelBox!.x + labelBox!.width).toBeLessThanOrEqual(filterBox!.x);
+  expect(Math.abs(labelBox!.y + labelBox!.height / 2 - (filterBox!.y + filterBox!.height / 2))).toBeLessThanOrEqual(2);
+
+  await openView(page, "Donaciones");
+  const search = page.getByPlaceholder("Nombre, correo o control");
+  expect(await search.evaluate((element: HTMLInputElement) => {
+    const context = document.createElement("canvas").getContext("2d")!;
+    const style = getComputedStyle(element);
+    context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const room = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return context.measureText(element.placeholder).width <= room;
+  })).toBe(true);
+
+  // At this width "Correo transitorio inmediato" wraps and its neighbours do not.
+  await page.setViewportSize({ width: 1180, height: 900 });
+  await openView(page, "Contingencia");
+  const cards = page.getByLabel("Flujo de reintento automático").locator("article");
+  await expect(cards).toHaveCount(4);
+  const tops = await cards.evaluateAll((elements) => elements.map((element) => {
+    const card = element.getBoundingClientRect().top;
+    return {
+      eyebrow: Math.round(element.querySelector("span")!.getBoundingClientRect().top - card),
+      title: Math.round(element.querySelector("strong")!.getBoundingClientRect().top - card),
+      titleHeight: Math.round(element.querySelector("strong")!.getBoundingClientRect().height)
+    };
+  }));
+  // The fixture only proves something if one title is taller than another.
+  expect(new Set(tops.map((card) => card.titleHeight)).size).toBeGreaterThan(1);
+  expect(new Set(tops.map((card) => card.eyebrow)).size).toBe(1);
+  expect(new Set(tops.map((card) => card.title)).size).toBe(1);
+});
+
+test("styles the Configuración fields, upload buttons and section list consistently", async ({ page }) => {
+  await page.setViewportSize({ width: 1525, height: 959 });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/branding") {
+      await fulfillJson(route, {
+        displayName: "MISION EXAMPLEORGANIZATION",
+        accentColor: "#0f766e",
+        supportEmail: "soporte@example.org",
+        logoVersion: null,
+        donorLogoVersion: null
+      });
+      return true;
+    }
+    if (url.pathname === "/api/settings/email-templates") {
+      await fulfillJson(route, {
+        emailTemplates: {
+          definitions: [{
+            type: "dteReceipt",
+            scope: "SV_CDE",
+            label: "Envío de comprobante",
+            description: "Correo que recibe el donante con su CDE en PDF y JSON.",
+            defaultSubject: "Comprobante de su donación {{numeroControl}}",
+            defaultBody: "Cuerpo salvadoreño",
+            placeholders: ["{{numeroControl}}"]
+          }],
+          placeholders: [],
+          templates: { dteReceipt: { subject: "Comprobante de su donación", body: "Cuerpo salvadoreño" } }
+        }
+      });
+      return true;
+    }
+    if (url.pathname === "/api/settings/stripe" && route.request().method() === "GET") {
+      await fulfillJson(route, {
+        stripe: {
+          credentials: { label: "Stripe EE. UU.", ready: false, items: [] },
+          operational: { appEnv: "production", mode: "Producción", mockMode: false, localProxyConfigured: false },
+          webhookHealth: {
+            state: "observed",
+            lastReceivedAt: "2026-08-09T15:30:00.000Z",
+            eventType: "checkout.session.completed",
+            processingStatus: "PROCESSED",
+            livemodeMatches: true,
+            verifiedByProcessedEvent: true
+          }
+        }
+      });
+      return true;
+    }
+    return false;
+  });
+  await openView(page, "Configuración");
+
+  // Section list: every description is readable in full.
+  const descriptions = page.getByRole("navigation", { name: "Secciones de credenciales" }).locator(".credential-settings-nav-item small");
+  await expect(descriptions).toHaveCount(8);
+  expect(await descriptions.evaluateAll((elements) => elements.filter((element) => element.scrollWidth > element.clientWidth).length)).toBe(0);
+
+  // Plantillas: subject and body look like every other field.
+  await page.getByRole("button", { name: /^Plantillas/ }).click();
+  const subject = page.getByLabel("Asunto — Envío de comprobante");
+  const body = page.getByLabel("Cuerpo del correo — Envío de comprobante");
+  const fieldStyle = (element: HTMLElement) => {
+    const style = getComputedStyle(element);
+    return { border: style.borderTopWidth, radius: style.borderTopLeftRadius, height: element.getBoundingClientRect().height };
+  };
+  expect(await subject.evaluate(fieldStyle)).toEqual({ border: "1px", radius: "10px", height: 40 });
+  expect(await body.evaluate(fieldStyle)).toMatchObject({ border: "1px", radius: "10px" });
+  const [subjectBox, cardBox] = await Promise.all([subject.boundingBox(), page.locator(".email-template-card").first().boundingBox()]);
+  expect(Math.abs(subjectBox!.width - cardBox!.width)).toBeLessThanOrEqual(1);
+
+  // Stripe: deployment and webhook health in Spanish, one fact per line.
+  await page.getByRole("button", { name: /^Stripe EE\. UU\./ }).click();
+  const status = page.locator(".stripe-status-grid");
+  await expect(status).toContainText("DespliegueProducción");
+  await expect(status).not.toContainText("APP_ENV");
+  const health = page.locator(".stripe-webhook-health");
+  await expect(health).toContainText("Último evento: checkout.session.completed · Procesado · 09/08/2026");
+  await expect(health).not.toContainText("PROCESSED");
+  await expect(health).not.toContainText("2026-08-09T15:30:00.000Z");
+  const lines = await health.locator(".stripe-webhook-health-detail > *").evaluateAll((elements) =>
+    elements.map((element) => Math.round(element.getBoundingClientRect().top))
+  );
+  expect(lines).toHaveLength(3);
+  expect(new Set(lines).size).toBe(3);
+
+  // An upload button keeps its icon on the same line as its text.
+  const iconBesideText = (element: HTMLElement) => {
+    const icon = element.querySelector("svg")!.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    return getComputedStyle(element).display.endsWith("flex") && box.height === 40 && icon.bottom <= box.bottom && icon.top >= box.top
+      && Math.abs(icon.top + icon.height / 2 - (box.top + box.height / 2)) <= 1;
+  };
+
+  // Marca: the logo upload is a button like the certificate one, the name field keeps
+  // its own height, and the admin logo is previewed on the dark surface it is used on.
+  await page.getByRole("button", { name: /^Marca/ }).click();
+  const uploads = page.locator("label.file-upload-button");
+  await expect(uploads).toHaveCount(2);
+  expect(await uploads.first().evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { border: style.borderTopWidth, height: element.getBoundingClientRect().height, weight: style.fontWeight };
+  })).toEqual({ border: "1px", height: 40, weight: "750" });
+  expect(await uploads.first().evaluate(iconBesideText)).toBe(true);
+  expect((await page.getByLabel("Nombre de la organización").boundingBox())!.height).toBe(40);
+  const previews = page.locator(".branding-logo-preview");
+  const backgrounds = await previews.evaluateAll((elements) => elements.map((element) => getComputedStyle(element).backgroundColor));
+  expect(backgrounds[0]).toBe(await page.locator("aside.sidebar").evaluate((element) => getComputedStyle(element).backgroundColor));
+  expect(backgrounds[1]).toBe("rgb(255, 255, 255)");
+
+  // Ministerio de Hacienda: a label outside a <label> has the same weight as one inside.
+  await page.getByRole("button", { name: /^Ministerio de Hacienda/ }).click();
+  const certificateLabel = page.locator(".credential-field-label > span", { hasText: "Certificado firmador" });
+  expect(await certificateLabel.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { size: style.fontSize, weight: style.fontWeight };
+  })).toEqual({ size: "12px", weight: "650" });
+  await expect(page.getByRole("textbox", { name: "Certificado firmador del Ministerio de Hacienda" })).toBeVisible();
+  expect(await page.locator("label.file-upload-button", { hasText: "Reemplazar certificado" }).evaluate(iconBesideText)).toBe(true);
+  const help = page.locator(".credential-field-block > small", { hasText: "Este campo es para reemplazar el certificado" }).first();
+  expect(await help.evaluate((element) => getComputedStyle(element).fontSize)).toBe("12px");
 });

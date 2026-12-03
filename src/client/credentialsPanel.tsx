@@ -14,6 +14,7 @@ import {
   X
 } from "lucide-react";
 import { type FormEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { formatElSalvadorDateTime } from "../shared/legalWindows";
 import { EmailTemplateBodyPreview } from "./EmailTemplateBodyPreview";
 import {
   STRIPE_US_LEGAL_NAME_MAX_LENGTH,
@@ -49,7 +50,7 @@ import {
   type CredentialSettingsSectionId,
   credentialSettingsSections
 } from "./credentialSettings";
-import { environmentLabel, userFacingErrorMessage } from "./displayText";
+import { deploymentLabel, environmentLabel, statusLabel, userFacingErrorMessage } from "./displayText";
 import { formatCents } from "../shared/money";
 import {
   CAT012_DEPARTMENTS,
@@ -437,7 +438,7 @@ export function CredentialsPanel({
                             {input.certificateFileName || (signerConfigured ? "Certificado ya configurado; cargue otro archivo solo para rotarlo." : "Sin archivo seleccionado.")}
                           </span>
                         </div>
-                        <textarea value={input.certificateXml} onChange={(event) => onChange({ ...input, certificateXml: event.target.value, certificateFileName: "" })} placeholder={credentialReplacementPlaceholder(status, "MH_CERT_XML_PART_1 + MH_CERT_XML_PART_2", "Pegue aquí el nuevo certificado .crt/.xml del Ministerio de Hacienda o cargue el archivo")} spellCheck={false} />
+                        <textarea aria-label="Certificado firmador del Ministerio de Hacienda" value={input.certificateXml} onChange={(event) => onChange({ ...input, certificateXml: event.target.value, certificateFileName: "" })} placeholder={credentialReplacementPlaceholder(status, "MH_CERT_XML_PART_1 + MH_CERT_XML_PART_2", "Pegue aquí el nuevo certificado .crt/.xml del Ministerio de Hacienda o cargue el archivo")} spellCheck={false} />
                         <small>Este campo es para reemplazar el certificado que el Ministerio de Hacienda entrega para firmar DTE. No se muestra el certificado activo porque contiene material privado de firma.</small>
                         {certificateFileError && <small className="field-error">{certificateFileError}</small>}
                       </div>
@@ -539,7 +540,7 @@ export function CredentialsPanel({
                       <p>La presencia indica Configurado; no prueba que el valor pertenezca a la cuenta correcta de Stripe.</p>
                     </div>
                     <div className="stripe-status-grid span-2">
-                      <div><span>APP_ENV</span><strong>{stripeSettings?.operational.appEnv ?? "Sin cargar"}</strong></div>
+                      <div><span>Despliegue</span><strong>{stripeSettings ? deploymentLabel(stripeSettings.operational.appEnv) : "Sin cargar"}</strong></div>
                       <div><span>Modo Stripe</span><strong>{stripeSettings?.operational.mode ?? "Sin cargar"}</strong></div>
                       <div><span>Proxy local</span><strong>{stripeSettings ? (stripeSettings.operational.localProxyConfigured ? "Configurado" : "No configurado") : "Sin cargar"}</strong></div>
                     </div>
@@ -555,9 +556,12 @@ export function CredentialsPanel({
                     <div className="credential-field-block span-2 stripe-webhook-health">
                       <span className="plain-field-label">Salud observada del webhook</span>
                       {stripeSettings?.webhookHealth.state === "observed" ? (
-                        <div>
+                        <div className="stripe-webhook-health-detail">
                           <strong>{stripeSettings.webhookHealth.verifiedByProcessedEvent ? "Verificado por último evento procesado" : "Evento observado sin verificación completa"}</strong>
-                          <small>Último evento: {stripeSettings.webhookHealth.eventType} · {stripeSettings.webhookHealth.processingStatus} · {stripeSettings.webhookHealth.lastReceivedAt}</small>
+                          <small>
+                            Último evento: {stripeSettings.webhookHealth.eventType} · {statusLabel(stripeSettings.webhookHealth.processingStatus)}
+                            {stripeSettings.webhookHealth.lastReceivedAt && ` · ${formatElSalvadorDateTime(stripeSettings.webhookHealth.lastReceivedAt)}`}
+                          </small>
                           <small>Modo del evento: {stripeSettings.webhookHealth.livemodeMatches ? "coincide con el despliegue" : "no coincide con el despliegue"}</small>
                         </div>
                       ) : <strong>Sin eventos recibidos</strong>}
@@ -1229,7 +1233,7 @@ function BrandingEditor({
           <p>Se muestra en el inicio de sesión, el panel administrativo y el encabezado de los correos. SVG, PNG o JPG, hasta 512 KB.</p>
         </div>
         <div className="branding-logo-row">
-          <div className="branding-logo-preview" aria-hidden={!previewUrl && !currentLogoSrc}>
+          <div className="branding-logo-preview on-dark" aria-hidden={!previewUrl && !currentLogoSrc}>
             {previewUrl ? (
               <img src={previewUrl} alt="Vista previa del logo" />
             ) : currentLogoSrc ? (

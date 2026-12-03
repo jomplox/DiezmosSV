@@ -458,7 +458,8 @@ interface AnalyticsProjection {
   currentMonthKey: string;
   currentMonthCents: number;
   movingAverageCents: number;
-  runRateCents: number;
+  // Null until the month has enough days for a daily rhythm to mean anything.
+  runRateCents: number | null;
 }
 
 export interface AnalyticsGivingSummary {

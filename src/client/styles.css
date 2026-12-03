@@ -274,7 +274,14 @@ button:disabled {
   grid-template-columns: 76px minmax(0, 1fr);
 }
 
+/* Stays in view while a long page scrolls; scrolls by itself on a short window. */
 .sidebar {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
   background: var(--sidebar-bg);
   color: #f5f5f5;
   padding: 22px 16px;
@@ -616,6 +623,13 @@ h2 {
   gap: 8px;
   padding: 0 12px;
   color: var(--ink-muted);
+}
+
+.toolbar-label {
+  flex: 0 0 auto;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 650;
 }
 
 .toolbar > select {
@@ -1551,7 +1565,15 @@ select,
 }
 
 .certificate-search {
+  display: grid;
+  gap: 6px;
   margin: 0 0 12px;
+}
+
+.certificate-search span {
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 650;
 }
 
 .certificate-search input {
@@ -1692,6 +1714,7 @@ select,
 
 .contingency-rule-panel {
   display: grid;
+  align-content: start;
   gap: 8px;
   border-left-width: 4px;
 }
@@ -1864,9 +1887,6 @@ select,
   color: var(--ink-muted);
   font-size: 11px;
   line-height: 1.25;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .credential-settings-nav-item em {
@@ -1918,6 +1938,11 @@ select,
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-muted);
+}
+
+.stripe-webhook-health-detail {
+  display: grid;
+  gap: 4px;
 }
 
 .stripe-status-grid span,
@@ -2290,6 +2315,7 @@ select,
 
 .credential-fields label {
   display: grid;
+  align-content: start;
   gap: 6px;
   min-width: 0;
 }
@@ -2306,7 +2332,8 @@ select,
   font-weight: 650;
 }
 
-.credential-fields label small {
+.credential-fields label small,
+.credential-field-block > small:not(.field-error) {
   color: var(--ink-muted);
   font-size: 12px;
   line-height: 1.35;
@@ -2339,6 +2366,12 @@ select,
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.credential-field-label > span {
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 650;
 }
 
 .credential-field-label strong {
@@ -2508,6 +2541,7 @@ select,
   min-width: 0;
 }
 
+.file-upload-button,
 .credential-fields .file-upload-button {
   display: inline-flex;
   align-items: center;
@@ -2527,10 +2561,12 @@ select,
   white-space: nowrap;
 }
 
+.file-upload-button svg,
 .credential-fields .file-upload-button svg {
   flex: 0 0 16px;
 }
 
+.file-upload-button:hover,
 .credential-fields .file-upload-button:hover {
   border-color: var(--accent, #0f766e);
   color: var(--accent, #0f766e);
@@ -2634,6 +2670,16 @@ input.file-input-hidden {
   border: 1px solid var(--line-strong);
   border-radius: 8px;
   background: var(--surface);
+}
+
+/* The admin and e-mail logo is drawn for the dark sidebar; on white it disappears. */
+.branding-logo-preview.on-dark {
+  border-color: var(--sidebar-bg);
+  background: var(--sidebar-bg);
+}
+
+.branding-logo-preview.on-dark .branding-logo-empty {
+  color: #d4d4d4;
 }
 
 .branding-logo-preview img {
@@ -2902,8 +2948,21 @@ input.file-input-hidden {
   font-weight: 650;
 }
 
+.email-template-card input,
+.email-template-card textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
 .email-template-card textarea {
   min-height: 116px;
+  padding: 10px;
   resize: vertical;
 }
 
@@ -5286,6 +5345,7 @@ pre {
   .sidebar.collapsed {
     align-items: stretch;
     position: static;
+    height: auto;
     margin-right: 0;
     padding: 14px;
     width: 100%;
@@ -5869,6 +5929,13 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .analytics-card-head > div:first-child {
   flex: 1 1 200px;
   min-width: 0;
+}
+
+.analytics-card-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .analytics-card-title {
@@ -6571,7 +6638,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 }
 
 .donor-table-scroll table {
-  min-width: 880px;
+  min-width: 760px;
 }
 
 .lane-badge {

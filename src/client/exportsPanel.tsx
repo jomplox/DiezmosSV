@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Download,
   FileSpreadsheet,
+  Send,
   ShieldCheck,
   Upload,
   Users
@@ -92,6 +93,7 @@ export function ExportPanel({
   startDate,
   endDate,
   preview,
+  loading,
   busy,
   onStartDateChange,
   onEndDateChange,
@@ -100,6 +102,8 @@ export function ExportPanel({
   startDate: string;
   endDate: string;
   preview: F960Preview;
+  // True until the first answer arrives: an empty preview is then not yet a fact.
+  loading: boolean;
   busy: string;
   onStartDateChange: (date: string) => void;
   onEndDateChange: (date: string) => void;
@@ -177,12 +181,18 @@ export function ExportPanel({
         </button>
       </div>
       <div className="export-summary">
-        <strong>{formatCount(preview.rowCount)}</strong>
-        <span>registros</span>
-        <strong>{formatUsdAmount(preview.amountTotal)}</strong>
-        <span>total</span>
+        {loading ? (
+          <span>Cargando…</span>
+        ) : (
+          <>
+            <strong>{formatCount(preview.rowCount)}</strong>
+            <span>registros</span>
+            <strong>{formatUsdAmount(preview.amountTotal)}</strong>
+            <span>total</span>
+          </>
+        )}
       </div>
-      <F960PreviewTable rows={preview.rows} resetKey={`${startDate}:${endDate}`} />
+      <F960PreviewTable rows={preview.rows} loading={loading} resetKey={`${startDate}:${endDate}`} />
     </section>
   );
 }
@@ -242,7 +252,13 @@ function DatePickerCalendar({
   );
 }
 
-function F960PreviewTable({ rows, resetKey }: { rows: F960PreviewRow[]; resetKey: string }) {
+// fecEmi travels as YYYY-MM-DD; the tables show dates as dd/mm/yyyy.
+function formatFiscalDay(value: string): string {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
+}
+
+function F960PreviewTable({ rows, loading, resetKey }: { rows: F960PreviewRow[]; loading: boolean; resetKey: string }) {
   const pagination = usePaginatedRows(rows, resetKey);
   return (
     <>
@@ -263,7 +279,7 @@ function F960PreviewTable({ rows, resetKey }: { rows: F960PreviewRow[]; resetKey
           <tbody>
             {pagination.visibleRows.map((row) => (
               <tr key={row.codigoGeneracion}>
-                <td className="numeric">{row.fechaEmision}</td>
+                <td className="numeric">{formatFiscalDay(row.fechaEmision)}</td>
                 <td><StackedCell primary={row.nombre} secondary={row.correo} /></td>
                 <td className="mono">{row.nit || row.dui || "—"}</td>
                 <td className="numeric">{formatUsdAmount(row.monto)}</td>
@@ -275,7 +291,7 @@ function F960PreviewTable({ rows, resetKey }: { rows: F960PreviewRow[]; resetKey
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={8}>Sin datos para este rango.</td>
+                <td colSpan={8}>{loading ? "Cargando…" : "Sin datos para este rango."}</td>
               </tr>
             )}
           </tbody>
@@ -387,7 +403,7 @@ export function StripeAnnualStatementPanel({
         </div>
         <FileSpreadsheet size={20} />
       </div>
-      <p className="hint">Es un 501(c)(3) acknowledgment; no es un expediente CDE salvadoreño.</p>
+      <p className="hint">Es una constancia 501(c)(3) de EE. UU.; no es un expediente CDE salvadoreño.</p>
       <div className="export-controls">
         <label className="date-field">
           <span>Año</span>
@@ -396,14 +412,15 @@ export function StripeAnnualStatementPanel({
           </select>
         </label>
         <button className="primary" disabled={anySending || bulkComplete} onClick={() => void onSend()}>
-          <Download size={16} />
+          <Send size={16} />
           {busy ? "Enviando" : bulkTraversalStarted ? "Enviar siguiente tanda" : "Enviar primera tanda"}
         </button>
         {bulkTraversalStarted && <button className="ghost" disabled={anySending} onClick={onResetBulk}>Iniciar nuevo recorrido</button>}
       </div>
       <p className="hint">Se enviará a los donantes con correo. Los donantes sin correo aparecen en la vista previa pero se omiten al enviar.</p>
       {bulkTraversalStarted && bulkHasMore && <p className="hint">Quedan donantes por procesar.</p>}
-      <div className="certificate-search">
+      <label className="certificate-search">
+        <span>Buscar donante</span>
         <input
           type="search"
           value={search}
@@ -411,7 +428,7 @@ export function StripeAnnualStatementPanel({
           onChange={(event) => onSearchChange(event.target.value)}
           aria-label="Buscar donante o correo de EE. UU."
         />
-      </div>
+      </label>
       <div className="table-scroll export-table certificate-table">
         <table>
           <thead><tr><th>Donante</th><th className="numeric">Donaciones</th><th className="numeric">Total neto</th><th>Correo</th><th>Enviar</th></tr></thead>
@@ -424,11 +441,11 @@ export function StripeAnnualStatementPanel({
                   <td className="numeric">{formatCount(donor.count)}</td>
                   <td className="numeric">{donor.netTotalLabel}</td>
                   <td>{donor.hasEmail ? "Sí" : "—"}</td>
-                  <td><button className="ghost" disabled={!donor.hasEmail || rowSending || anySending} onClick={() => void onSendDonor(donor)}><Download size={14} />{rowSending ? "Enviando" : "Enviar"}</button></td>
+                  <td><button className="ghost" disabled={!donor.hasEmail || rowSending || anySending} onClick={() => void onSendDonor(donor)}><Send size={14} />{rowSending ? "Enviando" : "Enviar"}</button></td>
                 </tr>
               );
             })}
-            {donors.length === 0 && <tr><td colSpan={5}>{search.trim() ? "Ningún donante coincide con la búsqueda." : "Sin donaciones de Stripe para este año."}</td></tr>}
+            {donors.length === 0 && <tr><td colSpan={5}>{preview === null ? "Cargando…" : search.trim() ? "Ningún donante coincide con la búsqueda." : "Sin donaciones de Stripe para este año."}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -497,7 +514,7 @@ export function AnnualCertificatePanel({
           </select>
         </label>
         <button className="primary" disabled={anySending || bulkComplete} onClick={() => void onSend()}>
-          <Download size={16} />
+          <Send size={16} />
           {busy ? "Enviando" : bulkTraversalStarted ? "Enviar siguiente tanda" : "Enviar primera tanda"}
         </button>
         {bulkTraversalStarted && (
@@ -510,7 +527,8 @@ export function AnnualCertificatePanel({
         Se enviará a los donantes con correo. Los donantes sin correo aparecen en la vista previa pero se omiten al enviar.
       </p>
       {bulkTraversalStarted && bulkHasMore && <p className="hint">Quedan donantes por procesar.</p>}
-      <div className="certificate-search">
+      <label className="certificate-search">
+        <span>Buscar donante</span>
         <input
           type="search"
           value={search}
@@ -518,7 +536,7 @@ export function AnnualCertificatePanel({
           onChange={(event) => onSearchChange(event.target.value)}
           aria-label="Buscar donante o correo"
         />
-      </div>
+      </label>
       <div className="table-scroll export-table certificate-table">
         <table>
           <thead>
@@ -547,7 +565,7 @@ export function AnnualCertificatePanel({
                       disabled={!donor.hasEmail || donor.dossierTooLarge || rowSending || anySending}
                       onClick={() => void onSendDonor(donor)}
                     >
-                      <Download size={14} />
+                      <Send size={14} />
                       {rowSending ? "Enviando" : "Enviar"}
                     </button>
                     {donor.dossierTooLarge && (
@@ -560,7 +578,7 @@ export function AnnualCertificatePanel({
             {donors.length === 0 && (
               <tr>
                 <td colSpan={5}>
-                  {search.trim() ? "Ningún donante coincide con la búsqueda." : "Sin donaciones aceptadas para este año."}
+                  {preview === null ? "Cargando…" : search.trim() ? "Ningún donante coincide con la búsqueda." : "Sin donaciones aceptadas para este año."}
                 </td>
               </tr>
             )}
@@ -682,6 +700,7 @@ export function ContactsExportPanel({
 
 export function BackupsPanel({
   months,
+  loading,
   verifyByMonth,
   busy,
   onVerify,
@@ -690,6 +709,8 @@ export function BackupsPanel({
   onExport
 }: {
   months: BackupMonth[];
+  // True until the first answer arrives: an empty grid is then not yet a fact.
+  loading: boolean;
   verifyByMonth: Record<string, BackupVerifyResult>;
   busy: string;
   onVerify: (month: string) => Promise<void>;
@@ -792,7 +813,7 @@ export function BackupsPanel({
             })}
             {closedMonths.length === 0 && (
               <tr>
-                <td colSpan={5}>Aún no hay meses cerrados para respaldar.</td>
+                <td colSpan={5}>{loading ? "Cargando…" : "Aún no hay meses cerrados para respaldar."}</td>
               </tr>
             )}
           </tbody>

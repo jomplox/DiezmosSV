@@ -187,7 +187,7 @@ export function DonationsView(props: DonationsViewProps) {
             <input
               value={draft.q}
               onChange={(event) => setDraft((current) => ({ ...current, q: event.target.value }))}
-              placeholder="Nombre, correo o número de control"
+              placeholder="Nombre, correo o control"
               autoComplete="off"
               maxLength={200}
             />

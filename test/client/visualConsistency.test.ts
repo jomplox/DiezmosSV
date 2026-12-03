@@ -8,6 +8,15 @@ const appSource =
   readFileSync(resolve(import.meta.dirname, "../../src/client/documentsView.tsx"), "utf8") +
   readFileSync(resolve(import.meta.dirname, "../../src/client/donationsView.tsx"), "utf8");
 const stylesSource = readFileSync(resolve(import.meta.dirname, "../../src/client/styles.css"), "utf8");
+const credentialsPanelSource = readFileSync(resolve(import.meta.dirname, "../../src/client/credentialsPanel.tsx"), "utf8");
+
+// The declarations of the first rule whose selector list is exactly `selector`.
+function rule(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = stylesSource.match(new RegExp(`(?:^|\\n)${escaped} \\{([^}]*)\\}`));
+  expect(match, `no rule for ${selector}`).not.toBeNull();
+  return match?.[1] ?? "";
+}
 
 describe("visual consistency pack", () => {
   it("right-aligns MONTO headers alongside their numeric cells", () => {
@@ -261,5 +270,72 @@ describe("visual consistency pack", () => {
     expect(appSource).not.toContain("bajo el modelo anterior");
     expect(appSource).not.toContain("No hay CDE pendientes de contingencia.");
     expect(appSource).not.toContain("periodo activo");
+  });
+
+  it("names the Documentos status filter in visible text", () => {
+    expect(appSource).toContain('<span className="toolbar-label" aria-hidden="true">Estado</span>');
+    expect(appSource).toContain('aria-label="Estado del documento"');
+    expect(stylesSource).toContain(".toolbar-label {");
+  });
+
+  it("keeps the Donaciones search hint short enough to read in full", () => {
+    expect(appSource).not.toContain('placeholder="Nombre, correo o número de control"');
+    expect(appSource).toContain('placeholder="Nombre, correo o control"');
+  });
+
+  it("styles the Plantillas subject and body like every other field", () => {
+    // They sit outside .credential-fields, so the shared field rules have to name them.
+    expect(stylesSource).toMatch(/\.email-template-card input,\n\.email-template-card textarea \{[^}]*border: 1px solid var\(--line-strong\);[^}]*border-radius: 10px;[^}]*min-height: 40px;/);
+  });
+
+  it("keeps a field at its own height when a taller neighbour stretches its row", () => {
+    expect(rule(".credential-fields label")).toContain("align-content: start;");
+  });
+
+  it("styles every upload button, also the logo ones outside the field grid", () => {
+    // The bare class covers the logo buttons; the second selector keeps the certificate
+    // button, inside the grid, from losing to `.credential-fields label`.
+    expect(stylesSource).toMatch(/\n\.file-upload-button,\n\.credential-fields \.file-upload-button \{[^}]*display: inline-flex;[^}]*border: 1px solid var\(--line-strong\);/);
+  });
+
+  it("shows the admin and e-mail logo on the dark surface it is used on", () => {
+    expect(credentialsPanelSource).toContain('className="branding-logo-preview on-dark"');
+    expect(rule(".branding-logo-preview.on-dark")).toContain("background: var(--sidebar-bg);");
+  });
+
+  it("gives help text the same size in a field block as inside a label element", () => {
+    const declarations = rule(".credential-fields label small,\n.credential-field-block > small:not(.field-error)");
+    expect(declarations).toContain("font-size: 12px;");
+  });
+
+  it("gives a credential label the same weight outside a label element as inside one", () => {
+    const declarations = rule(".credential-field-label > span");
+    expect(declarations).toContain("font-size: 12px;");
+    expect(declarations).toContain("font-weight: 650;");
+  });
+
+  it("names the signer certificate text area for assistive technology", () => {
+    expect(credentialsPanelSource).toContain('aria-label="Certificado firmador del Ministerio de Hacienda"');
+  });
+
+  it("lets the Configuración section descriptions wrap instead of cutting them", () => {
+    const declarations = rule(".credential-settings-nav-item small");
+    expect(declarations).not.toContain("text-overflow: ellipsis;");
+    expect(declarations).not.toContain("white-space: nowrap;");
+  });
+
+  it("keeps the sidebar in view while a long page scrolls", () => {
+    const declarations = rule(".sidebar");
+    expect(declarations).toContain("position: sticky;");
+    expect(declarations).toContain("top: 0;");
+    expect(declarations).toContain("overflow-y: auto;");
+  });
+
+  it("starts every Contingencia card at its top edge whatever its neighbour's height", () => {
+    expect(rule(".contingency-rule-panel")).toContain("align-content: start;");
+  });
+
+  it("lets the Donantes table fit beside the open detail panel", () => {
+    expect(stylesSource).not.toMatch(/\.donor-table-scroll table \{\s*min-width: 880px;/);
   });
 });
