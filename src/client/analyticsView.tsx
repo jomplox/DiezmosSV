@@ -580,7 +580,7 @@ function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
       </ChartCard>
       <ChartCard title="Donantes inactivos" summary="Donaron en los 90 días previos pero no en los últimos 30." span={3}>
         {analytics.lapsed.count === 0 ? (
-          <p className="analytics-stat analytics-muted">Sin donantes inactivos en el período.</p>
+          <p className="analytics-stat analytics-muted">Sin donantes inactivos.</p>
         ) : (
           <>
             <dl className="analytics-figures">
