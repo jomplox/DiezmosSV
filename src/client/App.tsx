@@ -3553,16 +3553,23 @@ function TestDtePanel({
   const updateDepartment = (donorDepartamento: string) =>
     onChange({ ...input, donorDepartamento, donorMunicipio: "", donorDistrito: "" });
   return (
-    <section className="test-panel">
+    <section className="test-panel" aria-labelledby="quick-cde-title">
       <div>
-        <h2>CDE rápido</h2>
+        <h2 id="quick-cde-title">CDE rápido</h2>
         <p>Registre una donación recibida en persona y emita su comprobante al instante.</p>
         <p>En producción solo propietarios, y siempre con la referencia del pago (canal, referencia y autorización).</p>
       </div>
       <div className="test-grid">
-        <input value={input.amount} onChange={(event) => onChange({ ...input, amount: event.target.value })} placeholder="Monto" aria-label="Monto" inputMode="decimal" />
-        <input className="quick-donor-name" value={input.donorName} onChange={(event) => onChange({ ...input, donorName: event.target.value })} placeholder="Nombre o razón social" aria-label="Nombre o razón social" />
-        <span className="quick-document-type">
+        <label className="quick-field">
+          <span>Monto</span>
+          <input value={input.amount} onChange={(event) => onChange({ ...input, amount: event.target.value })} placeholder="0.00" aria-label="Monto" inputMode="decimal" />
+        </label>
+        <label className="quick-field quick-field-name">
+          <span>Nombre o razón social</span>
+          <input value={input.donorName} onChange={(event) => onChange({ ...input, donorName: event.target.value })} aria-label="Nombre o razón social" />
+        </label>
+        <label className="quick-field">
+          <span>Tipo de documento</span>
           <CatalogSelect
             value={input.donorDocumentType}
             options={CAT022_DOCUMENT_TYPES}
@@ -3570,63 +3577,87 @@ function TestDtePanel({
             onChange={(donorDocumentType) => onChange({ ...input, donorDocumentType })}
             ariaLabel="Tipo de documento del donante"
           />
-        </span>
-        <input value={input.donorDocument} onChange={(event) => onChange({ ...input, donorDocument: event.target.value })} placeholder="Documento" aria-label="Documento" />
-        <input value={input.donorEmail} onChange={(event) => onChange({ ...input, donorEmail: event.target.value })} placeholder="Correo" aria-label="Correo" type="email" />
-        <input value={input.donorPhone} onChange={(event) => onChange({ ...input, donorPhone: event.target.value })} placeholder="Teléfono" aria-label="Teléfono" />
-        <input className="quick-donor-address" value={input.donorAddress} onChange={(event) => onChange({ ...input, donorAddress: event.target.value })} placeholder="Dirección" aria-label="Dirección del donante" />
-        <span className="quick-select">
+        </label>
+        <label className="quick-field">
+          <span>Documento</span>
+          <input value={input.donorDocument} onChange={(event) => onChange({ ...input, donorDocument: event.target.value })} aria-label="Documento" />
+        </label>
+        <label className="quick-field">
+          <span>Teléfono</span>
+          <input value={input.donorPhone} onChange={(event) => onChange({ ...input, donorPhone: event.target.value })} placeholder="Opcional" aria-label="Teléfono" />
+        </label>
+        <label className="quick-field quick-field-wide">
+          <span>Correo</span>
+          <input value={input.donorEmail} onChange={(event) => onChange({ ...input, donorEmail: event.target.value })} placeholder="Opcional" aria-label="Correo" type="email" />
+        </label>
+        <label className="quick-field quick-field-wide">
+          <span>Dirección</span>
+          <input value={input.donorAddress} onChange={(event) => onChange({ ...input, donorAddress: event.target.value })} placeholder="Opcional" aria-label="Dirección del donante" />
+        </label>
+        <label className="quick-field">
+          <span>Departamento</span>
           <CatalogSelect
             value={input.donorDepartamento}
             options={QUICK_DTE_DEPARTMENTS}
             showCodes={false}
-            placeholder="Departamento (opcional)"
+            placeholder="Opcional"
             onChange={updateDepartment}
             ariaLabel="Departamento del donante"
           />
-        </span>
+        </label>
         {input.donorDepartamento && (
           <>
-            <span className="quick-select">
+            <label className="quick-field">
+              <span>Municipio</span>
               <CatalogSelect
                 value={input.donorMunicipio}
                 options={getCat013Municipalities(input.donorDepartamento)}
                 showCodes={false}
-                placeholder="Municipio"
+                placeholder="Seleccione"
                 onChange={(donorMunicipio) => onChange({ ...input, donorMunicipio })}
                 ariaLabel="Municipio del donante"
               />
-            </span>
-            <span className="quick-select">
+            </label>
+            <label className="quick-field">
+              <span>Distrito</span>
               <CatalogSelect
                 value={input.donorDistrito}
                 options={getCat008Districts(input.donorDepartamento)}
                 showCodes={false}
-                placeholder="Distrito"
+                placeholder="Seleccione"
                 onChange={(donorDistrito) => onChange({ ...input, donorDistrito })}
                 ariaLabel="Distrito del donante"
               />
-            </span>
+            </label>
           </>
         )}
-        <span className="quick-select">
+        <label className="quick-field quick-field-channel">
+          <span>Canal de pago</span>
           <select value={input.paymentProvider} onChange={(event) => onChange({ ...input, paymentProvider: event.target.value })} aria-label="Canal de pago">
             <option value="">Sin referencia de pago</option>
             {MANUAL_PAYMENT_PROVIDERS.map((provider) => (
               <option key={provider.code} value={provider.code}>{provider.label}</option>
             ))}
           </select>
-        </span>
-        <input value={input.paymentReference} onChange={(event) => onChange({ ...input, paymentReference: event.target.value })} placeholder="Referencia del pago" aria-label="Referencia del pago" />
-        <input value={input.paymentAuthorization} onChange={(event) => onChange({ ...input, paymentAuthorization: event.target.value })} placeholder="Código de autorización" aria-label="Código de autorización" />
-        <button className="primary" disabled={busy} onClick={() => void onSubmit()}>
-          <FlaskConical size={16} />
-          {busy ? "Generando" : "Generar"}
-        </button>
-        <button disabled={advancedBusy} onClick={() => void onAdvanced()}>
-          <Braces size={16} />
-          {advancedBusy ? "Preparando" : "CDE avanzado"}
-        </button>
+        </label>
+        <label className="quick-field quick-field-reference">
+          <span>Referencia del pago</span>
+          <input value={input.paymentReference} onChange={(event) => onChange({ ...input, paymentReference: event.target.value })} aria-label="Referencia del pago" />
+        </label>
+        <label className="quick-field">
+          <span>Código de autorización</span>
+          <input value={input.paymentAuthorization} onChange={(event) => onChange({ ...input, paymentAuthorization: event.target.value })} aria-label="Código de autorización" />
+        </label>
+        <div className="quick-actions">
+          <button className="primary" disabled={busy} onClick={() => void onSubmit()}>
+            <FlaskConical size={16} />
+            {busy ? "Generando" : "Generar"}
+          </button>
+          <button disabled={advancedBusy} onClick={() => void onAdvanced()}>
+            <Braces size={16} />
+            {advancedBusy ? "Preparando" : "CDE avanzado"}
+          </button>
+        </div>
       </div>
     </section>
   );
@@ -4384,24 +4415,35 @@ function UserCreateForm({
 }) {
   return (
     <div className="user-create">
-      <input value={input.name} onChange={(event) => onChange({ ...input, name: event.target.value })} placeholder="Nombre" aria-label="Nombre" />
-      <input value={input.email} onChange={(event) => onChange({ ...input, email: event.target.value })} placeholder="Correo" aria-label="Correo" type="email" />
-      <div className="role-create-field">
+      <label>
+        <span>Nombre</span>
+        <input value={input.name} onChange={(event) => onChange({ ...input, name: event.target.value })} aria-label="Nombre" />
+      </label>
+      <label>
+        <span>Correo</span>
+        <input value={input.email} onChange={(event) => onChange({ ...input, email: event.target.value })} aria-label="Correo" type="email" />
+      </label>
+      <div className="form-field">
+        <div className="field-label-row">
+          <span>Rol</span>
+          <RoleHelpTooltip />
+        </div>
         <select value={input.role} onChange={(event) => onChange({ ...input, role: event.target.value as Role })} aria-label="Rol">
           {roleOptionsFor(currentUser).map((option) => (
             <option key={option.value} value={option.value}>{option.label}</option>
           ))}
         </select>
-        <RoleHelpTooltip />
       </div>
-      <input
-        value={input.password}
-        onChange={(event) => onChange({ ...input, password: event.target.value })}
-	        placeholder="Contraseña inicial"
-	        aria-label="Contraseña inicial"
-	        title="10+ caracteres, mayúscula, minúscula, número y símbolo"
-        type="password"
-      />
+      <label>
+        <span>Contraseña inicial</span>
+        <input
+          value={input.password}
+          onChange={(event) => onChange({ ...input, password: event.target.value })}
+          aria-label="Contraseña inicial"
+          title="10+ caracteres, mayúscula, minúscula, número y símbolo"
+          type="password"
+        />
+      </label>
       <button className="primary" disabled={busy} onClick={() => void onSubmit()}>
         <UserPlus size={16} />
         Crear usuario

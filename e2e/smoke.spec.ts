@@ -108,11 +108,11 @@ test("bootstrap owner, emit a quick CDE, and invalidate it", async ({ page }) =>
   await expect(page.getByRole("heading", { name: "CDE rápido" })).toBeVisible();
 
   // --- Emit a quick CDE ---
-  await page.getByPlaceholder("Monto").fill(DONOR.amount);
-  await page.getByPlaceholder("Nombre o razón social").fill(DONOR.name);
+  await page.getByLabel("Monto", { exact: true }).fill(DONOR.amount);
+  await page.getByLabel("Nombre o razón social", { exact: true }).fill(DONOR.name);
   // Choose "Otro" so the donor document is not validated as a DUI.
   await page.getByLabel("Tipo de documento del donante").selectOption({ label: "Otro" });
-  await page.getByPlaceholder("Documento").fill(DONOR.document);
+  await page.getByLabel("Documento", { exact: true }).fill(DONOR.document);
   await page.getByRole("button", { name: "Generar" }).click();
 
   // Toast confirms the emission was accepted for transmission.
