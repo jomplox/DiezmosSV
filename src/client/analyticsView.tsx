@@ -95,7 +95,9 @@ export function AnalyticsView(props: AnalyticsViewProps) {
         <>
           <KpiRow summary={analytics.summary} />
           <SectionTabs active={section} onChange={setSection} />
-          {section === "tendencias" && <GivingTrendsPanel analytics={analytics} giftFilter={props.giftFilter} />}
+          {section === "tendencias" && (
+            <GivingTrendsPanel analytics={analytics} giftFilter={props.giftFilter} onGiftFilterChange={props.onGiftFilterChange} />
+          )}
           {section === "operacion" && <FunnelOperationsPanel analytics={analytics} />}
           {section === "profundo" && <DeepAnalysisPanel analytics={analytics} />}
         </>
@@ -160,10 +162,6 @@ function AnalyticsFilters(props: AnalyticsViewProps) {
             </label>
           </>
         )}
-        <div className="analytics-field">
-          <span>Tipo</span>
-          <Segmented label="Filtrar por tipo de donación" options={GIFT_FILTERS} value={props.giftFilter} onChange={props.onGiftFilterChange} />
-        </div>
         <p className="analytics-note">Los totales y los gráficos incluyen todos los canales.</p>
       </div>
       {props.activeEnvironment && props.environment !== props.activeEnvironment && (
@@ -301,11 +299,20 @@ function Section({ id, summary, children }: { id: SectionId; summary: string; ch
 
 // ----- Giving trends -----
 
-function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalytics; giftFilter: GiftTypeFilter }) {
+function GivingTrendsPanel({
+  analytics,
+  giftFilter,
+  onGiftFilterChange
+}: {
+  analytics: ClientAnalytics;
+  giftFilter: GiftTypeFilter;
+  onGiftFilterChange: (filter: GiftTypeFilter) => void;
+}) {
   const series = filterGiftType(analytics, giftFilter);
   const monthly = monthlyChartModel(series);
   const yoy = yoyChartModel(analytics.giving.yoy);
-  const giftLabel = giftFilter === "todos" ? "todas las donaciones" : giftFilter === "diezmo" ? "los diezmos" : "las ofrendas";
+  const giftLabel =
+    giftFilter === "todos" ? "todas las donaciones aceptadas" : giftFilter === "diezmo" ? "los diezmos aceptados" : "las ofrendas aceptadas";
   // The month still in progress is drawn muted: its total is partial, not a drop.
   const currentMonthKey = analytics.projection.currentMonthKey;
   const hasCurrentMonth = monthly.points.some((point) => point.key === currentMonthKey);
@@ -319,7 +326,7 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
         title={granularity === "mensual" ? "Total mensual" : "Recaudo semanal"}
         summary={
           granularity === "mensual"
-            ? `Total mensual de ${giftLabel} aceptadas en el período.${hasCurrentMonth ? " El mes en curso aparece atenuado." : ""}`
+            ? `Total mensual de ${giftLabel} en el período.${hasCurrentMonth ? " El mes en curso aparece atenuado." : ""}`
             : `Total aceptado por semana, de lunes a domingo.${
                 weekStats.peak
                   ? ` Promedio semanal ${formatCents(weekStats.average)}. Mejor semana: ${formatCents(weekStats.peak.value)} (semana del ${formatWeekLabel(weekStats.peak.key)}).`
@@ -327,7 +334,16 @@ function GivingTrendsPanel({ analytics, giftFilter }: { analytics: ClientAnalyti
               }`
         }
         span={yoy.hasPrior ? 4 : 6}
-        control={<Segmented label="Granularidad del recaudo" options={GRANULARITIES} value={granularity} onChange={setGranularity} />}
+        control={
+          // Only the monthly totals are split by gift type, so the switch sits on this
+          // chart and leaves with it when the weekly series is showing.
+          <div className="analytics-card-controls">
+            {granularity === "mensual" && (
+              <Segmented label="Filtrar por tipo de donación" options={GIFT_FILTERS} value={giftFilter} onChange={onGiftFilterChange} />
+            )}
+            <Segmented label="Granularidad del recaudo" options={GRANULARITIES} value={granularity} onChange={setGranularity} />
+          </div>
+        }
       >
         {granularity === "semanal" ? (
           analytics.giving.weekly.length === 0 ? (
@@ -479,12 +495,12 @@ function FunnelOperationsPanel({ analytics }: { analytics: ClientAnalytics }) {
   const stages = funnelStages(analytics.funnel);
   const maxCount = stages.reduce((max, stage) => Math.max(max, stage.count), 0);
   return (
-    <Section id="operacion" summary="Conversión del checkout, salud del Ministerio de Hacienda y entregabilidad de correo.">
+    <Section id="operacion" summary="Embudo de conversión, salud del Ministerio de Hacienda y entregabilidad de correo.">
       <ChartCard title="Embudo de conversión" summary="Intenciones en línea creadas, con datos, pagadas y completadas, con su caída por etapa." span={2}>
         {analytics.funnel.created === 0 ? (
           <Empty />
         ) : (
-          <div className="analytics-funnel" role="img" aria-label="Embudo de conversión del checkout de donación.">
+          <div className="analytics-funnel" role="img" aria-label="Embudo de conversión de las donaciones en línea.">
             {stages.map((stage) => (
               <div key={stage.label} className="analytics-funnel-row">
                 <div className="analytics-funnel-label">{stage.label}</div>
@@ -612,6 +628,11 @@ function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
                   ))}
                 </tbody>
               </table>
+              {analytics.lapsed.count > analytics.lapsed.donors.length && (
+                <p className="analytics-note">
+                  Se muestran los {formatCount(analytics.lapsed.donors.length)} con mayor total histórico.
+                </p>
+              )}
             </div>
             )}
           </>
@@ -629,10 +650,14 @@ function DeepAnalysisPanel({ analytics }: { analytics: ClientAnalytics }) {
           </div>
           <div className="analytics-projection">
             <dt>Proyección simple del mes</dt>
-            <dd>{formatCents(analytics.projection.runRateCents)}</dd>
+            <dd>{analytics.projection.runRateCents === null ? "—" : formatCents(analytics.projection.runRateCents)}</dd>
           </div>
         </dl>
-        <p className="analytics-note">Proyección simple basada en el ritmo diario; no es un pronóstico.</p>
+        <p className="analytics-note">
+          {analytics.projection.runRateCents === null
+            ? "Disponible desde el día 7 del mes: con menos días, el ritmo diario no es representativo."
+            : "Proyección simple basada en el ritmo diario; no es un pronóstico."}
+        </p>
       </ChartCard>
     </Section>
   );

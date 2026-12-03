@@ -347,4 +347,16 @@ describe("Stripe organization propagation window", () => {
     expect(cleanup).toContain("window.clearTimeout(stripeOrganizationPendingExpiryTimerRef.current);");
     expect(cleanup).toContain("stripeOrganizationPendingExpiryTimerRef.current = null;");
   });
+
+  test("reports webhook health in Spanish, in local time, one fact per line", () => {
+    expect(panelSource).not.toContain("<span>APP_ENV</span>");
+    expect(panelSource).toContain("<span>Despliegue</span>");
+    expect(panelSource).toContain("deploymentLabel(stripeSettings.operational.appEnv)");
+    // The raw enum (PROCESSED) and the raw ISO instant used to be printed as they came.
+    expect(panelSource).toContain("statusLabel(stripeSettings.webhookHealth.processingStatus)");
+    expect(panelSource).toContain("formatElSalvadorDateTime(stripeSettings.webhookHealth.lastReceivedAt)");
+    expect(panelSource).not.toContain("{stripeSettings.webhookHealth.processingStatus} · {stripeSettings.webhookHealth.lastReceivedAt}");
+    // The three facts are inline elements; without a stacking parent they run together.
+    expect(panelSource).toContain('<div className="stripe-webhook-health-detail">');
+  });
 });

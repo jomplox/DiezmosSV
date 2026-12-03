@@ -300,7 +300,7 @@ interface ProjectionMetrics {
   currentMonthKey: string;
   currentMonthCents: number;
   movingAverageCents: number;
-  runRateCents: number;
+  runRateCents: number | null;
 }
 
 export interface AnalyticsResult {
@@ -828,6 +828,8 @@ function heatmap(accepted: AnalyticsDocumentRow[]): HeatmapCell[] {
 
 // ----- Projection -----
 
+const PROJECTION_FIRST_DAY = 7;
+
 function projection(accepted: AnalyticsDocumentRow[], now: Date): ProjectionMetrics {
   const monthly = monthlySeries(accepted);
   const currentMonthKey = elSalvadorMonthKey(now.toISOString());
@@ -839,12 +841,13 @@ function projection(accepted: AnalyticsDocumentRow[], now: Date): ProjectionMetr
   const priorTotals = priorKeys.map((key) => monthly.find((point) => point.key === key)?.totalCents ?? 0);
   const movingAverageCents = Math.round(priorTotals.reduce((sum, value) => sum + value, 0) / 3);
 
-  // Simple run-rate: current-month total scaled by days-in-month / elapsed-days.
+  // Simple run-rate: current-month total scaled by days-in-month / elapsed-days. In the
+  // first days one large gift multiplies into a figure several times the best month on
+  // record, so nothing is projected until the month has a week of data.
   const local = elSalvadorLocalDate(now.toISOString());
   const daysInMonth = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 0)).getUTCDate();
   const dayOfMonth = local.getUTCDate();
-  const elapsedFraction = Math.max(dayOfMonth, 0.5) / daysInMonth;
-  const runRateCents = elapsedFraction > 0 ? Math.round(currentMonthCents / elapsedFraction) : currentMonthCents;
+  const runRateCents = dayOfMonth < PROJECTION_FIRST_DAY ? null : Math.round(currentMonthCents / (dayOfMonth / daysInMonth));
 
   return { currentMonthKey, currentMonthCents, movingAverageCents, runRateCents };
 }

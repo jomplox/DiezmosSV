@@ -1,5 +1,7 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { auditActionLabel, auditActorLabel, auditLocationLabel, auditProtocolLabel, catalogOptionLabel, documentDisplayStatus, entityLabel, environmentLabel, parseAuditContext, roleLabel, statusLabel, userFacingErrorMessage } from "../../src/client/displayText";
+import { auditActionLabel, auditActorLabel, auditLocationLabel, auditProtocolLabel, catalogOptionLabel, deploymentLabel, documentDisplayStatus, entityLabel, environmentLabel, parseAuditContext, roleLabel, statusLabel, userFacingErrorMessage } from "../../src/client/displayText";
 
 describe("client display text", () => {
   it("labels every branding and donation-intent audit action in Spanish", () => {
@@ -135,5 +137,79 @@ describe("client display text", () => {
     expect(parseAuditContext(null)).toBeNull();
     expect(parseAuditContext("not-json")).toBeNull();
     expect(auditLocationLabel(parseAuditContext(JSON.stringify({ country: "SV" })))).toBe("SV");
+  });
+});
+
+// What Auditoría shows for a code with no entry in the label maps: the code itself in
+// English title case ("Dte Accepted Finalized"). A label equal to it means "no label".
+function untranslated(code: string): string {
+  return code.replaceAll("_", " ").toLowerCase().replace(/^\w| \w/g, (match) => match.toUpperCase());
+}
+
+function workerSources(directory: string, found: string[] = []): string[] {
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    if (statSync(path).isDirectory()) workerSources(path, found);
+    else if (name.endsWith(".ts")) found.push(readFileSync(path, "utf8"));
+  }
+  return found;
+}
+
+describe("audit log labels cover what the worker writes", () => {
+  const sources = workerSources(resolve(import.meta.dirname, "../../src/worker"));
+  const literals = (pattern: RegExp): string[] =>
+    [...new Set(sources.flatMap((source) => [...source.matchAll(pattern)].map((match) => match[1])))].sort();
+
+  // Actions the worker builds from a template, a constant or SQL, which the literal
+  // scan below cannot see.
+  const indirectActions = [
+    "DONATION_INTENT_BINDING_REJECTED",
+    "DONOR_CERTIFICATE_SENT",
+    "DONOR_CERTIFICATE_FAILED",
+    "F960_EXPORTED",
+    "F960_INSPECTION_EXPORTED",
+    "N1CO_RECEIVED",
+    "N1CO_RECONCILED",
+    "N1CO_DUPLICATE",
+    "STRIPE_ACKNOWLEDGMENT_SENT",
+    "STRIPE_ACKNOWLEDGMENT_FAILED",
+    "STRIPE_ACKNOWLEDGMENT_REVIEW",
+    "STRIPE_ANNUAL_STATEMENT_SENT",
+    "STRIPE_ANNUAL_STATEMENT_FAILED",
+    "STRIPE_ANNUAL_STATEMENT_REVIEW",
+    "STRIPE_WEBHOOK_SECRET_STAGED",
+    "STRIPE_WEBHOOK_SECRET_PROMOTED",
+    "STRIPE_WEBHOOK_SECRET_CANCELED",
+    "WOMPI_RECONCILED"
+  ];
+
+  it("has a Spanish label for every audit action", () => {
+    const actions = literals(/\baction:\s*"([A-Z][A-Z0-9_]+)"/g);
+    expect(actions.length).toBeGreaterThan(50);
+    const missing = [...actions, ...indirectActions].filter((action) => auditActionLabel(action) === untranslated(action));
+    expect(missing).toEqual([]);
+  });
+
+  it("has a Spanish label for every audited entity", () => {
+    const entities = literals(/\bentityType:\s*"([a-z_]+)"/g);
+    expect(entities.length).toBeGreaterThan(10);
+    expect(entities.filter((entity) => entityLabel(entity) === untranslated(entity))).toEqual([]);
+  });
+
+  it("labels the two actions production showed in English", () => {
+    expect(auditActionLabel("DTE_ACCEPTED_FINALIZED")).toBe("Cierre posterior a la aceptación completado");
+    expect(auditActionLabel("STRIPE_ACKNOWLEDGMENT_SENT")).toBe("Constancia de EE. UU. enviada");
+    expect(entityLabel("stripe_acknowledgment")).toBe("Constancia de EE. UU.");
+  });
+});
+
+describe("Configuración › Stripe status text", () => {
+  it("names the deployment and the last webhook result in Spanish", () => {
+    expect(deploymentLabel("production")).toBe("Producción");
+    expect(deploymentLabel("staging")).toBe("Staging");
+    expect(deploymentLabel("local")).toBe("Local");
+    // An unknown deployment name is shown as it is rather than hidden.
+    expect(deploymentLabel("preview-7")).toBe("preview-7");
+    expect(statusLabel("PROCESSED")).toBe("Procesado");
   });
 });

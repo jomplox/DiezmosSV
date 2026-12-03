@@ -459,9 +459,22 @@ describe("buildAnalytics — projection", () => {
     });
     // 3-month moving average of Apr/May/Jun = (3000+6000+9000)/3 = 6000.
     expect(analytics.projection.movingAverageCents).toBe(6000);
-    // Current-month run rate: 1000 cents over ~5.5 days of July projected to 31 days.
     expect(analytics.projection.currentMonthKey).toBe("2026-07");
-    expect(analytics.projection.runRateCents).toBeGreaterThan(1000);
+    // Day 6 of July: too few days for a daily rhythm to mean anything.
+    expect(analytics.projection.runRateCents).toBeNull();
+  });
+
+  it("withholds the simple projection until the month has a week of data", () => {
+    // One large gift on day 2 would project to more than fifteen times itself on day 2.
+    const documents = [doc({ id: "a", amount_cents: 1_000_000, issued_at: "2026-07-02T18:00:00.000Z" })];
+    const at = (now: string) =>
+      buildAnalytics({ documents, intents: [], emails: [], range: FULL_RANGE, now: new Date(now) }).projection;
+
+    expect(at("2026-07-03T18:00:00.000Z").currentMonthCents).toBe(1_000_000);
+    expect(at("2026-07-03T18:00:00.000Z").runRateCents).toBeNull();
+    expect(at("2026-07-06T18:00:00.000Z").runRateCents).toBeNull();
+    // From day 7 on: month-to-date scaled by days in the month over days elapsed.
+    expect(at("2026-07-07T18:00:00.000Z").runRateCents).toBe(Math.round(1_000_000 / (7 / 31)));
   });
 });
 
