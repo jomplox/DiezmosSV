@@ -873,7 +873,7 @@ const ANALYTICS_CAPACITY_RESPONSE = {
   message: "El rango solicitado contiene demasiados datos. Reduzca las fechas."
 };
 
-describe("analytics endpoint (Wompi lane)", () => {
+describe("analytics endpoint", () => {
   it("requires a session (401 without a token)", async () => {
     const db = new InMemoryD1();
     const response = await worker.fetch(new Request("https://example.org/api/analytics"), env(db));
@@ -902,7 +902,7 @@ describe("analytics endpoint (Wompi lane)", () => {
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_analytics_range" });
   });
 
-  it("aggregates the Wompi lane and excludes manually issued CDEs by design", async () => {
+  it("charts hand-issued CDEs alongside the Wompi lane", async () => {
     const db = new InMemoryD1();
     db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
     // Wompi-lane accepted doc (environment 00).
@@ -918,7 +918,7 @@ describe("analytics endpoint (Wompi lane)", () => {
         issued_at: "2026-06-10T18:00:00.000Z",
         accepted_at: "2026-06-10T18:00:20.000Z"
       }),
-      // Manually issued CDE (no wompi_event_id) — must NOT appear in any total.
+      // Hand-issued CDE (no wompi_event_id, no intent): counted, with no gift type or address.
       testDocument({
         id: "doc_manual",
         wompi_event_id: null,
@@ -941,7 +941,10 @@ describe("analytics endpoint (Wompi lane)", () => {
       created_at: "2026-06-10T17:50:00.000Z",
       paid_at: "2026-06-10T17:55:00.000Z"
     });
-    db.emailDeliveries.push({ id: "em_1", document_id: "doc_wompi", status: "SENT", created_at: "2026-06-10T18:01:00.000Z" });
+    db.emailDeliveries.push(
+      { id: "em_1", document_id: "doc_wompi", status: "SENT", created_at: "2026-06-10T18:01:00.000Z" },
+      { id: "em_2", document_id: "doc_manual", status: "SENT", created_at: "2026-06-11T18:01:00.000Z" }
+    );
 
     const response = await worker.fetch(
       new Request("https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00", {
@@ -954,20 +957,20 @@ describe("analytics endpoint (Wompi lane)", () => {
     const analytics = body.analytics;
     expect(analytics.environment).toBe("00");
     expect(analytics.hasData).toBe(true);
-    // Only the Wompi-lane doc counts (the 999999 manual CDE is excluded).
+    // Both lanes count toward the month.
     const june = analytics.giving.monthly.find((point: any) => point.key === "2026-06");
-    expect(june).toMatchObject({ totalCents: 5000, count: 1 });
-    // Gift split routes it to Diezmo via the correlated intent.
-    expect(analytics.giving.giftSplit.find((point: any) => point.key === "2026-06")?.diezmoCents).toBe(5000);
-    // Geography buckets it under department 06.
+    expect(june).toMatchObject({ totalCents: 1004999, count: 2 });
+    // The gift split routes the Wompi gift to Diezmo via its intent; the hand-issued CDE has no type.
+    expect(analytics.giving.giftSplit.find((point: any) => point.key === "2026-06")).toMatchObject({ diezmoCents: 5000, otherCents: 999999 });
+    // Geography buckets only the gift with a donor address, under department 06.
     expect(analytics.geography.departments.find((row: any) => row.code === "06")?.count).toBe(1);
     // ...and under its CAT-013 municipio, labeled in the department's casing.
     expect(analytics.geography.municipalities).toEqual([
       { code: "06-23", label: "San Salvador Centro", count: 1, totalCents: 5000 }
     ]);
-    // Funnel + email pick up the lane intent and delivery.
+    // The funnel stays the online wizard's; email covers every CDE.
     expect(analytics.funnel).toMatchObject({ created: 1, datos: 1, paid: 1, completed: 1 });
-    expect(analytics.email.weekly.reduce((sum: number, point: any) => sum + point.sent, 0)).toBe(1);
+    expect(analytics.email.weekly.reduce((sum: number, point: any) => sum + point.sent, 0)).toBe(2);
     // Top donors never leak numero de control.
     expect(JSON.stringify(analytics.giving.topDonors)).not.toContain("numero_control");
   });
@@ -987,8 +990,8 @@ describe("analytics endpoint (Wompi lane)", () => {
       accepted("doc_last_year", null, 1000, "2025-06-20T18:00:00.000Z")
     );
     db.stripeGifts.push(
-      { id: "gift_partial", amount_cents: 10000, refunded_amount_cents: 2500, status: "PARTIALLY_REFUNDED", settled_at: "2026-06-12T15:00:00.000Z" },
-      { id: "gift_refunded", amount_cents: 6000, refunded_amount_cents: 6000, status: "REFUNDED", settled_at: "2026-06-12T16:00:00.000Z" }
+      { id: "gift_partial", amount_cents: 10000, refunded_amount_cents: 2500, status: "PARTIALLY_REFUNDED", settled_at: "2026-06-12T15:00:00.000Z", gift_type: "TITHE" },
+      { id: "gift_refunded", amount_cents: 6000, refunded_amount_cents: 6000, status: "REFUNDED", settled_at: "2026-06-12T16:00:00.000Z", gift_type: "TITHE" }
     );
     const summaryFor = async (environment: "00" | "01") => {
       const response = await worker.fetch(
@@ -998,10 +1001,12 @@ describe("analytics endpoint (Wompi lane)", () => {
         env(db)
       );
       expect(response.status).toBe(200);
-      return ((await response.json()) as { analytics: { summary: Record<string, any>; hasData: boolean } }).analytics;
+      return ((await response.json()) as { analytics: { summary: Record<string, any>; hasData: boolean; giving: Record<string, any> } }).analytics;
     };
 
     const active = await summaryFor("00");
+    // The charts count what the headline counts: the monthly bars add up to the total.
+    expect(active.giving.monthly).toEqual([{ key: "2026-06", totalCents: 32500, count: 3, averageCents: 10833 }]);
     expect(active.summary).toEqual({
       channels: [
         { channel: "ONLINE", totalCents: 5000, count: 1 },

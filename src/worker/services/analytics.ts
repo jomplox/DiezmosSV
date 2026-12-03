@@ -3,9 +3,11 @@ import type { GivingChannel, GivingChannelTotals } from "../storage/repository/a
 import type { Ambiente, DonationGiftType } from "../types";
 import { utf8Bytes } from "../utils/encoding";
 
-// Analítica: tendencias del carril Wompi EXCLUSIVAMENTE (documentos con
-// wompi_event_id NOT NULL + sus donation_intents). Los CDE emitidos a mano
-// (rápido/avanzado) quedan fuera POR DISEÑO — nunca llevan wompi_event_id.
+// Analítica: los gráficos cuentan las mismas donaciones que el total del encabezado
+// (sumGivingByChannel): CDE aceptados de ambos carriles (Wompi y emitidos a mano) más
+// las donaciones de Stripe netas de reembolsos. Tres excepciones: el embudo es el del
+// asistente en línea; el mapa de calor deja fuera los CDE emitidos a mano, cuya hora es
+// la del operador; y la geografía solo ubica donaciones con dirección del donante.
 //
 // Todo el bucketing de fechas usa America/El_Salvador como offset fijo UTC-6 (sin
 // horario de verano en El Salvador), reflejando el helper de certificate.ts.
@@ -78,8 +80,8 @@ export interface AnalyticsDocumentRow {
   issued_at: string;
   accepted_at: string | null;
   transmission_deferred_at: string | null;
-  // Correlacionados desde donation_intents por el LEFT JOIN del lector (pueden ser
-  // null cuando el documento del carril Wompi no tiene intent asociado — legado).
+  // Correlacionados desde donation_intents por el LEFT JOIN del lector (null cuando el
+  // documento no tiene intent asociado: CDE emitido a mano o legado del carril Wompi).
   direccion_departamento: string | null;
   direccion_municipio: string | null;
   donor_pais: string | null;
@@ -94,6 +96,17 @@ export interface AnalyticsIntentRow {
   gift_type: DonationGiftType | null;
   created_at: string;
   paid_at: string | null;
+}
+
+// A settled Stripe gift, net of refunds. country is the ISO code the donor gave Stripe.
+export interface AnalyticsStripeGiftRow {
+  id: string;
+  donor_email: string | null;
+  donor_name: string | null;
+  amount_cents: number;
+  settled_at: string;
+  gift_type: string;
+  country: string | null;
 }
 
 interface AnalyticsEmailRow {
@@ -377,6 +390,7 @@ export function municipalityDisplayLabel(raw: string, departmentLabel: string): 
 
 export interface BuildAnalyticsInput {
   documents: AnalyticsDocumentRow[];
+  stripeGifts?: AnalyticsStripeGiftRow[];
   intents: AnalyticsIntentRow[];
   emails: AnalyticsEmailRow[];
   range: AnalyticsRange;
@@ -400,29 +414,57 @@ export function buildAnalytics(input: BuildAnalyticsInput): AnalyticsResult {
   const giftTypeOf = (doc: AnalyticsDocumentRow): DonationGiftType | null =>
     doc.gift_type ?? intentByDoc.get(doc.id)?.gift_type ?? null;
   const donorDetail = input.donorDetail ?? true;
-  const lapsed = lapsedDonors(accepted, input.now);
+  // Every gift the headline total counts: accepted CDEs of both lanes plus Stripe gifts.
+  const stripe = (input.stripeGifts ?? []).map(stripeGiftAsGift);
+  const gifts = [...accepted, ...stripe];
+  // Gifts whose timestamp is the donor's own moment; a hand-issued CDE carries the operator's.
+  const selfServed = [...accepted.filter((doc) => doc.wompi_event_id !== null), ...stripe];
+  const lapsed = lapsedDonors(gifts, input.now);
 
   return {
     range: input.range,
     environment: input.environment ?? null,
-    hasData: accepted.length > 0 || input.intents.length > 0 || input.emails.length > 0,
+    hasData: gifts.length > 0 || input.intents.length > 0 || input.emails.length > 0,
     donorDetail,
     giving: {
-      monthly: monthlySeries(accepted),
-      weekly: weeklySeries(accepted),
-      giftSplit: giftSplitSeries(accepted, giftTypeOf),
-      donorMix: donorMixSeries(accepted),
-      yoy: yoySeries(accepted, input.now),
-      topDonors: donorDetail ? topDonors(accepted) : []
+      monthly: monthlySeries(gifts),
+      weekly: weeklySeries(gifts),
+      giftSplit: giftSplitSeries(gifts, giftTypeOf),
+      donorMix: donorMixSeries(gifts),
+      yoy: yoySeries(gifts, input.now),
+      topDonors: donorDetail ? topDonors(gifts) : []
     },
-    geography: geography(accepted, intentByDoc, labels),
+    geography: geography(gifts, intentByDoc, labels),
     funnel: funnel(input.intents),
     mhHealth: mhHealth(accepted, input.documents),
     email: { weekly: emailWeekly(input.emails, accepted) },
-    cohorts: cohorts(accepted),
+    cohorts: cohorts(gifts),
     lapsed: donorDetail ? lapsed : { count: lapsed.count, donors: [] },
-    heatmap: heatmap(accepted),
-    projection: projection(accepted, input.now)
+    heatmap: heatmap(selfServed),
+    projection: projection(gifts, input.now)
+  };
+}
+
+// A Stripe gift in the row shape the giving series read, so one code path charts every
+// channel: issued_at carries the settlement instant. A Stripe donor has no department,
+// so only a country other than El Salvador places the gift (under "Extranjero").
+function stripeGiftAsGift(gift: AnalyticsStripeGiftRow): AnalyticsDocumentRow {
+  const country = (gift.country ?? "").trim().toUpperCase();
+  return {
+    id: gift.id,
+    wompi_event_id: null,
+    environment: "01",
+    status: "ACCEPTED",
+    donor_email: gift.donor_email,
+    donor_name: gift.donor_name,
+    amount_cents: gift.amount_cents,
+    issued_at: gift.settled_at,
+    accepted_at: null,
+    transmission_deferred_at: null,
+    direccion_departamento: null,
+    direccion_municipio: null,
+    donor_pais: country && country !== "SV" ? country : null,
+    gift_type: gift.gift_type === "TITHE" ? "DIEZMO" : gift.gift_type === "OFFERING" ? "OFRENDA" : null
   };
 }
 
@@ -659,9 +701,7 @@ function mhHealth(accepted: AnalyticsDocumentRow[], allDocuments: AnalyticsDocum
 // ----- Email deliverability -----
 
 function emailWeekly(emails: AnalyticsEmailRow[], accepted: AnalyticsDocumentRow[]): EmailWeeklyPoint[] {
-  // Joined to Wompi-lane docs: only deliveries whose document is in the (accepted,
-  // Wompi-lane) set are counted. The reader already restricts to the lane; this is the
-  // pure-function guard so a stray delivery for a non-lane doc never leaks in.
+  // Only deliveries whose document is accepted are counted, for CDEs of both lanes.
   const laneDocs = new Set(accepted.map((doc) => doc.id));
   const buckets = new Map<string, { sent: number; failed: number }>();
   for (const email of emails) {
@@ -879,7 +919,8 @@ export async function computeAnalytics(
   const documents = await readAnalyticsDocuments(repo, window, environment, budget);
   const intents = await readAnalyticsIntents(repo, window, environment, budget);
   const emails = await readAnalyticsEmails(repo, window, environment, budget);
-  const analytics = buildAnalytics({ documents, intents, emails, range, now, environment, labels, donorDetail: options.donorDetail });
+  const stripeGifts = options.includeStripe ? await readAnalyticsStripeGifts(repo, window, budget) : [];
+  const analytics = buildAnalytics({ documents, stripeGifts, intents, emails, range, now, environment, labels, donorDetail: options.donorDetail });
   const ranges = comparisonRanges(range);
   const [current, previous, lastYear] = await Promise.all(
     [range, ranges.previous, ranges.lastYear].map((period) =>
@@ -900,7 +941,7 @@ async function readAnalyticsDocuments(
   let cursor: { issuedAt: string; id: string } | null = null;
   for (;;) {
     const limit = budget.nextQueryLimit(MAX_ANALYTICS_DOCUMENT_PAGE_SIZE);
-    const page = await repo.listWompiLaneDocumentsForAnalytics(window, environment, cursor, limit);
+    const page = await repo.listDocumentsForAnalytics(window, environment, cursor, limit);
     // gift_type comes back as a raw string from D1; the CHECK constraint guarantees it
     // is DIEZMO/OFRENDA/null, so the narrowing cast is safe.
     const normalized = page.map((row) => ({ ...row, gift_type: coerceGiftType(row.gift_type) }));
@@ -908,6 +949,24 @@ async function readAnalyticsDocuments(
     if (page.length < limit) break;
     const last = page[page.length - 1];
     cursor = { issuedAt: last.issued_at, id: last.id };
+  }
+  return rows;
+}
+
+async function readAnalyticsStripeGifts(
+  repo: Repository,
+  window: { startIso: string; endIso: string },
+  budget: AnalyticsBudget
+): Promise<AnalyticsStripeGiftRow[]> {
+  const rows: AnalyticsStripeGiftRow[] = [];
+  let cursor: { settledAt: string; id: string } | null = null;
+  for (;;) {
+    const limit = budget.nextQueryLimit(RETENTION_PAGE_SIZE);
+    const page = await repo.listStripeGiftsForAnalytics(window, cursor, limit);
+    appendAnalyticsRows(rows, page, budget);
+    if (page.length < limit) break;
+    const last = page[page.length - 1];
+    cursor = { settledAt: last.settled_at, id: last.id };
   }
   return rows;
 }

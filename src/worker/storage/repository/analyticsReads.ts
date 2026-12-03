@@ -7,7 +7,7 @@ export async function earliestDteDocumentCreatedAt(
   return row?.earliest ?? null;
 }
 
-export async function listWompiLaneDocumentsForAnalytics(
+export async function listDocumentsForAnalytics(
   db: D1Database,
   range: { startIso: string; endIso: string },
   environment: Ambiente,
@@ -22,7 +22,6 @@ export async function listWompiLaneDocumentsForAnalytics(
   >
 > {
   const conditions = [
-    "d.wompi_event_id IS NOT NULL",
     "d.fiscal_operation_claim_id IS NULL",
     "d.environment = ?",
     "d.issued_at >= ?",
@@ -101,7 +100,7 @@ export async function listEmailDeliveriesForAnalytics(
   cursor: { createdAt: string; id: string } | null,
   limit: number
 ): Promise<Array<{ id: string; document_id: string; status: string; created_at: string }>> {
-  const conditions = ["e.created_at >= ?", "e.created_at < ?", "d.wompi_event_id IS NOT NULL", "d.environment = ?"];
+  const conditions = ["e.created_at >= ?", "e.created_at < ?", "d.environment = ?"];
   const bindings: Array<string | number> = [range.startIso, range.endIso, environment];
   if (cursor) {
     conditions.push("(e.created_at, e.id) > (?, ?)");
@@ -117,6 +116,38 @@ export async function listEmailDeliveriesForAnalytics(
     )
     .bind(...bindings, limit)
     .all<{ id: string; document_id: string; status: string; created_at: string }>();
+  return rows.results ?? [];
+}
+
+// Settled Stripe gifts in a window, net of refunds, under the same rule as the headline
+// total (sumGivingByChannel). stripe_gifts has no ambiente, so the caller decides whether
+// they count. Pages by (settled_at, id).
+export async function listStripeGiftsForAnalytics(
+  db: D1Database,
+  range: { startIso: string; endIso: string },
+  cursor: { settledAt: string; id: string } | null,
+  limit: number
+): Promise<
+  Array<{ id: string; donor_email: string | null; donor_name: string | null; amount_cents: number; settled_at: string; gift_type: string; country: string | null }>
+> {
+  const conditions = ["gift.status != 'REFUNDED'", "gift.settled_at >= ?", "gift.settled_at < ?"];
+  const bindings: Array<string | number> = [range.startIso, range.endIso];
+  if (cursor) {
+    conditions.push("(gift.settled_at, gift.id) > (?, ?)");
+    bindings.push(cursor.settledAt, cursor.id);
+  }
+  const rows = await db
+    .prepare(
+      `SELECT gift.id, gift.donor_email, gift.donor_name,
+              gift.amount_cents - gift.refunded_amount_cents AS amount_cents,
+              gift.settled_at, gift.gift_type,
+              json_extract(gift.donor_address_json, '$.country') AS country
+       FROM stripe_gifts AS gift
+       WHERE ${conditions.join(" AND ")}
+       ORDER BY gift.settled_at ASC, gift.id ASC LIMIT ?`
+    )
+    .bind(...bindings, limit)
+    .all<{ id: string; donor_email: string | null; donor_name: string | null; amount_cents: number; settled_at: string; gift_type: string; country: string | null }>();
   return rows.results ?? [];
 }
 

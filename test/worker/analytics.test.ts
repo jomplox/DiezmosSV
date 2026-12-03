@@ -10,7 +10,8 @@ import {
   municipalityDisplayLabel,
   type AnalyticsDocumentRow,
   type AnalyticsIntentRow,
-  type AnalyticsRange
+  type AnalyticsRange,
+  type AnalyticsStripeGiftRow
 } from "../../src/worker/services/analytics";
 
 // A fixed reference "now" so run-rate / lapsed windows are deterministic.
@@ -48,6 +49,23 @@ function intent(overrides: Partial<AnalyticsIntentRow>): AnalyticsIntentRow {
     created_at: overrides.created_at ?? "2026-05-04T17:50:00.000Z",
     paid_at: "paid_at" in overrides ? overrides.paid_at! : "2026-05-04T17:55:00.000Z"
   };
+}
+
+function stripeGift(overrides: Partial<AnalyticsStripeGiftRow>): AnalyticsStripeGiftRow {
+  return {
+    id: overrides.id ?? "gift_1",
+    donor_email: "donor_email" in overrides ? overrides.donor_email! : "us@example.org",
+    donor_name: "donor_name" in overrides ? overrides.donor_name! : "US Donor",
+    amount_cents: overrides.amount_cents ?? 2000,
+    settled_at: overrides.settled_at ?? "2026-05-10T15:00:00.000Z",
+    gift_type: overrides.gift_type ?? "TITHE",
+    country: "country" in overrides ? overrides.country! : "US"
+  };
+}
+
+// A hand-issued CDE: no Wompi event, no intent, so no gift type and no donor address.
+function manualDoc(overrides: Partial<AnalyticsDocumentRow>): AnalyticsDocumentRow {
+  return doc({ wompi_event_id: null, gift_type: null, direccion_departamento: null, direccion_municipio: null, ...overrides });
 }
 
 const FULL_RANGE: AnalyticsRange = { from: "2020-01-01", to: "2030-12-31" };
@@ -503,5 +521,86 @@ describe("buildGivingSummary", () => {
       previous: { range: { from: "2026-05-01", to: "2026-05-31" }, totalCents: 3000, count: 2 },
       lastYear: { range: { from: "2025-06-01", to: "2025-06-30" }, totalCents: 1000, count: 3 }
     });
+  });
+});
+
+describe("buildAnalytics — every channel", () => {
+  it("adds hand-issued CDEs and Stripe gifts to the giving series", () => {
+    const result = buildAnalytics({
+      documents: [
+        doc({ id: "online", amount_cents: 1000, issued_at: "2026-05-04T18:00:00.000Z", gift_type: "DIEZMO" }),
+        manualDoc({ id: "manual", amount_cents: 3000, issued_at: "2026-05-06T18:00:00.000Z", donor_email: "manual@example.org" })
+      ],
+      stripeGifts: [stripeGift({ amount_cents: 2000, settled_at: "2026-05-10T15:00:00.000Z", gift_type: "OFFERING" })],
+      intents: [],
+      emails: [],
+      range: FULL_RANGE,
+      now: NOW
+    });
+
+    expect(result.giving.monthly).toEqual([{ key: "2026-05", totalCents: 6000, count: 3, averageCents: 2000 }]);
+    expect(result.giving.weekly.reduce((sum, week) => sum + week.totalCents, 0)).toBe(6000);
+    expect(result.giving.giftSplit).toEqual([{ key: "2026-05", diezmoCents: 1000, ofrendaCents: 2000, otherCents: 3000 }]);
+    expect(result.giving.yoy.find((point) => point.month === "05")?.currentCents).toBe(6000);
+    expect(result.giving.donorMix).toEqual([{ key: "2026-05", newDonors: 3, returningDonors: 0 }]);
+  });
+
+  it("counts one donor once across channels", () => {
+    const result = buildAnalytics({
+      documents: [doc({ id: "online", donor_email: "Same@Example.org", amount_cents: 1000 })],
+      stripeGifts: [stripeGift({ donor_email: "same@example.org", donor_name: "Same Donor", amount_cents: 2000 })],
+      intents: [],
+      emails: [],
+      range: FULL_RANGE,
+      now: NOW
+    });
+
+    expect(result.giving.topDonors).toHaveLength(1);
+    expect(result.giving.topDonors[0]).toMatchObject({ count: 2, totalCents: 3000 });
+    expect(result.cohorts).toEqual([expect.objectContaining({ cohort: "2026-05", size: 1 })]);
+  });
+
+  it("keeps hand-issued CDEs out of the hour heatmap, whose hour is the operator's", () => {
+    const result = buildAnalytics({
+      documents: [
+        doc({ id: "online", issued_at: "2026-05-04T18:00:00.000Z" }), // Monday 12:00 in El Salvador
+        manualDoc({ id: "manual", issued_at: "2026-05-05T15:00:00.000Z" }) // Tuesday 09:00
+      ],
+      stripeGifts: [stripeGift({ settled_at: "2026-05-07T02:00:00.000Z" })], // Wednesday 20:00
+      intents: [],
+      emails: [],
+      range: FULL_RANGE,
+      now: NOW
+    });
+
+    expect(result.heatmap).toEqual([
+      { day: 0, hour: 12, count: 1 },
+      { day: 2, hour: 20, count: 1 }
+    ]);
+  });
+
+  it("places Stripe gifts by country and leaves gifts without a donor address out of geography", () => {
+    const result = buildAnalytics({
+      documents: [doc({ id: "online", amount_cents: 1000 }), manualDoc({ id: "manual", amount_cents: 3000 })],
+      stripeGifts: [
+        stripeGift({ id: "gift_us", amount_cents: 2000, country: "US" }),
+        stripeGift({ id: "gift_sv", amount_cents: 500, country: "SV" }),
+        stripeGift({ id: "gift_unknown", amount_cents: 700, country: null })
+      ],
+      intents: [],
+      emails: [],
+      range: FULL_RANGE,
+      now: NOW
+    });
+
+    expect(result.geography.departments).toEqual([{ code: "06", label: "06", count: 1, totalCents: 1000 }]);
+    expect(result.geography.foreign).toEqual([{ code: "US", label: "US", count: 1, totalCents: 2000 }]);
+  });
+
+  it("has data when the only gifts in the period came through Stripe", () => {
+    const result = buildAnalytics({ documents: [], stripeGifts: [stripeGift({})], intents: [], emails: [], range: FULL_RANGE, now: NOW });
+
+    expect(result.hasData).toBe(true);
+    expect(result.mhHealth).toMatchObject({ medianLatencySeconds: 0, weeklyRejections: [] });
   });
 });

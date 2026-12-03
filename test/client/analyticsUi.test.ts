@@ -27,9 +27,11 @@ describe("Analítica navigation and wiring", () => {
   });
 });
 
-describe("Analítica view contract (usted-form Spanish, Wompi lane)", () => {
-  it("states that totals cover every channel and the charts only online gifts", () => {
-    expect(viewSource).toContain("Los totales incluyen todos los canales; los gráficos muestran solo las donaciones en línea (Wompi).");
+describe("Analítica view contract (usted-form Spanish)", () => {
+  it("states that totals and charts cover every channel, and names the charts that do not", () => {
+    expect(viewSource).toContain("Los totales y los gráficos incluyen todos los canales.");
+    expect(viewSource).not.toContain("solo las donaciones en línea");
+    expect(viewSource).toContain("Los CDE emitidos a mano no cuentan");
     expect(viewSource).toContain('MANUAL: "CDE emitidos a mano"');
   });
 
