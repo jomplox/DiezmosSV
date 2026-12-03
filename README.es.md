@@ -547,6 +547,13 @@ unset DIEZMOSSV_DEPLOY_CONFIG
 La verificación explícita de marca y el build privado anterior son preflights útiles para el operador;
 el comando protegido `cf:deploy:prod` repite ambos antes de su despliegue privado con Wrangler.
 
+Ambos comandos de despliegue publican en dos pasos. Suben el build como una versión del Worker
+que no recibe tráfico, esperan dos minutos y solo entonces ejecutan el despliegue con Wrangler.
+El almacén de archivos estáticos de Cloudflare es de consistencia eventual: un archivo nuevo
+puede tardar un minuto o más en poder leerse en otras ubicaciones de la red, y una publicación
+que entra en vivo antes responde las solicitudes de su CSS o JavaScript nuevo con un 500 vacío.
+Cada despliegue tarda unos dos minutos más.
+
 **Solo para el primer despliegue de producción.** La guarda de marca compara el logo del donante
 del despliegue *en ejecución*, así que no puede pasar antes de que exista un despliegue de
 producción. Arranque una sola vez, en este orden, y use `cf:deploy:prod` para cada publicación
