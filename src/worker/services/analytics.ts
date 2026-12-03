@@ -398,6 +398,12 @@ export interface BuildAnalyticsInput {
   environment?: Ambiente | null;
   labels?: LabelResolvers;
   donorDetail?: boolean;
+  // Every gift up to now, whatever the period. The numbers that are windows fixed to
+  // today (projection, lapsed donors, year over year) or that need a donor's first gift
+  // ever (cohorts, new vs returning) read these, so they do not move with the period.
+  // Left out, the period's own rows stand in.
+  historyDocuments?: AnalyticsDocumentRow[];
+  historyStripeGifts?: AnalyticsStripeGiftRow[];
 }
 
 // Pure aggregation: rows in -> metrics out. Every date bucket is El Salvador local.
@@ -419,7 +425,16 @@ export function buildAnalytics(input: BuildAnalyticsInput): AnalyticsResult {
   const gifts = [...accepted, ...stripe];
   // Gifts whose timestamp is the donor's own moment; a hand-issued CDE carries the operator's.
   const selfServed = [...accepted.filter((doc) => doc.wompi_event_id !== null), ...stripe];
-  const lapsed = lapsedDonors(gifts, input.now);
+  const history = input.historyDocuments
+    ? [
+        ...input.historyDocuments.filter((doc) => doc.status === "ACCEPTED"),
+        ...(input.historyStripeGifts ?? []).map(stripeGiftAsGift)
+      ]
+    : gifts;
+  const lapsed = lapsedDonors(history, input.now);
+  // A cohort's numbers come from the whole history; the period only chooses which
+  // cohorts (first-gift months) are listed.
+  const [firstCohort, lastCohort] = [input.range.from.slice(0, 7), input.range.to.slice(0, 7)];
 
   return {
     range: input.range,
@@ -430,18 +445,18 @@ export function buildAnalytics(input: BuildAnalyticsInput): AnalyticsResult {
       monthly: monthlySeries(gifts),
       weekly: weeklySeries(gifts),
       giftSplit: giftSplitSeries(gifts, giftTypeOf),
-      donorMix: donorMixSeries(gifts),
-      yoy: yoySeries(gifts, input.now),
+      donorMix: donorMixSeries(gifts, history),
+      yoy: yoySeries(history, input.now),
       topDonors: donorDetail ? topDonors(gifts) : []
     },
     geography: geography(gifts, intentByDoc, labels),
     funnel: funnel(input.intents),
     mhHealth: mhHealth(accepted, input.documents),
     email: { weekly: emailWeekly(input.emails, accepted) },
-    cohorts: cohorts(gifts),
+    cohorts: cohorts(history).filter((row) => row.cohort >= firstCohort && row.cohort <= lastCohort),
     lapsed: donorDetail ? lapsed : { count: lapsed.count, donors: [] },
     heatmap: heatmap(selfServed),
-    projection: projection(gifts, input.now)
+    projection: projection(history, input.now)
   };
 }
 
@@ -522,16 +537,20 @@ function giftSplitSeries(
     .sort((a, b) => a.key.localeCompare(b.key));
 }
 
-function donorMixSeries(accepted: AnalyticsDocumentRow[]): DonorMixPoint[] {
-  // Sort chronologically so a donor's first-ever gift month is the one where they
-  // count as "new"; every later month they gave is "returning".
-  const ordered = [...accepted].sort((a, b) => a.issued_at.localeCompare(b.issued_at));
+function donorMixSeries(accepted: AnalyticsDocumentRow[], history: AnalyticsDocumentRow[]): DonorMixPoint[] {
+  // A donor counts as "new" in the month of their first gift ever, which may be before
+  // the period, and as "returning" in every later month they gave.
   const firstSeenMonth = new Map<string, string>();
-  const monthDonors = new Map<string, Set<string>>();
-  for (const doc of ordered) {
+  for (const doc of history) {
     const month = elSalvadorMonthKey(doc.issued_at);
     const key = donorKey(doc.donor_email, doc.donor_name);
-    if (!firstSeenMonth.has(key)) firstSeenMonth.set(key, month);
+    const seen = firstSeenMonth.get(key);
+    if (!seen || month < seen) firstSeenMonth.set(key, month);
+  }
+  const monthDonors = new Map<string, Set<string>>();
+  for (const doc of accepted) {
+    const month = elSalvadorMonthKey(doc.issued_at);
+    const key = donorKey(doc.donor_email, doc.donor_name);
     const set = monthDonors.get(month) ?? new Set<string>();
     set.add(key);
     monthDonors.set(month, set);
@@ -906,6 +925,9 @@ export function elSalvadorRangeWindow(range: AnalyticsRange): { startIso: string
 // Reads the whole analytics dataset for one environment and date range, then folds it
 // through buildAnalytics. Each reader is keyset-paged (mirrors aggregateAnnualDonors)
 // so a busy range is read in fixed chunks rather than one unpaged scan.
+// Gifts are read once from the first one to now (or to the end of the period, if that
+// is later) and split here: the period's rows feed the period's charts, the whole
+// history feeds the numbers that must not move with the period.
 export async function computeAnalytics(
   repo: Repository,
   range: AnalyticsRange,
@@ -915,12 +937,29 @@ export async function computeAnalytics(
   options: { donorDetail: boolean; includeStripe: boolean }
 ): Promise<AnalyticsPayload> {
   const window = elSalvadorRangeWindow(range);
+  const nowIso = now.toISOString();
+  const historyWindow = { startIso: "", endIso: window.endIso > nowIso ? window.endIso : nowIso };
+  const inPeriod = (iso: string) => iso >= window.startIso && iso < window.endIso;
   const budget = new AnalyticsBudget();
-  const documents = await readAnalyticsDocuments(repo, window, environment, budget);
+  const historyDocuments = await readAnalyticsDocuments(repo, historyWindow, environment, budget);
+  const documents = historyDocuments.filter((doc) => inPeriod(doc.issued_at));
   const intents = await readAnalyticsIntents(repo, window, environment, budget);
   const emails = await readAnalyticsEmails(repo, window, environment, budget);
-  const stripeGifts = options.includeStripe ? await readAnalyticsStripeGifts(repo, window, budget) : [];
-  const analytics = buildAnalytics({ documents, stripeGifts, intents, emails, range, now, environment, labels, donorDetail: options.donorDetail });
+  const historyStripeGifts = options.includeStripe ? await readAnalyticsStripeGifts(repo, historyWindow, budget) : [];
+  const stripeGifts = historyStripeGifts.filter((gift) => inPeriod(gift.settled_at));
+  const analytics = buildAnalytics({
+    documents,
+    stripeGifts,
+    intents,
+    emails,
+    range,
+    now,
+    environment,
+    labels,
+    donorDetail: options.donorDetail,
+    historyDocuments,
+    historyStripeGifts
+  });
   const ranges = comparisonRanges(range);
   const [current, previous, lastYear] = await Promise.all(
     [range, ranges.previous, ranges.lastYear].map((period) =>

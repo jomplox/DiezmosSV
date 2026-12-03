@@ -1101,6 +1101,22 @@ test("uses neutral placeholders and empty-draft branding previews", async ({ pag
   await expect(page.getByText(/ExamplePerson1|legacy-contact-1@example\.com/)).toHaveCount(0);
 });
 
+test("keeps the accent colour value readable beside its swatch", async ({ page }) => {
+  await installOwnerAdmin(page);
+  await openView(page, "Configuración");
+  await page.getByRole("button", { name: /^Marca/ }).click();
+
+  const [swatch, value, row] = await Promise.all([
+    page.getByLabel("Selector de color de acento").boundingBox(),
+    page.getByLabel("Color de acento en formato hexadecimal").boundingBox(),
+    page.locator(".branding-color-row").boundingBox()
+  ]);
+
+  expect(swatch!.width).toBeLessThanOrEqual(60);
+  expect(value!.width).toBeGreaterThanOrEqual(120);
+  expect(value!.x + value!.width).toBeLessThanOrEqual(row!.x + row!.width + 1);
+});
+
 test("does not show the prior account Stripe status while the next account loads", async ({ page }) => {
   let stripeGetCount = 0;
   let releaseSecondStripeGet = () => {};

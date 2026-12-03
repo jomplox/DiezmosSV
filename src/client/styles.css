@@ -2593,7 +2593,9 @@ input.file-input-hidden {
   gap: 10px;
 }
 
-.branding-color-swatch {
+/* Both carry the row's class so they outrank ".credential-fields input", which would
+   otherwise stretch the swatch to the full row and squeeze the value out of it. */
+.branding-color-row .branding-color-swatch {
   flex: 0 0 auto;
   width: 44px;
   min-height: 38px;
@@ -2601,8 +2603,9 @@ input.file-input-hidden {
   cursor: pointer;
 }
 
-.branding-color-hex {
+.branding-color-row .branding-color-hex {
   flex: 1 1 auto;
+  min-width: 0;
   font-variant-numeric: tabular-nums;
   text-transform: lowercase;
 }

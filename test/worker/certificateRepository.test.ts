@@ -151,6 +151,80 @@ describe("annual certificate bounded repository reads", () => {
     database.close();
   });
 
+  it("groups a donor whose email differs only in capitalisation into one recipient", async () => {
+    const database = migratedDatabase();
+    seedCertificateDocument(database, {
+      id: "case_first",
+      donorEmail: "Ana@Example.org",
+      donorName: "Ana",
+      issuedAt: "2025-02-01T12:00:00.000Z",
+      amountCents: 100
+    });
+    seedCertificateDocument(database, {
+      id: "case_second",
+      donorEmail: "ana@example.org",
+      donorName: "Ana",
+      issuedAt: "2025-03-01T12:00:00.000Z",
+      amountCents: 250
+    });
+    const repository = new Repository(new SqliteD1(database).database);
+
+    const targets = await repository.listAnnualCertificateDonorTargets(range, {
+      afterGroupKey: null,
+      limit: 50,
+      search: null,
+      unsentEmailOnly: false,
+      year: 2025
+    });
+
+    expect(targets).toEqual([
+      {
+        groupKey: "ana@example.org",
+        donorName: "Ana",
+        donorEmail: "Ana@Example.org",
+        count: 2,
+        totalCents: 350,
+        hasTestEnvironment: false
+      }
+    ]);
+    const documents = await repository.listAnnualCertificateDonorDocuments(range, targets[0].groupKey, 26);
+    expect(documents.map((document) => document.id)).toEqual(["case_first", "case_second"]);
+    database.close();
+  });
+
+  it("leaves out of the bulk a donor whose statement went out under another capitalisation", async () => {
+    const database = migratedDatabase();
+    seedCertificateDocument(database, {
+      id: "sent_case_first",
+      donorEmail: "Ana@Example.org",
+      donorName: "Ana",
+      issuedAt: "2025-02-01T12:00:00.000Z"
+    });
+    seedCertificateDocument(database, {
+      id: "sent_case_second",
+      donorEmail: "ana@example.org",
+      donorName: "Ana",
+      issuedAt: "2025-03-01T12:00:00.000Z"
+    });
+    database.prepare(
+      `INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary)
+       VALUES ('case_sent', 'SYSTEM', 'DONOR_CERTIFICATE_SENT', 'donor_certificate',
+               '2025:ana@example.org', 'already sent')`
+    ).run();
+    const repository = new Repository(new SqliteD1(database).database);
+
+    const targets = await repository.listAnnualCertificateDonorTargets(range, {
+      afterGroupKey: null,
+      limit: 10,
+      search: null,
+      unsentEmailOnly: true,
+      year: 2025
+    });
+
+    expect(targets).toEqual([]);
+    database.close();
+  });
+
   it.each([
     ["NaN", Number.NaN],
     ["positive infinity", Number.POSITIVE_INFINITY],
