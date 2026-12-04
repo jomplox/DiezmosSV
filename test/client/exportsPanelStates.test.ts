@@ -14,12 +14,13 @@ import {
 
 const noop = async () => {};
 
-function f960(loading: boolean, rows: Array<Record<string, string>> = []): string {
+function f960(loading: boolean, rows: Array<Record<string, string>> = [], loadFailed = false): string {
   return renderToStaticMarkup(createElement(ExportPanel, {
     startDate: "2026-12-01",
     endDate: "2026-12-03",
     preview: { rows: rows as never, rowCount: rows.length, amountTotal: "0.00" },
     loading,
+    loadFailed,
     busy: "",
     onStartDateChange: () => {},
     onEndDateChange: () => {},
@@ -43,10 +44,11 @@ const annualProps = {
   onResetBulk: () => {}
 };
 
-function backups(loading: boolean): string {
+function backups(loading: boolean, loadFailed = false): string {
   return renderToStaticMarkup(createElement(BackupsPanel, {
     months: [],
     loading,
+    loadFailed,
     verifyByMonth: {},
     busy: "",
     onVerify: noop,
@@ -100,6 +102,21 @@ describe("Exportar before its first answer", () => {
     expect(backups(true)).not.toContain("Aún no hay meses cerrados para respaldar.");
     expect(backups(false)).toContain("Aún no hay meses cerrados para respaldar.");
     expect(backups(false)).not.toContain("Cargando…");
+  });
+});
+
+describe("Exportar after its first load failed", () => {
+  it("says the load failed in every panel left empty, instead of loading forever", () => {
+    const panels = [
+      f960(true, [], true),
+      renderToStaticMarkup(createElement(AnnualCertificatePanel, { ...annualProps, preview: null, loadFailed: true })),
+      renderToStaticMarkup(createElement(StripeAnnualStatementPanel, { ...annualProps, preview: null, loadFailed: true })),
+      backups(true, true)
+    ];
+    for (const markup of panels) {
+      expect(markup).toContain("No se pudo cargar. Recargue la página para intentar de nuevo.");
+      expect(markup).not.toContain("Cargando…");
+    }
   });
 });
 

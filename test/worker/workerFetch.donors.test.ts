@@ -114,9 +114,6 @@ describe("GET /api/donors", () => {
     url.search = new URLSearchParams({
       environment: "00",
       documentType: "13",
-      documentValue: "0000000",
-      name: "ana",
-      email: "ana@example.org",
       minTotalCents: "2000",
       maxTotalCents: "3000",
       giftType: "DIEZMO",
@@ -124,9 +121,10 @@ describe("GET /api/donors", () => {
       limit: "25",
       offset: "0"
     }).toString();
+    const search = new URLSearchParams({ documentValue: "0000000", name: "ana", email: "ana@example.org" }).toString();
 
     const adminResponse = await worker.fetch(
-      new Request(url, { headers: { Authorization: "Bearer admin-token" } }),
+      new Request(url, { headers: { Authorization: "Bearer admin-token", "X-Search": search } }),
       workerEnv
     );
     expect(adminResponse.status).toBe(200);
@@ -146,7 +144,7 @@ describe("GET /api/donors", () => {
     });
 
     const operatorResponse = await worker.fetch(
-      new Request(url, { headers: { Authorization: "Bearer operator-token" } }),
+      new Request(url, { headers: { Authorization: "Bearer operator-token", "X-Search": search } }),
       workerEnv
     );
     expect(operatorResponse.status).toBe(403);
@@ -230,7 +228,6 @@ describe("GET /api/exports/donors.csv", () => {
     const params = new URLSearchParams({
       environment: "00",
       documentType: "13",
-      name: "ana",
       minTotalCents: "2000",
       maxTotalCents: "3000",
       giftType: "DIEZMO",
@@ -239,7 +236,7 @@ describe("GET /api/exports/donors.csv", () => {
 
     const response = await worker.fetch(
       new Request(`https://example.org/api/exports/donors.csv?${params}`, {
-        headers: { Authorization: "Bearer admin-token" }
+        headers: { Authorization: "Bearer admin-token", "X-Search": "name=ana" }
       }),
       workerEnv
     );

@@ -90,11 +90,17 @@ function ExportTablePagination({
   );
 }
 
+// What an empty panel says while its first answer is outstanding, or after it failed.
+function loadingText(loadFailed: boolean): string {
+  return loadFailed ? "No se pudo cargar. Recargue la página para intentar de nuevo." : "Cargando…";
+}
+
 export function ExportPanel({
   startDate,
   endDate,
   preview,
   loading,
+  loadFailed = false,
   busy,
   onStartDateChange,
   onEndDateChange,
@@ -105,6 +111,8 @@ export function ExportPanel({
   preview: F960Preview;
   // True until the first answer arrives: an empty preview is then not yet a fact.
   loading: boolean;
+  // The first load failed, so there is nothing to wait for.
+  loadFailed?: boolean;
   busy: string;
   onStartDateChange: (date: string) => void;
   onEndDateChange: (date: string) => void;
@@ -183,7 +191,7 @@ export function ExportPanel({
       </div>
       <div className="export-summary">
         {loading ? (
-          <span>Cargando…</span>
+          <span>{loadingText(loadFailed)}</span>
         ) : (
           <>
             <strong>{formatCount(preview.rowCount)}</strong>
@@ -193,7 +201,7 @@ export function ExportPanel({
           </>
         )}
       </div>
-      <F960PreviewTable rows={preview.rows} loading={loading} resetKey={`${startDate}:${endDate}`} />
+      <F960PreviewTable rows={preview.rows} loading={loading} loadFailed={loadFailed} resetKey={`${startDate}:${endDate}`} />
     </section>
   );
 }
@@ -259,7 +267,7 @@ function formatFiscalDay(value: string): string {
   return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
 }
 
-function F960PreviewTable({ rows, loading, resetKey }: { rows: F960PreviewRow[]; loading: boolean; resetKey: string }) {
+function F960PreviewTable({ rows, loading, loadFailed, resetKey }: { rows: F960PreviewRow[]; loading: boolean; loadFailed: boolean; resetKey: string }) {
   const pagination = usePaginatedRows(rows, resetKey);
   return (
     <>
@@ -292,7 +300,7 @@ function F960PreviewTable({ rows, loading, resetKey }: { rows: F960PreviewRow[];
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={8}>{loading ? "Cargando…" : "Sin datos para este rango."}</td>
+                <td colSpan={8}>{loading ? loadingText(loadFailed) : "Sin datos para este rango."}</td>
               </tr>
             )}
           </tbody>
@@ -370,6 +378,7 @@ export function StripeAnnualStatementPanel({
   year,
   yearOptions,
   preview,
+  loadFailed = false,
   search,
   busy,
   rowBusy,
@@ -385,6 +394,7 @@ export function StripeAnnualStatementPanel({
   year: string;
   yearOptions: number[];
   preview: StripeAnnualStatementPreview | null;
+  loadFailed?: boolean;
   search: string;
   busy: boolean;
   rowBusy: string;
@@ -452,7 +462,7 @@ export function StripeAnnualStatementPanel({
                 </tr>
               );
             })}
-            {donors.length === 0 && <tr><td colSpan={5}>{preview === null ? "Cargando…" : search.trim() ? "Ningún donante coincide con la búsqueda." : "Sin donaciones de Stripe para este año."}</td></tr>}
+            {donors.length === 0 && <tr><td colSpan={5}>{preview === null ? loadingText(loadFailed) : search.trim() ? "Ningún donante coincide con la búsqueda." : "Sin donaciones de Stripe para este año."}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -466,6 +476,7 @@ export function AnnualCertificatePanel({
   year,
   yearOptions,
   preview,
+  loadFailed = false,
   search,
   busy,
   rowBusy,
@@ -481,6 +492,7 @@ export function AnnualCertificatePanel({
   year: string;
   yearOptions: number[];
   preview: AnnualCertificatePreview | null;
+  loadFailed?: boolean;
   search: string;
   busy: boolean;
   // The raw busy key so a single row can show its own spinner (certificates-send-<groupKey>).
@@ -585,7 +597,7 @@ export function AnnualCertificatePanel({
             {donors.length === 0 && (
               <tr>
                 <td colSpan={5}>
-                  {preview === null ? "Cargando…" : search.trim() ? "Ningún donante coincide con la búsqueda." : "Sin donaciones aceptadas para este año."}
+                  {preview === null ? loadingText(loadFailed) : search.trim() ? "Ningún donante coincide con la búsqueda." : "Sin donaciones aceptadas para este año."}
                 </td>
               </tr>
             )}
@@ -708,6 +720,7 @@ export function ContactsExportPanel({
 export function BackupsPanel({
   months,
   loading,
+  loadFailed = false,
   verifyByMonth,
   busy,
   onVerify,
@@ -718,6 +731,7 @@ export function BackupsPanel({
   months: BackupMonth[];
   // True until the first answer arrives: an empty grid is then not yet a fact.
   loading: boolean;
+  loadFailed?: boolean;
   verifyByMonth: Record<string, BackupVerifyResult>;
   busy: string;
   onVerify: (month: string) => Promise<void>;
@@ -820,7 +834,7 @@ export function BackupsPanel({
             })}
             {closedMonths.length === 0 && (
               <tr>
-                <td colSpan={5}>{loading ? "Cargando…" : "Aún no hay meses cerrados para respaldar."}</td>
+                <td colSpan={5}>{loading ? loadingText(loadFailed) : "Aún no hay meses cerrados para respaldar."}</td>
               </tr>
             )}
           </tbody>

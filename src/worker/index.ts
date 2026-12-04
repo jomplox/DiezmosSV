@@ -160,6 +160,7 @@ import {
   type FiscalReceptorCorrection
 } from "../shared/fiscalCorrection";
 import { decodePreviewCursor, PREVIEW_CURSOR_HEADER } from "../shared/previewCursor";
+import { SEARCH_FIELDS, SEARCH_HEADER } from "../shared/searchHeader";
 import {
   assertDirectCorrectionSourceTrusted,
   buildCorrectedDirectCandidate,
@@ -2947,6 +2948,8 @@ async function handleDocumentReissue(ctx: ApiRouteContext): Promise<Response> {
 }
 
 async function handleDocumentList(ctx: ApiRouteContext): Promise<Response> {
+  const search = searchFields(ctx);
+  if (search instanceof Response) return search;
   const statusParam = ctx.url.searchParams.get("status");
   const allowedStatuses = new Set([
     "PENDING",
@@ -2975,7 +2978,7 @@ async function handleDocumentList(ctx: ApiRouteContext): Promise<Response> {
   return jsonResponse(await ctx.repo.listDteDocuments({
     status: statuses.length ? [...new Set(statuses)].join(",") : null,
     attention: ctx.url.searchParams.get("attention") === "failures" ? "failures" : null,
-    q: ctx.url.searchParams.get("q"),
+    q: search.get("q"),
     cursor: ctx.url.searchParams.get("cursor"),
     limit: Number(ctx.url.searchParams.get("limit") ?? 50)
   }));
@@ -3003,7 +3006,7 @@ function parseNonNegativeIntegerParam(
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-function parseDonorFilterValues(url: URL): DonorFilterParseResult {
+function parseDonorFilterValues(url: URL, search: URLSearchParams): DonorFilterParseResult {
   const environment = ambienteValue(url.searchParams.get("environment"));
   if (!environment) {
     return {
@@ -3045,9 +3048,9 @@ function parseDonorFilterValues(url: URL): DonorFilterParseResult {
     filters: {
       environment,
       documentType: documentType || undefined,
-      documentValue: url.searchParams.get("documentValue")?.trim() || undefined,
-      name: url.searchParams.get("name")?.trim() || undefined,
-      email: url.searchParams.get("email")?.trim() || undefined,
+      documentValue: search.get("documentValue")?.trim() || undefined,
+      name: search.get("name")?.trim() || undefined,
+      email: search.get("email")?.trim() || undefined,
       minTotalCents,
       maxTotalCents,
       giftType: giftTypeParam === "DIEZMO" || giftTypeParam === "OFRENDA"
@@ -3061,7 +3064,9 @@ function parseDonorFilterValues(url: URL): DonorFilterParseResult {
 }
 
 async function handleDonorList(ctx: ApiRouteContext): Promise<Response> {
-  const parsed = parseDonorFilterValues(ctx.url);
+  const search = searchFields(ctx);
+  if (search instanceof Response) return search;
+  const parsed = parseDonorFilterValues(ctx.url, search);
   if (!parsed.ok) return parsed.response;
   const limit = parseNonNegativeIntegerParam(ctx.url.searchParams, "limit", 25);
   const offset = parseNonNegativeIntegerParam(ctx.url.searchParams, "offset", 0);
@@ -3079,9 +3084,11 @@ async function handleDonorList(ctx: ApiRouteContext): Promise<Response> {
 }
 
 async function handleDonationList(ctx: ApiRouteContext): Promise<Response> {
+  const search = searchFields(ctx);
+  if (search instanceof Response) return search;
   const params = ctx.url.searchParams;
   const lane = params.get("lane");
-  const q = params.get("q")?.trim() ?? "";
+  const q = search.get("q")?.trim() ?? "";
   const from = params.get("from");
   const to = params.get("to");
   const cursor = params.get("cursor");
@@ -3113,7 +3120,9 @@ async function handleDonationList(ctx: ApiRouteContext): Promise<Response> {
 const DONOR_EXPORT_MAX_ROWS = 1000;
 
 async function handleDonorExport(ctx: ApiRouteContext): Promise<Response> {
-  const parsed = parseDonorFilterValues(ctx.url);
+  const search = searchFields(ctx);
+  if (search instanceof Response) return search;
+  const parsed = parseDonorFilterValues(ctx.url, search);
   if (!parsed.ok) return parsed.response;
 
   const donors = [];
@@ -3401,6 +3410,8 @@ async function handleContactsExport(ctx: ApiRouteContext): Promise<Response> {
 }
 
 async function handleAnnualCertificatePreview(ctx: ApiRouteContext): Promise<Response> {
+  const search = searchFields(ctx);
+  if (search instanceof Response) return search;
   const yearParam = ctx.url.searchParams.get("year");
   const yearError = certificateYearError(yearParam, new Date());
   if (yearError) {
@@ -3413,9 +3424,22 @@ async function handleAnnualCertificatePreview(ctx: ApiRouteContext): Promise<Res
   return jsonResponse(await buildAnnualCertificatePreview(
     ctx.repo,
     Number(yearParam),
-    ctx.url.searchParams.get("q"),
+    search.get("q"),
     after
   ));
+}
+
+// Search text an operator typed (a donor's name, e-mail or document number). It is read from
+// a header only, and refused in the query string, so it cannot end up in a logged URL. A tab
+// still running an older build sends it in the URL and is asked to reload.
+function searchFields(ctx: ApiRouteContext): URLSearchParams | Response {
+  if (SEARCH_FIELDS.some((field) => ctx.url.searchParams.has(field))) {
+    return jsonResponse(
+      { error: "search_in_url", message: "Recargue la página e intente de nuevo." },
+      { status: 400 }
+    );
+  }
+  return new URLSearchParams(ctx.request.headers.get(SEARCH_HEADER) ?? "");
 }
 
 // Continuation of a statement preview: a donor key, usually an e-mail. It is read from a
@@ -3522,6 +3546,8 @@ function stripeAnnualStatementLivemode(ctx: ApiRouteContext): boolean | Response
 }
 
 async function handleStripeAnnualStatementPreview(ctx: ApiRouteContext): Promise<Response> {
+  const search = searchFields(ctx);
+  if (search instanceof Response) return search;
   const yearParam = ctx.url.searchParams.get("year");
   let yearError: string | null;
   try {
@@ -3539,7 +3565,7 @@ async function handleStripeAnnualStatementPreview(ctx: ApiRouteContext): Promise
   if (afterParam === undefined) {
     return jsonResponse({ error: "invalid_stripe_annual_statement_cursor" }, { status: 400 });
   }
-  const searchParam = ctx.url.searchParams.get("q");
+  const searchParam = search.get("q");
   if (searchParam !== null && !stripeAnnualStatementParameter(searchParam)) {
     return jsonResponse({ error: "invalid_stripe_annual_statement_search" }, { status: 400 });
   }

@@ -105,6 +105,12 @@ function bundleBackup(label: "Old" | "New") {
   };
 }
 
+// The typed search rides the X-Search header, never the URL.
+function searchQuery(route: Route): string | null {
+  expect(new URL(route.request().url()).searchParams.has("q")).toBe(false);
+  return new URLSearchParams(route.request().headers()["x-search"] ?? "").get("q");
+}
+
 // The continuation is a donor key, so the app sends it in a header, never in the URL.
 function previewCursor(route: Route): string | null {
   const header = route.request().headers()["x-preview-after"];
@@ -290,7 +296,7 @@ test("never appends a delayed old-year continuation after a year and search rese
       return false;
     }
     const year = Number(url.searchParams.get("year"));
-    const search = url.searchParams.get("q") ?? "";
+    const search = searchQuery(route) ?? "";
     const after = previewCursor(route);
     if (year === 2026 && after === "cursor-2026") {
       oldPageRequestSeen = true;
@@ -333,7 +339,7 @@ test("keeps the newest base preview when search responses finish out of order", 
       return false;
     }
     const year = Number(url.searchParams.get("year"));
-    const search = url.searchParams.get("q") ?? "";
+    const search = searchQuery(route) ?? "";
     if (search === "old") {
       oldSearchRequestSeen = true;
       await oldSearch.promise;
@@ -412,7 +418,7 @@ test("invalidates the visible preview as soon as raw search changes and rejects 
       return false;
     }
     const year = Number(url.searchParams.get("year"));
-    const search = url.searchParams.get("q") ?? "";
+    const search = searchQuery(route) ?? "";
     const after = previewCursor(route);
     if (after === "raw-search-cursor") {
       oldPageRequestSeen = true;
@@ -457,7 +463,7 @@ test("keeps an old continuation stale when the year changes during the raw-searc
       return false;
     }
     const year = Number(url.searchParams.get("year"));
-    const search = url.searchParams.get("q") ?? "";
+    const search = searchQuery(route) ?? "";
     const after = previewCursor(route);
     requests.push({ year, search, after });
     if (year === 2026 && after === "debounce-cursor") {
@@ -619,7 +625,7 @@ test("suppresses a stale base-preview HTTP error after a newer search succeeds",
       return false;
     }
     const year = Number(url.searchParams.get("year"));
-    const search = url.searchParams.get("q") ?? "";
+    const search = searchQuery(route) ?? "";
     if (search === "old") {
       staleBaseSeen = true;
       await staleBase.promise;
@@ -655,7 +661,7 @@ test("still surfaces a current base-preview HTTP error", async ({ page }) => {
     if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
       return false;
     }
-    if (url.searchParams.get("q") === "broken") {
+    if (searchQuery(route) === "broken") {
       await fulfillError(route, "CURRENT BASE ERROR");
       return true;
     }
@@ -964,7 +970,7 @@ test("keeps bulk traversal independent from search and explicitly starts over wi
       return true;
     }
     if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
-      const search = url.searchParams.get("q") ?? "";
+      const search = searchQuery(route) ?? "";
       await fulfillJson(route, preview(2026, [search ? "Independent search" : "Independent base"]));
       return true;
     }
@@ -1036,8 +1042,8 @@ test("refreshes a settled search revision when raw input returns to the same tri
     }
     previewGets.push({
       year: url.searchParams.get("year"),
-      search: url.searchParams.get("q"),
-      hasSearch: url.searchParams.has("q")
+      search: searchQuery(route),
+      hasSearch: searchQuery(route) !== null
     });
     await fulfillJson(route, preview(Number(url.searchParams.get("year")), ["Restored settled search"]));
     return true;
@@ -1199,7 +1205,7 @@ test("coalesces a settled-equality search with an immediate year refresh", async
       return false;
     }
     const year = url.searchParams.get("year");
-    const search = url.searchParams.get("q");
+    const search = searchQuery(route);
     if (capture) {
       previewGets.push({ year, search });
     }
@@ -1260,7 +1266,7 @@ test("retries the settled year refresh after its current bundle fails", async ({
       return false;
     }
     const year = url.searchParams.get("year");
-    const search = url.searchParams.get("q");
+    const search = searchQuery(route);
     if (capture && year === "2025" && search === "A") {
       finalPreviewGets += 1;
       if (finalPreviewGets === 1) {
@@ -1323,7 +1329,7 @@ test("discards a queued identical follower when its pending leader succeeds", as
       return false;
     }
     const year = url.searchParams.get("year");
-    const search = url.searchParams.get("q");
+    const search = searchQuery(route);
     if (capture && year === "2025" && search === "A") {
       finalPreviewGets += 1;
       pendingLeaderSeen = true;
@@ -1372,7 +1378,7 @@ test("stops after one queued retry failure and surfaces the current error", asyn
       return false;
     }
     const year = url.searchParams.get("year");
-    const search = url.searchParams.get("q");
+    const search = searchQuery(route);
     if (capture && year === "2025" && search === "A") {
       finalPreviewGets += 1;
       if (finalPreviewGets === 1) {
@@ -1438,7 +1444,7 @@ test("keeps every newer export bundle value when an older certificate finishes l
       return true;
     }
     if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
-      const search = url.searchParams.get("q") ?? "";
+      const search = searchQuery(route) ?? "";
       if (capture) certificateSearches.push(search);
       if (search === "old") {
         oldCertificateSeen = true;
@@ -1554,7 +1560,7 @@ test("keeps the newer document page when an older automatic document request fin
       return true;
     }
     if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
-      const search = url.searchParams.get("q") ?? "";
+      const search = searchQuery(route) ?? "";
       if (search === "old") {
         await oldCertificate.promise;
       }

@@ -78,7 +78,8 @@ test("mounts the login step-up flow, clears the password, and establishes the ve
     { email: "operator@example.org", password: "Valid#Pass2026" },
     { email: "operator@example.org", password: "Valid#Pass2026" }
   ]);
-  expect(mfaBodies).toEqual([{
+  // The click returns before the code reaches the server: wait for it rather than read at once.
+  await expect.poll(() => mfaBodies).toEqual([{
     challengeId: "login_mfa_challenge_2",
     continuationToken: "continuation-token-2",
     code: "123456"

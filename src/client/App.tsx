@@ -110,6 +110,7 @@ import {
 import { cleanDui, isDuiDocumentType, isValidDui } from "../shared/dui";
 import { MANUAL_PAYMENT_PROVIDERS, parseManualPaymentReference } from "../shared/manualPaymentReference";
 import { formatElSalvadorDateTime } from "../shared/legalWindows";
+import { moveSearchToHeader, SEARCH_HEADER } from "../shared/searchHeader";
 import { cloneEmailTemplates, CredentialsPanel, scopedEmailTemplates } from "./credentialsPanel";
 import {
   AnnualCertificatePanel,
@@ -425,6 +426,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   });
   // False until Exportar's first answer: until then its empty tables are not facts.
   const [exportsLoaded, setExportsLoaded] = useState(false);
+  // Exportar's last load failed: an empty panel says so instead of "Cargando…".
+  const [exportsLoadFailed, setExportsLoadFailed] = useState(false);
   const [certificateYear, setCertificateYear] = useState(() => String(new Date().getFullYear()));
   const [certificateSearch, setCertificateSearch] = useState("");
   const [debouncedCertificateSearch, setDebouncedCertificateSearch] = useState("");
@@ -1105,6 +1108,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             (reason: unknown) => ({ status: "rejected" as const, reason })
           )
         : Promise.resolve(null);
+      commitRefreshState(control, () => setExportsLoadFailed(false));
       const [
         f960Preview,
         certificateResult,
@@ -1117,7 +1121,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         stripeStatementResultPromise,
         accountApi<BackupsGrid>("/api/admin/backups"),
         accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment")
-      ]);
+      ]).catch((error: unknown) => {
+        commitRefreshState(control, () => setExportsLoadFailed(true));
+        throw error;
+      });
       const certificatePreviewFailure = (
         certificateRequest
         && certificateResult?.status === "rejected"
@@ -1146,6 +1153,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         setBackups(backupsResult.months);
         setEmissionEnvironment(environmentResult.emissionEnvironment);
         setExportsLoaded(true);
+        setExportsLoadFailed(Boolean(certificatePreviewFailure || stripeStatementPreviewFailure));
       });
       if (previewFailure) {
         if (certificatePreviewFailure && certificateResult?.status === "rejected") {
@@ -1293,6 +1301,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setContactsColumns(new Set(CONTACT_EXPORT_COLUMNS.map((column) => column.key)));
     setBackups([]);
     setExportsLoaded(false);
+    setExportsLoadFailed(false);
     setBackupVerifyByMonth({});
     setDonorVerifiedDocId(null);
     setSelectedDocumentAudit([]);
@@ -1707,7 +1716,13 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
 
   async function fetchAccountDownload(path: string): Promise<{ blob: Blob; contentDisposition: string | null }> {
     return runAccountOperation(async () => {
-      const response = await fetch(path, { headers: { Authorization: `Bearer ${token}` } });
+      const request = moveSearchToHeader(path);
+      const response = await fetch(request.path, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(request.search ? { [SEARCH_HEADER]: request.search } : {})
+        }
+      });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         throw new Error(data.message ?? data.error ?? `HTTP ${response.status}`);
@@ -3262,6 +3277,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
               endDate={exportEndDate}
               preview={exportPreview}
               loading={!exportsLoaded}
+              loadFailed={exportsLoadFailed}
               busy={busy}
               onStartDateChange={setExportStartDate}
               onEndDateChange={setExportEndDate}
@@ -3271,6 +3287,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
               year={certificateYear}
               yearOptions={certificateYearOptions()}
               preview={certificatePreview}
+              loadFailed={exportsLoadFailed}
               search={certificateSearch}
               busy={annualReportBusy}
               rowBusy={annualReportAction}
@@ -3287,6 +3304,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
               year={stripeStatementYear}
               yearOptions={certificateYearOptions()}
               preview={stripeStatementPreview}
+              loadFailed={exportsLoadFailed}
               search={stripeStatementSearch}
               busy={annualReportBusy}
               rowBusy={annualReportAction}
@@ -3327,6 +3345,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             <BackupsPanel
               months={backups}
               loading={!exportsLoaded}
+              loadFailed={exportsLoadFailed}
               verifyByMonth={backupVerifyByMonth}
               busy={busy}
               onVerify={verifyBackup}
@@ -4522,11 +4541,14 @@ function passwordPolicyMessage(password: string): string {
 }
 
 export async function api<T>(path: string, token: string, options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
-  const response = await fetch(path, {
+  // Search text the operator typed rides a header, never the URL.
+  const request = moveSearchToHeader(path);
+  const response = await fetch(request.path, {
     method: options.method ?? "GET",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(request.search ? { [SEARCH_HEADER]: request.search } : {}),
       ...(options.headers ?? {})
     },
     body: options.body ? JSON.stringify(options.body) : undefined

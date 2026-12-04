@@ -44,10 +44,17 @@ async function workerWithAdmin() {
   await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
   await seedSession(database, { id: "limited", role: "OPERATOR", token: "operator-token" });
   const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
-  const get = (search: Record<string, string>, token = "admin-token", path = "/api/donations") => {
+  const get = (
+    query: Record<string, string>,
+    token = "admin-token",
+    path = "/api/donations",
+    search: Record<string, string> = {}
+  ) => {
     const url = new URL(`https://example.org${path}`);
-    url.search = new URLSearchParams(search).toString();
-    return worker.fetch(new Request(url, { headers: { Authorization: `Bearer ${token}` } }), workerEnv);
+    url.search = new URLSearchParams(query).toString();
+    return worker.fetch(new Request(url, {
+      headers: { Authorization: `Bearer ${token}`, "X-Search": new URLSearchParams(search).toString() }
+    }), workerEnv);
   };
   return { database, get };
 }
@@ -58,8 +65,8 @@ describe("GET /api/donations", () => {
     seedUsGift(database, "stripe_gift_ana", "Ana C Delgado", "2026-09-28T16:00:44.000Z");
     seedUsGift(database, "stripe_gift_other", "Otra Persona", "2026-09-27T16:00:44.000Z");
 
-    const query = { lane: "US", q: "delgado", from: "2026-09-01", to: "2026-09-30", limit: "25" };
-    const adminResponse = await get(query);
+    const query = { lane: "US", from: "2026-09-01", to: "2026-09-30", limit: "25" };
+    const adminResponse = await get(query, "admin-token", "/api/donations", { q: "delgado" });
     expect(adminResponse.status).toBe(200);
     await expect(adminResponse.json()).resolves.toMatchObject({
       hasMore: false,
@@ -80,14 +87,16 @@ describe("GET /api/donations", () => {
       { from: "2026-09-30", to: "2026-09-01" },
       { limit: "0" },
       { limit: "101" },
-      { cursor: "not-a-cursor" },
-      { q: "x".repeat(201) }
+      { cursor: "not-a-cursor" }
     ];
     for (const query of invalidQueries) {
       const response = await get(query);
       expect(response.status, JSON.stringify(query)).toBe(400);
       await expect(response.json()).resolves.toMatchObject({ error: "invalid_donation_filters" });
     }
+    const longSearch = await get({}, "admin-token", "/api/donations", { q: "x".repeat(201) });
+    expect(longSearch.status).toBe(400);
+    await expect(longSearch.json()).resolves.toMatchObject({ error: "invalid_donation_filters" });
   });
 
   it("no longer serves the superseded intents-only listing", async () => {

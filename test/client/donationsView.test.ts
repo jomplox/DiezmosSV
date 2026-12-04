@@ -91,6 +91,15 @@ describe("DonationsTable", () => {
 });
 
 describe("DonationsView", () => {
+  it("says it is loading, not that nothing matches, before the first page arrives", () => {
+    const html = renderToStaticMarkup(createElement(DonationsView, {
+      loadPage: () => new Promise<never>(() => {}),
+      onError: () => {}
+    }));
+    expect(html).toContain("Cargando donaciones…");
+    expect(html).not.toContain("No hay donaciones que coincidan con los filtros.");
+  });
+
   it("renders search, lane and El Salvador date filters", () => {
     const html = renderToStaticMarkup(createElement(DonationsView, {
       loadPage: async () => ({ donations: [], hasMore: false, nextCursor: null, limit: 50 }),
