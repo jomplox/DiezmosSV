@@ -64,7 +64,7 @@ function ReceiptCell({ row }: { row: DonationLedgerRow }) {
   );
 }
 
-export function DonationsTable({ donations }: { donations: DonationLedgerRow[] }) {
+export function DonationsTable({ donations, loading = false }: { donations: DonationLedgerRow[]; loading?: boolean }) {
   return (
     <div className="donor-table-scroll">
       <table aria-label="Donaciones" className="donations-table">
@@ -103,7 +103,7 @@ export function DonationsTable({ donations }: { donations: DonationLedgerRow[] }
           })}
           {donations.length === 0 && (
             <tr>
-              <td colSpan={6}>No hay donaciones que coincidan con los filtros.</td>
+              <td colSpan={6}>{loading ? "Cargando donaciones…" : "No hay donaciones que coincidan con los filtros."}</td>
             </tr>
           )}
         </tbody>
@@ -235,9 +235,9 @@ export function DonationsView(props: DonationsViewProps) {
       </form>
 
       <section className="table-panel donor-results-panel" aria-busy={loading}>
-        <DonationsTable donations={donations} />
+        <DonationsTable donations={donations} loading={loading} />
         <div className="document-list-footer donations-footer">
-          <span>{donations.length > 0 ? `Mostrando ${donations.length} ${donations.length === 1 ? "donación" : "donaciones"}` : loading ? "Cargando donaciones…" : ""}</span>
+          <span>{donations.length > 0 ? `Mostrando ${donations.length} ${donations.length === 1 ? "donación" : "donaciones"}` : ""}</span>
           {nextCursor && (
             <button type="button" onClick={() => load(applied, nextCursor)} disabled={loading}>
               <ChevronRight size={16} />

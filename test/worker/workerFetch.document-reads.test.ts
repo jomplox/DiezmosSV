@@ -77,8 +77,8 @@ describe("document listing", () => {
     );
 
     const firstResponse = await worker.fetch(
-      new Request("https://example.org/api/documents?q=Smoke&limit=2", {
-        headers: { Authorization: "Bearer test-token" }
+      new Request("https://example.org/api/documents?limit=2", {
+        headers: { Authorization: "Bearer test-token", "X-Search": "q=Smoke" }
       }),
       env(db)
     );
@@ -91,8 +91,8 @@ describe("document listing", () => {
     expect(firstPage.limit).toBe(2);
 
     const secondResponse = await worker.fetch(
-      new Request(`https://example.org/api/documents?q=Smoke&limit=2&cursor=${encodeURIComponent(firstPage.nextCursor ?? "")}`, {
-        headers: { Authorization: "Bearer test-token" }
+      new Request(`https://example.org/api/documents?limit=2&cursor=${encodeURIComponent(firstPage.nextCursor ?? "")}`, {
+        headers: { Authorization: "Bearer test-token", "X-Search": "q=Smoke" }
       }),
       env(db)
     );
@@ -129,8 +129,8 @@ describe("document listing", () => {
     );
 
     const response = await worker.fetch(
-      new Request("https://example.org/api/documents?q=Stag%20Smok&limit=10", {
-        headers: { Authorization: "Bearer test-token" }
+      new Request("https://example.org/api/documents?limit=10", {
+        headers: { Authorization: "Bearer test-token", "X-Search": "q=Stag%20Smok" }
       }),
       env(db)
     );

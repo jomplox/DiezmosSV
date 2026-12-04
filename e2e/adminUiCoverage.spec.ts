@@ -787,7 +787,7 @@ test("paginates every long preview table in Exportar without changing its data s
 });
 
 test("lists both lanes in Donaciones, filters server-side, and loads older gifts by cursor", async ({ page }) => {
-  const requests: URLSearchParams[] = [];
+  const requests: Array<{ query: URLSearchParams; search: URLSearchParams }> = [];
   const ledgerRow = (overrides: Record<string, unknown>) => ({
     lane: "SV",
     receivedAt: "2026-09-28T16:00:44.000Z",
@@ -806,7 +806,7 @@ test("lists both lanes in Donaciones, filters server-side, and loads older gifts
   });
   await installOwnerAdmin(page, async (route, url) => {
     if (url.pathname !== "/api/donations") return false;
-    requests.push(url.searchParams);
+    requests.push({ query: url.searchParams, search: new URLSearchParams(route.request().headers()["x-search"] ?? "") });
     if (url.searchParams.get("cursor") === "page-2") {
       await fulfillJson(route, {
         donations: [ledgerRow({ id: "di_older", donorName: "Donante Antiguo", receivedAt: "2026-01-05T16:00:00.000Z" })],
@@ -861,11 +861,13 @@ test("lists both lanes in Donaciones, filters server-side, and loads older gifts
   await page.getByLabel("País").selectOption("US");
   await page.getByLabel("Desde").fill("2026-09-01");
   await page.getByRole("button", { name: "Actualizar" }).click();
-  await expect.poll(() => requests.at(-1)?.get("q")).toBe("delgado");
+  // The typed search rides the X-Search header, never the URL.
+  await expect.poll(() => requests.at(-1)?.search.get("q")).toBe("delgado");
   const last = requests.at(-1)!;
-  expect(last.get("lane")).toBe("US");
-  expect(last.get("from")).toBe("2026-09-01");
-  expect(last.get("cursor")).toBeNull();
+  expect(last.query.has("q")).toBe(false);
+  expect(last.query.get("lane")).toBe("US");
+  expect(last.query.get("from")).toBe("2026-09-01");
+  expect(last.query.get("cursor")).toBeNull();
 });
 
 function listedDocument(index: number, overrides: Record<string, unknown> = {}) {
@@ -1727,6 +1729,18 @@ test("shows Exportar as loading until its first answer arrives", async ({ page }
   for (const text of finalEmptyStates) await expect(page.getByText(text)).toBeVisible();
   await expect(page.getByText("Cargando…")).toHaveCount(0);
   await expect(page.getByText("Buscar donante", { exact: true })).toHaveCount(2);
+});
+
+test("says Exportar could not load instead of loading forever", async ({ page }) => {
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/admin/backups") return false;
+    await fulfillJson(route, { error: "backups_unavailable" }, 503);
+    return true;
+  });
+  await openView(page, "Exportar");
+
+  await expect(page.getByText("No se pudo cargar. Recargue la página para intentar de nuevo.")).toHaveCount(5);
+  await expect(page.getByText("Cargando…")).toHaveCount(0);
 });
 
 test("fits the Donantes table beside the open detail panel", async ({ page }) => {

@@ -102,7 +102,9 @@ describe("annual donor certificates", () => {
 
     // "ana" (no accent) matches the "Ana" donor via deaccented, case-insensitive compare.
     const response = await worker.fetch(
-      new Request("https://example.org/api/certificates/annual?year=2025&q=ana", { headers: { Authorization: "Bearer test-token" } }),
+      new Request("https://example.org/api/certificates/annual?year=2025", {
+        headers: { Authorization: "Bearer test-token", "X-Search": "q=ana" }
+      }),
       env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
