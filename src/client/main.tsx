@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { keepAdClick } from "./adsConversion";
 import { App } from "./App";
 import { isDonarGraciasPath, isDonarPath, isStripeResultPath } from "./donation";
 import { donorBrandingSettled } from "./donorReady";
@@ -10,6 +11,9 @@ import "./styles.css";
 // Neither gate may strand the donor on a blank screen: past this budget we reveal and
 // accept the (rare) reflow or branded swap rather than show nothing.
 const DONOR_REVEAL_BUDGET_MS = 1_500;
+
+// Before anything rewrites the address, which is where an ad's click ID arrives.
+void keepAdClick();
 
 const resetLocation = readPasswordResetLocation(window.location.search, window.location.hash);
 const initialResetToken = resetLocation.token;

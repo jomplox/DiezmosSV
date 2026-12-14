@@ -404,8 +404,11 @@ Google tag gateway), and without the tag the queued event goes nowhere. The even
 a truncated SHA-256 of the intent or Checkout Session ID as `transaction_id` (never the ID itself, which
 opens the gift's own pages), and the page address without its query. Consent defaults go first: no ad
 storage in the EEA, the UK, and Switzerland, and no personalization or Analytics anywhere. There is no
-`gtag('config')`, so other destinations on the same Google tag stay silent. The private build rejects any
-other value; omit the key and the browser reports nothing.
+`gtag('config')`, so other destinations on the same Google tag stay silent. Without it the tag keeps no
+ad click either, so when an ad links straight to the app, the app keeps the `gclid` in gtag's `_gcl_aw`
+cookie for 90 days, once the Cloudflare edge's `/cdn-cgi/trace` places the visitor outside those consent
+regions; with no answer it keeps nothing. The private build rejects any other value; omit the key and the
+browser neither reports nor keeps anything.
 
 ```bash
 export DIEZMOSSV_STAGING_DEPLOY_CONFIG=/absolute/private/path/staging.env
