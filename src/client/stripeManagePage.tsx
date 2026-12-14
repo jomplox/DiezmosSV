@@ -113,7 +113,9 @@ export function StripeManagePage() {
         {failure?.kind === "expired" ? (
           <p className="donar-intro" role="alert">
             Este enlace ya venció. Use el enlace de su constancia mensual más reciente o escríbanos a{" "}
-            <a href={`mailto:${branding.supportEmail}`}>{branding.supportEmail}</a>.
+            <a className="donar-intro-organization-link" href={`mailto:${branding.supportEmail}`}>
+              {branding.supportEmail}
+            </a>.
           </p>
         ) : failure?.kind === "canceled" ? (
           <p className="donar-intro" role="alert">Esta entrega mensual ya fue cancelada.</p>
