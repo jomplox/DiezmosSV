@@ -44,8 +44,9 @@ import { createLatestRequestGate, filterPreCdeFailures } from "./preCdeFailures"
 import { defaultInvalidationForm, invalidationFormValidationMessage, invalidationRequestBody, type InvalidationFormInput } from "./invalidationForm";
 import { passwordResetConfirmValidationMessage } from "./passwordReset";
 import { LoginMfaStep, submitLoginMfa, type LoginMfaChallenge, type LoginSessionResult } from "./loginMfa";
-import { isDonarGraciasPath, isDonarPath, isStripeResultPath } from "./donation";
+import { isDonarGraciasPath, isDonarPath, isStripeManagePath, isStripeResultPath } from "./donation";
 import { DonarGraciasPage, DonarPage } from "./donarPage";
+import { StripeManagePage } from "./stripeManagePage";
 import { StripeResultPage } from "./stripeResultPage";
 import {
   STRIPE_ORGANIZATION_PENDING_WRITE_TTL_MS,
@@ -348,6 +349,9 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }
   if (isStripeResultPath(pathname)) {
     return <StripeResultPage />;
+  }
+  if (isStripeManagePath(pathname)) {
+    return <StripeManagePage />;
   }
 
   const [token, setToken] = useState(() => localStorage.getItem("diezmos_token") ?? "");

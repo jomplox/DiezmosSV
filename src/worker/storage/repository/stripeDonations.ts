@@ -285,6 +285,44 @@ export async function hasValidStripePortalCapability(
   return row !== null;
 }
 
+// Records an emailed portal link for a monthly gift whose subscription can still
+// be managed. Returns false, storing nothing, when the gift is not eligible.
+export async function issueStripePortalEmailLink(
+  db: D1Database,
+  input: { id: string; giftId: string; tokenHash: string; expiresAt: string; now: string }
+): Promise<boolean> {
+  const row = await db.prepare(
+    `INSERT INTO stripe_portal_email_links (id, checkout_id, token_hash, expires_at, created_at)
+     SELECT ?, checkout.id, ?, ?, ?
+       FROM stripe_gifts AS gift
+       JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
+      WHERE gift.id = ? AND gift.frequency = 'MONTHLY'
+        AND checkout.frequency = 'MONTHLY' AND checkout.payment_status = 'PAID'
+        AND checkout.stripe_customer_id IS NOT NULL
+        AND checkout.subscription_status IS NOT 'CANCELED'
+     RETURNING id`
+  ).bind(
+    input.id,
+    input.tokenHash,
+    input.expiresAt,
+    input.now,
+    input.giftId
+  ).first<{ id: string }>();
+  return row !== null;
+}
+
+export async function getStripeCheckoutByPortalEmailLink(
+  db: D1Database,
+  input: { tokenHash: string; now: string }
+): Promise<StripeCheckoutRecord | null> {
+  return db.prepare(
+    `SELECT checkout.*
+       FROM stripe_portal_email_links AS link
+       JOIN stripe_checkout_sessions AS checkout ON checkout.id = link.checkout_id
+      WHERE link.token_hash = ? AND link.expires_at > ?`
+  ).bind(input.tokenHash, input.now).first<StripeCheckoutRecord>();
+}
+
 export async function revokeStripePortalCapability(
   db: D1Database,
   input: { checkoutId: string; now: string }

@@ -241,7 +241,7 @@ describe("Stripe US giving provisioning documentation", () => {
 
   it("keeps every additive Stripe migration in the rollback preservation boundary", () => {
     const rollback = runbook.slice(runbook.indexOf("## Handoff del propietario y rollback"));
-    for (const migration of ["0032", "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043", "0044", "0046", "0047", "0048"]) {
+    for (const migration of ["0032", "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043", "0044", "0046", "0047", "0048", "0050"]) {
       expect(rollback).toContain(migration);
     }
     expect(rollback).toMatch(/no.*elimine|conserve/is);
@@ -250,7 +250,8 @@ describe("Stripe US giving provisioning documentation", () => {
     for (const route of [
       "/webhooks/stripe",
       "/api/donations/stripe/session/",
-      "/api/donations/stripe/portal"
+      "/api/donations/stripe/portal",
+      "/api/donations/stripe/portal/link"
     ]) {
       expect(rollback).toContain(route);
     }

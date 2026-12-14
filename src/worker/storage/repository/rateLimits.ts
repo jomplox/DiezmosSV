@@ -535,6 +535,9 @@ export async function deleteExpiredSecurityRateLimitClaims(
     "DELETE FROM stripe_portal_rate_limit_claims WHERE expires_at <= ?"
   ).bind(now).run();
   await db.prepare(
+    "DELETE FROM stripe_portal_email_links WHERE expires_at <= ?"
+  ).bind(now).run();
+  await db.prepare(
     "DELETE FROM provider_creation_claims WHERE expires_at <= ?"
   ).bind(now).run();
 }
