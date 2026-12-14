@@ -71,7 +71,10 @@ export function donarAmountDisplay(amount: string): string {
 // configuration: browser code intentionally sends no method list.
 export const STRIPE_CHECKOUT_PATH = "/api/donations/stripe/checkout";
 export const STRIPE_PORTAL_PATH = "/api/donations/stripe/portal";
+export const STRIPE_PORTAL_LINK_PATH = "/api/donations/stripe/portal/link";
 export const STRIPE_RESULT_PATH = "/donar/stripe/resultado";
+// Opened from the personal link in each monthly acknowledgment email.
+export const STRIPE_MANAGE_PATH = "/donar/stripe/administrar";
 export const STRIPE_US_COUNTRY_CODE = "US";
 export type StripeGiftType = "TITHE" | "OFFERING";
 export const STRIPE_GIFT_TYPE_LABEL = "Tipo de entrega";
@@ -239,6 +242,16 @@ export function stripeSessionPath(sessionId: string): string {
 
 export function isStripeResultPath(pathname: string): boolean {
   return pathname === STRIPE_RESULT_PATH || pathname === `${STRIPE_RESULT_PATH}/`;
+}
+
+export function isStripeManagePath(pathname: string): boolean {
+  return pathname === STRIPE_MANAGE_PATH || pathname === `${STRIPE_MANAGE_PATH}/`;
+}
+
+// The token rides in the fragment, which browsers never send to a server.
+export function stripeManageTokenFromHash(hash: string): string | null {
+  const value = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash).get("acceso") ?? "";
+  return /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;
 }
 
 export function stripeSessionIdFromSearch(search: string): string | null {
