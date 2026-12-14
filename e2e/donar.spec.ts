@@ -76,6 +76,16 @@ async function enterWompiHandoff(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
 }
 
+// The Google Ads conversions this page queued, as gtag.js would read them.
+async function adsConversions(page: Page): Promise<Record<string, unknown>[]> {
+  return page.evaluate(() =>
+    ((window as unknown as { dataLayer?: ArrayLike<unknown>[] }).dataLayer ?? [])
+      .map((entry) => Array.from(entry))
+      .filter(([kind, name]) => kind === "event" && name === "conversion")
+      .map(([, , params]) => params as Record<string, unknown>)
+  );
+}
+
 async function enterStripeHandoff(page: Page): Promise<void> {
   await page.goto("/donar?ruta=eeuu");
   await page.getByRole("button", { name: "$50", exact: true }).click();
@@ -934,8 +944,13 @@ test("opens Wompi's escape link in a new tab on desktop and waits for the entreg
   );
   await expect(page.locator("iframe.donar-embed")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Diezmar con n1co/ })).toHaveCount(0);
+  expect(await adsConversions(page)).toEqual([]);
   paid = true;
   await expect(page.locator(".donar-thanks")).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => adsConversions(page)).toHaveLength(1);
+  const [conversion] = await adsConversions(page);
+  expect(conversion).toMatchObject({ value: 1, currency: "USD" });
+  expect(conversion.transaction_id).not.toContain("di_e2e_wompi_tab");
 });
 
 test.describe("on a phone", () => {
@@ -2110,6 +2125,10 @@ test("the Stripe result waits for durable confirmation and opens Spanish recurri
   await expect(page.getByRole("heading", { name: "Confirmando su entrega…" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Dios le bendiga. Su aportación fue recibida." })).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText("$100.00 USD")).toBeVisible();
+  await expect.poll(() => adsConversions(page)).toHaveLength(1);
+  const [conversion] = await adsConversions(page);
+  expect(conversion).toMatchObject({ value: 100, currency: "USD" });
+  expect(JSON.stringify(conversion)).not.toContain(sessionId);
   await Promise.all([
     page.waitForURL("https://billing.stripe.test/**"),
     page.getByRole("button", { name: "Administrar mi entrega mensual" }).click()
@@ -2313,6 +2332,27 @@ test("thank-you page shows the webhook-driven CDE copy after server verification
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "support@example.org" })).toHaveAttribute("href", "mailto:support@example.org");
   await expect(page.getByText("Monto: $1.00")).toHaveCount(0);
+  await expect.poll(() => adsConversions(page)).toHaveLength(1);
+  const [conversion] = await adsConversions(page);
+  expect(conversion).toMatchObject({ value: 1, currency: "USD" });
+  expect(JSON.stringify(conversion)).not.toContain("di_verified");
+});
+
+test("thank-you page reports no gift to Google Ads before the server confirms it", async ({ page }) => {
+  let statusReads = 0;
+  await page.route("**/api/donations/intent/di_unconfirmed/status", (route) => {
+    statusReads += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ status: "LINK_CREATED", paid: false })
+    });
+  });
+  await page.goto("/donar/gracias?identificadorEnlaceComercio=di_unconfirmed&idTransaccion=TEST&monto=4999.99");
+
+  await expect.poll(() => statusReads).toBeGreaterThanOrEqual(2);
+  await expect(page.getByRole("heading", { name: "Dios le bendiga. Su aportación fue recibida." })).toHaveCount(0);
+  expect(await adsConversions(page)).toEqual([]);
 });
 
 test("SV quick amounts preserve the previously verified donor anchors", async ({ page }) => {

@@ -387,6 +387,8 @@ VITE_GIVEBUTTER_CAMPAIGN=example-campaign
 # Opcional: reemplace ambos valores con IDs numéricos reales y distintos, u omita ambos.
 # VITE_GIVEBUTTER_TITHE_FUND_ID=<id-real-fondo-diezmo>
 # VITE_GIVEBUTTER_OFFERING_FUND_ID=<id-real-fondo-ofrenda>
+# Opcional: la conversión de Google Ads que reporta una entrega confirmada, u omítala.
+# VITE_GOOGLE_ADS_DONATION_SEND_TO=AW-<id-de-conversion>/<etiqueta-de-conversion>
 DIEZMOSSV_APP_ORIGIN=https://staging.example.invalid
 DIEZMOSSV_DONOR_LOGO_FILE=/ruta/privada/absoluta/logo.png
 ```
@@ -407,6 +409,18 @@ mapea a `VITE_GIVEBUTTER_TITHE_FUND_ID` y Ofrenda a `VITE_GIVEBUTTER_OFFERING_FU
 rechaza un par incompleto, vacío, no numérico, parecido a un marcador o duplicado. Son identificadores
 públicos de enrutamiento que solo entran al navegador después de la validación; nunca los adivine a partir
 del nombre de la campaña.
+
+La conversión de donación de Google Ads también es opcional. Defina `VITE_GOOGLE_ADS_DONATION_SEND_TO` con
+el destino `AW-<ID de conversión>/<etiqueta>` de una acción de conversión de Google Ads, y el navegador
+reporta cada entrega que el servidor confirma (Wompi, n1co y Stripe; la alternativa Givebutter termina en
+Givebutter y no se reporta). La aplicación nunca carga la etiqueta de Google: la sirve el despliegue (por
+ejemplo, con la puerta de enlace de etiquetas de Google de Cloudflare), y sin la etiqueta el evento en cola
+no llega a ningún lado. El evento lleva el monto en USD, un SHA-256 truncado del ID de la intención o de la
+Checkout Session como `transaction_id` (nunca el ID mismo, que abre las páginas de la entrega) y la dirección
+de la página sin su consulta. Primero van los valores predeterminados de consentimiento: sin almacenamiento
+publicitario en el EEE, el Reino Unido y Suiza, y sin personalización ni Analytics en ningún lugar. No hay
+`gtag('config')`, de modo que los demás destinos de la misma etiqueta de Google no envían nada. El build
+privado rechaza cualquier otro valor; omita la clave y el navegador no reporta nada.
 
 ```bash
 export DIEZMOSSV_STAGING_DEPLOY_CONFIG=/ruta/privada/absoluta/staging.env
@@ -640,7 +654,7 @@ configuración privada seleccionada y se duplican por ambiente de Wrangler:
 
 **Frontera de tiempo de build.** La envoltura vinculada al ambiente
 `npm run build:private -- --env staging|production` valida el archivo externo de release/marca e
-inyecta únicamente el slug público `VITE_GIVEBUTTER_CAMPAIGN` usado por la alternativa elegida por el donante. Las claves, IDs de configuración, identidad legal y
+inyecta únicamente valores públicos: el slug `VITE_GIVEBUTTER_CAMPAIGN` usado por la alternativa elegida por el donante, sus IDs de fondo opcionales y el destino de conversión opcional `VITE_GOOGLE_ADS_DONATION_SEND_TO`. Las claves, IDs de configuración, identidad legal y
 política BNPL de Stripe son configuración de runtime del Worker. Solo la clave publicable se devuelve
 al navegador, junto con una sesión de Embedded Checkout creada; la clave restringida y el secreto del webhook
 nunca salen del Worker. Colocar cualquiera en un valor `VITE_*` está prohibido porque fijaría el ambiente

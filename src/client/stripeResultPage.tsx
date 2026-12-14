@@ -18,6 +18,7 @@ import {
 } from "./donation";
 import { DonorBrandingLogo, DonarSupport } from "./donarPage";
 import { markDonorBrandingSettled } from "./donorReady";
+import { reportDonationConversion } from "./adsConversion";
 import { userFacingErrorMessage } from "./displayText";
 import { formatCents } from "../shared/money";
 
@@ -149,6 +150,12 @@ export function StripeResultPage() {
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [sessionId]);
+
+  useEffect(() => {
+    if (sessionId && view.kind === "snapshot" && view.value.status === "PAID") {
+      void reportDonationConversion({ amount: view.value.amountCents / 100, reference: sessionId });
+    }
+  }, [sessionId, view]);
 
   async function openRecurringManagement() {
     if (!sessionId || openingPortal) return;

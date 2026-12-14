@@ -1,4 +1,5 @@
 import { markDonorBrandingSettled } from "./donorReady";
+import { reportDonationConversion } from "./adsConversion";
 import svFlag from "./assets/sv-flag.svg";
 import { GIVEBUTTER_ICON_DATA_URI } from "./assets/givebutterIcon";
 import { N1CO_ICON_DATA_URI } from "./assets/n1coIcon";
@@ -704,6 +705,13 @@ export function DonarPage() {
     const target = usProvider === "givebutter" ? givebutterFallbackRef.current : stripeIntroRef.current;
     target?.focus();
   }, [usProvider]);
+
+  // Every route into thanks follows the server's word that the gift was received.
+  useEffect(() => {
+    if (stage === "thanks" && intent) {
+      void reportDonationConversion({ amount: Number.parseFloat(form.amount), reference: intent.intentId });
+    }
+  }, [stage, intent, form.amount]);
 
   // Listen for the thank-you page's postMessage (fired when it runs inside the
   // widget iframe modal) so we can swap to the thank-you state directly.
@@ -1801,12 +1809,21 @@ export function DonarGraciasPage() {
   }, [display.identificadorEnlaceComercio]);
 
   useEffect(() => {
-    if (verification === "verified" && window.parent !== window) {
-      // Parent and child share the origin; scope the message to it so an unexpected
-      // intermediate frame never receives the completion signal.
-      window.parent.postMessage(DONAR_COMPLETED_MESSAGE, window.location.origin);
+    if (verification !== "verified") {
+      return;
     }
-  }, [verification]);
+    if (window.parent !== window) {
+      // Parent and child share the origin; scope the message to it so an unexpected
+      // intermediate frame never receives the completion signal. The parent reports
+      // the gift.
+      window.parent.postMessage(DONAR_COMPLETED_MESSAGE, window.location.origin);
+      return;
+    }
+    void reportDonationConversion({
+      amount: Number.parseFloat(display.monto),
+      reference: display.identificadorEnlaceComercio
+    });
+  }, [verification, display]);
 
   if (verification === "verified") return <DonarThankYou supportEmail={supportEmail} />;
   return <DonarGraciasNeutral checking={verification === "checking"} supportEmail={supportEmail} />;

@@ -638,6 +638,7 @@ function runtimeConfig(origin: string, options: {
     },
     campaign: "campaign-fixture",
     givebutterFunds: null,
+    googleAdsDonationSendTo: null,
     origin,
     donorLogo: {
       path: "/private-fixture/logo.png",

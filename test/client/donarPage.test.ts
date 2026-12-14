@@ -597,7 +597,9 @@ describe("donar thank-you page", () => {
     expect(graciasBlock).toContain("result.paid");
     expect(graciasBlock).toContain('result.status === "COMPLETED"');
     expect(graciasBlock).toContain('verification === "verified"');
-    expect(graciasBlock).not.toContain("display.monto");
+    // The redirect's monto never reaches the screen. Once the server confirms the gift,
+    // it is only the value reported to Google Ads.
+    expect(graciasBlock.replace(/reportDonationConversion\(\{[^}]*\}\)/, "")).not.toContain("display.monto");
     expect(graciasBlock).not.toContain("<DonarThankYou monto=");
   });
 });
