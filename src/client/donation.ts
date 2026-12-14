@@ -82,6 +82,20 @@ export const STRIPE_FREQ_ONCE_LABEL = "Única";
 export const STRIPE_FREQ_MONTHLY_LABEL = "Mensual";
 export const STRIPE_CANCELED_MESSAGE =
   "Su entrega no se completó. Puede revisar los datos e intentarlo de nuevo cuando desee.";
+// The line under Única | Mensual on the U.S. Paso 1, always visible. With Única it
+// invites the donor to Mensual; with Mensual it says when the gift is delivered and
+// that the donor ends it, so the terms are read before the Stripe form opens.
+export function stripeFrequencyNote(input: { monthly: boolean; giftType: StripeGiftType }): string {
+  const tithe = input.giftType === "TITHE";
+  if (input.monthly) {
+    return tithe
+      ? "Su diezmo se entregará hoy y cada mes en esta fecha, hasta que usted lo cancele."
+      : "Su ofrenda se entregará hoy y cada mes en esta fecha, hasta que usted la cancele.";
+  }
+  return tithe
+    ? `¿Diezma cada mes? Elija ${STRIPE_FREQ_MONTHLY_LABEL} y su diezmo se entregará cada mes, hasta que usted lo cancele.`
+    : `¿Desea ofrendar cada mes? Elija ${STRIPE_FREQ_MONTHLY_LABEL} y su ofrenda se entregará cada mes, hasta que usted la cancele.`;
+}
 export const STRIPE_RESULT_POLL_INTERVAL_MS = 5_000;
 export const STRIPE_RESULT_POLL_TIMEOUT_MS = 3 * 60 * 1_000;
 
