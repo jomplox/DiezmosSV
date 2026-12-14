@@ -87,3 +87,65 @@ describe("Google Ads donation conversion", () => {
     expect(windowStub.dataLayer ?? []).toEqual([]);
   });
 });
+
+describe("Google Ads click from an ad that links straight here", () => {
+  const CLICK_ID = "Cj0KCQiA_test-Click_1";
+  const LANDED_AT_MS = 1_797_283_100_000;
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  async function landOn(search: string, trace: string | Error) {
+    const cookies: string[] = [];
+    vi.stubGlobal("window", {
+      location: { origin: "https://donaciones.example.org", pathname: "/", search, protocol: "https:" }
+    });
+    vi.stubGlobal("document", {
+      set cookie(value: string) {
+        cookies.push(value);
+      }
+    });
+    const lookup = vi.fn(async () => {
+      if (trace instanceof Error) {
+        throw trace;
+      }
+      return new Response(trace);
+    });
+    vi.stubGlobal("fetch", lookup);
+    vi.spyOn(Date, "now").mockReturnValue(LANDED_AT_MS);
+    vi.resetModules();
+    const { keepAdClick } = await import("../../src/client/adsConversion");
+    await keepAdClick();
+    return { cookies, lookup };
+  }
+
+  it("keeps the click in gtag's cookie once the edge places the visitor outside the consent regions", async () => {
+    vi.stubEnv("VITE_GOOGLE_ADS_DONATION_SEND_TO", SEND_TO);
+
+    const { cookies, lookup } = await landOn(`?ruta=eeuu&gclid=${CLICK_ID}`, "fl=1f1\nloc=US\ntls=TLSv1.3\n");
+
+    expect(lookup).toHaveBeenCalledWith("/cdn-cgi/trace", { credentials: "omit", cache: "no-store" });
+    expect(cookies).toEqual([
+      `_gcl_aw=GCL.1797283100.${CLICK_ID}; Path=/; Max-Age=7776000; SameSite=Lax; Secure`
+    ]);
+  });
+
+  it.each([
+    ["the visitor is in the EEA", SEND_TO, `?gclid=${CLICK_ID}`, "loc=ES\n", true],
+    ["the edge can't place the visitor", SEND_TO, `?gclid=${CLICK_ID}`, "loc=XX\n", true],
+    ["the edge doesn't answer", SEND_TO, `?gclid=${CLICK_ID}`, new TypeError("Failed to fetch"), true],
+    ["the address carries no click", SEND_TO, "?ruta=eeuu", "loc=US\n", false],
+    ["the click ID would end the cookie early", SEND_TO, "?gclid=abc%3B%20Domain%3Dexample.org", "loc=US\n", false],
+    ["no conversion target is configured", "", `?gclid=${CLICK_ID}`, "loc=US\n", false]
+  ] as const)("stores nothing when %s", async (_case, sendTo, search, trace, looksUpCountry) => {
+    vi.stubEnv("VITE_GOOGLE_ADS_DONATION_SEND_TO", sendTo);
+
+    const { cookies, lookup } = await landOn(search, trace);
+
+    expect(cookies).toEqual([]);
+    expect(lookup).toHaveBeenCalledTimes(looksUpCountry ? 1 : 0);
+  });
+});

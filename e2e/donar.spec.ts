@@ -2358,6 +2358,18 @@ test("thank-you page shows the webhook-driven CDE copy after server verification
   expect(JSON.stringify(conversion)).not.toContain("di_verified");
 });
 
+test("an ad that links straight to the donor page keeps its click for the gift's conversion", async ({ page, context }) => {
+  // The country comes from the Cloudflare edge, which the local worker doesn't have.
+  await page.route("**/cdn-cgi/trace", (route) =>
+    route.fulfill({ status: 200, contentType: "text/plain", body: "loc=US\n" })
+  );
+  await page.goto("/?ruta=eeuu&gclid=e2eAdClick_1");
+
+  await expect
+    .poll(async () => (await context.cookies()).find((cookie) => cookie.name === "_gcl_aw")?.value)
+    .toMatch(/^GCL\.\d{10}\.e2eAdClick_1$/);
+});
+
 test("thank-you page reports no gift to Google Ads before the server confirms it", async ({ page }) => {
   let statusReads = 0;
   await page.route("**/api/donations/intent/di_unconfirmed/status", (route) => {

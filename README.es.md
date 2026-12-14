@@ -419,8 +419,12 @@ no llega a ningún lado. El evento lleva el monto en USD, un SHA-256 truncado de
 Checkout Session como `transaction_id` (nunca el ID mismo, que abre las páginas de la entrega) y la dirección
 de la página sin su consulta. Primero van los valores predeterminados de consentimiento: sin almacenamiento
 publicitario en el EEE, el Reino Unido y Suiza, y sin personalización ni Analytics en ningún lugar. No hay
-`gtag('config')`, de modo que los demás destinos de la misma etiqueta de Google no envían nada. El build
-privado rechaza cualquier otro valor; omita la clave y el navegador no reporta nada.
+`gtag('config')`, de modo que los demás destinos de la misma etiqueta de Google no envían nada. Sin esa
+llamada, la etiqueta tampoco guarda el clic de un anuncio; por eso, cuando un anuncio enlaza directamente a
+la aplicación, esta guarda el `gclid` en la cookie `_gcl_aw` de gtag durante 90 días, una vez que
+`/cdn-cgi/trace` del borde de Cloudflare ubica al visitante fuera de esas regiones de consentimiento; sin
+respuesta, no guarda nada. El build privado rechaza cualquier otro valor; omita la clave y el navegador no
+reporta ni guarda nada.
 
 ```bash
 export DIEZMOSSV_STAGING_DEPLOY_CONFIG=/ruta/privada/absoluta/staging.env
