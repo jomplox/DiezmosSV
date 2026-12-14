@@ -71,6 +71,7 @@ import {
   givebutterEmbedUrl,
   givebutterHostedUrl,
   stripeCheckoutBody,
+  stripeFrequencyNote,
   stripeIntroSegments,
   graciasDisplayFromSearch,
   isUsDonation,
@@ -1174,7 +1175,7 @@ export function DonarPage() {
                     <span>{STRIPE_GIFT_TYPE_OFFERING_LABEL}</span>
                   </label>
                 </div>
-                <div className="donar-segment" role="radiogroup" aria-label={STRIPE_MONTHLY_LABEL}>
+                <div className="donar-segment" role="radiogroup" aria-label={STRIPE_MONTHLY_LABEL} aria-describedby="donar-frequency-note">
                 <label className={monthly ? "donar-segment-option" : "donar-segment-option active"}>
                   <input type="radio" name="donar-frequency" value="once" checked={!monthly} onChange={() => setMonthly(false)} />
                   <span>{STRIPE_FREQ_ONCE_LABEL}</span>
@@ -1184,7 +1185,12 @@ export function DonarPage() {
                   <span>{STRIPE_FREQ_MONTHLY_LABEL}</span>
                 </label>
                 </div>
-                {monthly && <p className="donar-stripe-monthly-note">Su entrega se realizará cada mes hasta que usted la cancele.</p>}
+                {/* Always visible: with Única it invites the donor to Mensual, with
+                    Mensual it states the terms. It describes the group for a screen
+                    reader and is announced politely when the donor's choice changes it. */}
+                <p id="donar-frequency-note" className="donar-stripe-monthly-note" aria-live="polite">
+                  {stripeFrequencyNote({ monthly, giftType: stripeGiftType })}
+                </p>
               </>
             ) : (
               <div
@@ -1268,7 +1274,9 @@ export function DonarPage() {
               </p>
             )}
             <button className="primary" type="submit">
-              {usDonation ? stripeGiftType === "TITHE" ? "Continuar con su diezmo" : "Continuar con su ofrenda" : DONAR_CONTINUE_LABEL}
+              {usDonation
+                ? `${stripeGiftType === "TITHE" ? "Continuar con su diezmo" : "Continuar con su ofrenda"}${monthly ? " mensual" : ""}`
+                : DONAR_CONTINUE_LABEL}
             </button>
           </form>
         )}

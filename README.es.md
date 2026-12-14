@@ -868,7 +868,10 @@ el PDF imprime el complemento + el nombre del país en lugar de las etiquetas de
 **EE. UU.**, o marca "Resido en el extranjero" y selecciona Estados Unidos (`US`), desaparecen los
 campos fiscales salvadoreños. El donante elige explícitamente **Tipo de entrega** (**Diezmo** u
 **Ofrenda**) y **Frecuencia** (**Única** o **Mensual**), revisa el monto y continúa al formulario Stripe
-Embedded Checkout en español dentro de la cuenta 501(c)(3) estadounidense conectada. El Worker crea una
+Embedded Checkout en español dentro de la cuenta 501(c)(3) estadounidense conectada. **Única** queda
+preseleccionada y bajo el selector de frecuencia siempre hay una línea visible: con **Única** invita al
+donante a **Mensual**; con **Mensual** indica que la entrega se realiza hoy y cada mes en esa fecha hasta que
+el donante la cancele, y el botón para continuar nombra la entrega mensual. El Worker crea una
 Checkout Session idempotente para esa selección y la verifica de nuevo mediante webhooks firmados; la página
 de resultado lee el estado durable de D1, no el regreso del navegador. Un contribuyente estadounidense
 necesita un acuse de EE. UU., no un CDE salvadoreño, por lo que este carril **nunca toca Wompi,

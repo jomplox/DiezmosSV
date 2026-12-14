@@ -832,7 +832,10 @@ the complemento + country name instead of the placeholder catalog labels.
 "Resido en el extranjero" and selects Estados Unidos (`US`), the Salvadoran fiscal fields collapse.
 The donor explicitly chooses **Tipo de entrega** (**Diezmo** or **Ofrenda**) and **Frecuencia** (**Única** or
 **Mensual**) before reviewing the amount and continuing to Stripe's Spanish Embedded Checkout form inside
-the page on the connected US 501(c)(3) account. The Worker creates one idempotent Checkout Session for that
+the page on the connected US 501(c)(3) account. **Única** stays preselected, and a line under the frequency
+switch is always visible: with **Única** it invites the donor to **Mensual**; with **Mensual** it states that
+the gift is delivered today and every month on that date until the donor cancels it, and the continue button
+names the monthly gift. The Worker creates one idempotent Checkout Session for that
 selection and verifies it again through signed Stripe webhooks; the result page reads durable D1 state instead
 of trusting a browser return. A US taxpayer needs a US acknowledgment, not a Salvadoran CDE, so this lane
 **never touches Wompi, `donation_intents`, or the CDE pipeline**.

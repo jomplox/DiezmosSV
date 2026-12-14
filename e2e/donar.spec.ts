@@ -1261,24 +1261,44 @@ test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", as
   await expect(page.getByText("Paso 1 de 2")).toBeVisible();
   await expect(page.getByRole("radiogroup", { name: "Tipo de entrega" })).toBeVisible();
   await expect(page.getByRole("radio", { name: "Diezmo" })).toBeChecked();
-  await page.getByRole("radio", { name: "Ofrenda" }).check();
   await expect(page.getByRole("radiogroup", { name: "Frecuencia de la entrega" })).toBeVisible();
   await expect(page.getByRole("radio", { name: "Única" })).toBeChecked();
+  // Única stays preselected. The line under the switch invites the donor to Mensual
+  // in the words of the selected gift before anything is chosen.
+  await expect(
+    page.getByText("¿Diezma cada mes? Elija Mensual y su diezmo se entregará cada mes, hasta que usted lo cancele.")
+  ).toBeVisible();
+  await page.getByRole("radio", { name: "Ofrenda" }).check();
+  await expect(
+    page.getByText("¿Desea ofrendar cada mes? Elija Mensual y su ofrenda se entregará cada mes, hasta que usted la cancele.")
+  ).toBeVisible();
   await page.getByRole("radio", { name: "Mensual" }).check();
-  await expect(page.getByText("Su entrega se realizará cada mes hasta que usted la cancele.")).toBeVisible();
+  // Choosing Mensual replaces the invitation with when the gift is delivered and who
+  // ends it, announced politely because the donor has just changed the terms.
+  const monthlyTerms = page.getByText(
+    "Su ofrenda se entregará hoy y cada mes en esta fecha, hasta que usted la cancele."
+  );
+  await expect(monthlyTerms).toBeVisible();
+  await expect(monthlyTerms).toHaveAttribute("aria-live", "polite");
+  // A screen-reader donor entering the frequency group hears the same terms.
+  await expect(page.getByRole("radiogroup", { name: "Frecuencia de la entrega" })).toHaveAccessibleDescription(
+    "Su ofrenda se entregará hoy y cada mes en esta fecha, hasta que usted la cancele."
+  );
+  await expect(page.getByText(/Elija Mensual/)).toHaveCount(0);
   await expect(page.getByLabel("Monto")).not.toBeFocused();
 
   // The extranjero mechanics and SV fields are skipped entirely.
   await expect(page.getByLabel("Resido en el extranjero")).toHaveCount(0);
   await expect(page.getByLabel("Número de documento")).toHaveCount(0);
   await expect(page.getByLabel("Departamento")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Continuar con su ofrenda" })).toBeVisible();
+  // The button names the monthly gift, so the donor confirms the frequency again.
+  await expect(page.getByRole("button", { name: "Continuar con su ofrenda mensual", exact: true })).toBeVisible();
 
   // A quick-amount chip fills the shared hero input.
   await expect(page.getByRole("button", { name: "$25", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "$100", exact: true }).click();
   await expect(page.getByLabel("Monto")).toHaveValue("100.00");
-  await page.getByRole("button", { name: "Continuar con su ofrenda", exact: true }).click();
+  await page.getByRole("button", { name: "Continuar con su ofrenda mensual", exact: true }).click();
 
   // Paso 2 reviews the choice and immediately prepares the in-page Stripe form.
   await expect(page.getByText("Paso 2 de 2")).toBeVisible();
@@ -1312,7 +1332,7 @@ test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", as
   await expect(page.getByLabel("Monto")).toHaveValue("100.00");
   await expect(page.getByRole("radio", { name: "Ofrenda" })).toBeChecked();
   await expect(page.getByRole("radio", { name: "Mensual" })).toBeChecked();
-  await page.getByRole("button", { name: "Continuar con su ofrenda", exact: true }).click();
+  await page.getByRole("button", { name: "Continuar con su ofrenda mensual", exact: true }).click();
 
   // A transport failure and its indeterminate hold remain on Paso 2; every
   // controlled retry reuses the exact UUID until Stripe resolves the same key.
@@ -1326,7 +1346,7 @@ test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", as
   await expect(page.getByRole("button", { name: "Editar" })).toBeVisible();
   await page.getByRole("button", { name: "Editar" }).click();
   await expect(page.getByText("Paso 1 de 2")).toBeVisible();
-  await page.getByRole("button", { name: "Continuar con su ofrenda", exact: true }).click();
+  await page.getByRole("button", { name: "Continuar con su ofrenda mensual", exact: true }).click();
 
   // Local mock mode preserves the Stripe-hosted boundary without pretending to
   // expose a hand-maintained subset of wallets, fields, or payment methods.
