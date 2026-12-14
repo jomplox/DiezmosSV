@@ -16,6 +16,7 @@ export interface PrivateDeployConfig {
   };
   campaign: string;
   givebutterFunds: { tithe: string; offering: string } | null;
+  googleAdsDonationSendTo: string | null;
   origin: string;
   donorLogo: {
     path: string;

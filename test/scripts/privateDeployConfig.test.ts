@@ -45,6 +45,7 @@ describe("private deployment configuration", () => {
       githubRepository: "jomplox/DiezmosSV",
       campaign: "campaign-fixture",
       givebutterFunds: null,
+      googleAdsDonationSendTo: null,
       origin: "https://staging.example.invalid",
       resourceManifest: {
         accountId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -84,6 +85,40 @@ describe("private deployment configuration", () => {
     const givebutterFunds: { tithe: string; offering: string } | null = config.givebutterFunds;
 
     expect(givebutterFunds).toEqual({ tithe: "731902", offering: "842013" });
+  });
+
+  it("loads an optional Google Ads donation conversion target", () => {
+    const fixture = deploymentFixture();
+    writeFileSync(
+      fixture.configPath,
+      `${fixture.configContents}VITE_GOOGLE_ADS_DONATION_SEND_TO=AW-123456789/AbCdEfGhIj_kl-mn\n`,
+      { mode: 0o600 }
+    );
+
+    expect(
+      loadPrivateDeployConfig({
+        target: "staging",
+        env: { DIEZMOSSV_DEPLOY_CONFIG: fixture.configPath },
+        repositoryRoot: fixture.repositoryRoot
+      }).googleAdsDonationSendTo
+    ).toBe("AW-123456789/AbCdEfGhIj_kl-mn");
+  });
+
+  it.each([
+    ["an empty value", "VITE_GOOGLE_ADS_DONATION_SEND_TO=\n"],
+    ["an Analytics measurement ID", "VITE_GOOGLE_ADS_DONATION_SEND_TO=G-ABCDEFGHIJ\n"],
+    ["a conversion ID without its label", "VITE_GOOGLE_ADS_DONATION_SEND_TO=AW-123456789\n"]
+  ])("rejects a Google Ads donation conversion target with %s", (_case, setting) => {
+    const fixture = deploymentFixture();
+    writeFileSync(fixture.configPath, `${fixture.configContents}${setting}`, { mode: 0o600 });
+
+    expect(() =>
+      loadPrivateDeployConfig({
+        target: "staging",
+        env: { DIEZMOSSV_DEPLOY_CONFIG: fixture.configPath },
+        repositoryRoot: fixture.repositoryRoot
+      })
+    ).toThrow(/VITE_GOOGLE_ADS_DONATION_SEND_TO must be a Google Ads conversion target/);
   });
 
   it.each([

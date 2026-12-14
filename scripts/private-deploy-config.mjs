@@ -24,6 +24,8 @@ const GIVEBUTTER_PLACEHOLDER_FUND_IDS = new Set([
   "12345678",
   "123456789"
 ]);
+const GOOGLE_ADS_DONATION_KEY = "VITE_GOOGLE_ADS_DONATION_SEND_TO";
+const GOOGLE_ADS_SEND_TO_PATTERN = /^AW-[0-9]{6,15}\/[A-Za-z0-9_-]{8,64}$/;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
 
@@ -70,6 +72,7 @@ export function loadPrivateDeployConfig({
     environment: { VITE_GIVEBUTTER_CAMPAIGN: campaign }
   });
   const givebutterFunds = optionalGivebutterFunds(parsed);
+  const googleAdsDonationSendTo = optionalGoogleAdsDonationSendTo(parsed);
 
   const originValue = requiredValue(parsed, "DIEZMOSSV_APP_ORIGIN", "deploy config");
   const origin = validatedOrigin(originValue);
@@ -101,6 +104,7 @@ export function loadPrivateDeployConfig({
     resourceManifest,
     campaign,
     givebutterFunds,
+    googleAdsDonationSendTo,
     origin,
     donorLogo: {
       path: resolvedLogo,
@@ -209,6 +213,21 @@ function optionalGivebutterFunds(parsed) {
     );
   }
   return { tithe, offering };
+}
+
+// The conversion a confirmed gift reports to Google Ads. Optional: without it the
+// browser reports nothing.
+function optionalGoogleAdsDonationSendTo(parsed) {
+  if (!Object.hasOwn(parsed, GOOGLE_ADS_DONATION_KEY)) {
+    return null;
+  }
+  const sendTo = parsed[GOOGLE_ADS_DONATION_KEY]?.trim() ?? "";
+  if (!GOOGLE_ADS_SEND_TO_PATTERN.test(sendTo)) {
+    throw sanitizedError(
+      `The private deploy config setting ${GOOGLE_ADS_DONATION_KEY} must be a Google Ads conversion target (AW-<conversion ID>/<label>) or be omitted`
+    );
+  }
+  return sendTo;
 }
 
 export function loadOperatorCredentials({
