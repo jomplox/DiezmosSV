@@ -240,6 +240,47 @@ describe("static bootstrap shell", () => {
     expect(mainSource).toContain('document.getElementById("app-bootstrap")?.remove()');
     expect(mainSource).toContain("<BootstrappedApp />");
   });
+
+  // Safari's Adaptive Dark Mode auto-darkens any page that declares no color scheme,
+  // and it left the configured donor logo black on a darkened card. The donor routes
+  // declare "light dark" before first paint and ship their own dark palette; the
+  // admin keeps declaring nothing.
+  function runBootstrapScript(pathname: string) {
+    const script = indexSource.slice(
+      indexSource.indexOf("<script>") + "<script>".length,
+      indexSource.indexOf("</script>")
+    );
+    const attributes = new Map<string, string>();
+    const appended: Array<{ name: string; content: string }> = [];
+    const document = {
+      documentElement: {
+        setAttribute: (name: string, value: string) => attributes.set(name, value),
+        getAttribute: (name: string) => attributes.get(name) ?? null
+      },
+      head: { appendChild: (element: { name: string; content: string }) => appended.push(element) },
+      createElement: () => ({ name: "", content: "" })
+    };
+    new Function("document", "window", script)(document, { location: { pathname } });
+    return appended.filter((element) => element.name === "color-scheme").map((element) => element.content);
+  }
+
+  it("declares light and dark color schemes on the donor routes only", () => {
+    expect(runBootstrapScript("/")).toEqual(["light dark"]);
+    expect(runBootstrapScript("/donar")).toEqual(["light dark"]);
+    expect(runBootstrapScript("/donar/gracias")).toEqual(["light dark"]);
+    expect(runBootstrapScript("/donar/stripe/resultado")).toEqual(["light dark"]);
+    expect(runBootstrapScript("/admin")).toEqual([]);
+  });
+
+  it("ships a dark donor palette that shows the configured logo as a light mark", () => {
+    const darkStart = stylesSource.indexOf("@media (prefers-color-scheme: dark)");
+    expect(darkStart).toBeGreaterThan(-1);
+    const darkBlock = stylesSource.slice(darkStart);
+    expect(darkBlock).toMatch(
+      /html\[data-bootstrap-route="donor"\]\s+img\.donar-logo\s*\{\s*filter:\s*brightness\(0\)\s+invert\(1\);/
+    );
+    expect(darkBlock).toMatch(/html\[data-bootstrap-route="donor"\]\s+\.donar-card\s*\{\s*background:/);
+  });
 });
 
 describe("BrandingEditor edits the support email (source contract)", () => {
