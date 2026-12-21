@@ -649,6 +649,29 @@ describe("DTE builders", () => {
     expect(tipo).toEqual({ campo: "TipoAportacion", etiqueta: "Tipo", valor: "Ofrenda" });
   });
 
+  it("names the gift purpose on its own apéndice line, right after the Tipo", () => {
+    const document = buildCdeDocument(wompiSample as WompiWebhook, emisorConfig, {
+      sequence: 1,
+      issuedAt: new Date("2026-06-02T14:05:20.742-06:00"),
+      donorOverride: {
+        tipoDocumento: "13",
+        numDocumento: "10000002-7",
+        nombre: "Ana Donante",
+        correo: "ana@example.org",
+        telefono: null,
+        direccion: { departamento: "05", municipio: "24", distrito: "01", complemento: "Calle Donante 123" },
+        giftType: "OFRENDA",
+        giftPurpose: "Campaña de ejemplo"
+      }
+    }) as Record<string, any>;
+
+    expect(document.apendice.slice(-2)).toEqual([
+      { campo: "TipoAportacion", etiqueta: "Tipo", valor: "Ofrenda" },
+      { campo: "DestinoAportacion", etiqueta: "Destino", valor: "Campaña de ejemplo" }
+    ]);
+    expect(document.cuerpoDocumento[0].descripcion).toBe("DONACIÓN");
+  });
+
   it("omits the TipoAportacion apéndice line when the intent carries no gift type", () => {
     const document = buildCdeDocument(wompiSample as WompiWebhook, emisorConfig, {
       sequence: 1,
@@ -664,6 +687,7 @@ describe("DTE builders", () => {
     }) as Record<string, any>;
 
     expect(document.apendice.find((entry: any) => entry.campo === "TipoAportacion")).toBeUndefined();
+    expect(document.apendice.find((entry: any) => entry.campo === "DestinoAportacion")).toBeUndefined();
   });
 
   it("marks the receptor non-domiciled with the override país for foreign-donor intents", () => {

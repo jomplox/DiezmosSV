@@ -255,7 +255,7 @@ describe("fiscal correction candidates", () => {
     } as WompiWebhook;
     const corrected = buildCorrectedWompiCandidate({
       payload,
-      intent: donationIntent(),
+      intent: donationIntent({ gift_purpose: "Campaña de ejemplo" }),
       correction: validCorrection({ nombre: "Receptor Corregido" }),
       config: emisorConfig,
       environment: "00",
@@ -270,6 +270,11 @@ describe("fiscal correction candidates", () => {
       campo: "TipoAportacion",
       etiqueta: "Tipo",
       valor: "Ofrenda"
+    });
+    expect(corrected.apendice).toContainEqual({
+      campo: "DestinoAportacion",
+      etiqueta: "Destino",
+      valor: "Campaña de ejemplo"
     });
   });
 

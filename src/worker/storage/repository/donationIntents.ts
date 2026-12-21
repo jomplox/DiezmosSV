@@ -34,6 +34,7 @@ export interface CreateDonationIntentInput {
   donorPais: string | null;
   // Diezmo/Ofrenda (SV flow only); null for legacy and US paths.
   giftType: DonationGiftType | null;
+  giftPurpose?: string | null;
   clientIp: string | null;
   expiresAt: string;
   datosTokenHash: string | null;
@@ -64,8 +65,8 @@ export async function createDonationIntent(
       `INSERT INTO donation_intents (
           id, status, amount_cents, donor_name, donor_document_type, donor_document, donor_email, donor_phone,
           direccion_departamento, direccion_municipio, direccion_distrito, direccion_complemento, donor_pais, client_ip, expires_at, gift_type,
-          datos_token_hash, provider_creation_claim_id
-        ) VALUES (?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          datos_token_hash, provider_creation_claim_id, gift_purpose
+        ) VALUES (?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       input.id,
@@ -84,7 +85,8 @@ export async function createDonationIntent(
       input.expiresAt,
       input.giftType,
       input.datosTokenHash,
-      input.providerCreationClaimId
+      input.providerCreationClaimId,
+      input.giftPurpose ?? null
     )
     .run();
   const record = await host.getDonationIntent(input.id);

@@ -599,6 +599,47 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
     }
   });
 
+  it("names the gift purpose in the receipt PDF and email, and again after a refund", async () => {
+    database.prepare(
+      "UPDATE stripe_checkout_sessions SET gift_purpose = 'Campaña de ejemplo' WHERE id = 'stripe_checkout_fixture'"
+    ).run();
+    const emailSend = vi.fn().mockResolvedValue({ messageId: "purpose-provider" });
+    const configuredEnv: Env = {
+      ...workerEnv,
+      MOCK_EXTERNAL_SERVICES: "false",
+      EMAIL_FROM: "sender@example.org",
+      EMAIL: { send: emailSend } as unknown as SendEmail
+    };
+
+    await expect(deliverNextStripeAcknowledgment(configuredEnv, repo, {
+      now: "2026-08-10T12:01:00.000Z"
+    })).resolves.toMatchObject({ outcome: "SENT" });
+    await repo.applyStripeRefund({
+      stripePaymentIntentId: "pi_fixture",
+      refundedAmountCents: 1000,
+      now: "2026-08-10T12:02:00.000Z"
+    });
+    await expect(deliverNextStripeAcknowledgment(configuredEnv, repo, {
+      now: "2026-08-10T12:03:00.000Z"
+    })).resolves.toMatchObject({ outcome: "SENT" });
+
+    expect(emailSend).toHaveBeenCalledTimes(2);
+    for (const [message] of emailSend.mock.calls as Array<[{
+      text: string;
+      html: string;
+      attachments: Array<{ content: Uint8Array }>;
+    }]>) {
+      expect(message.text).toContain("Diezmo · Campaña de ejemplo");
+      expect(message.html).toContain("Diezmo · Campaña de ejemplo");
+      const directory = mkdtempSync(join(tmpdir(), "stripe-ack-purpose-"));
+      directories.push(directory);
+      const pdfPath = join(directory, "acknowledgment.pdf");
+      writeFileSync(pdfPath, message.attachments[0]!.content);
+      expect(execFileSync("pdftotext", ["-layout", pdfPath, "-"], { encoding: "utf8" }))
+        .toMatch(/DONATION PURPOSE:\s+Campaña de ejemplo/);
+    }
+  });
+
   it("claims, dispatches, and finalizes one acknowledgment idempotently", async () => {
     expect(await deliverNextStripeAcknowledgment(workerEnv, repo, {
       now: "2026-08-10T12:01:00.000Z"

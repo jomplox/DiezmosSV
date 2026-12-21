@@ -10,8 +10,8 @@ import {
 import type { StripeGiftFrequency, StripeGiftType } from "../storage/repository/stripeDonations";
 import { sha256Hex, utf8Bytes } from "../utils/encoding";
 
-const MIN_AMOUNT_CENTS = 100;
-const MAX_AMOUNT_CENTS = 500_000;
+export const MIN_AMOUNT_CENTS = 100;
+export const MAX_AMOUNT_CENTS = 2_500_000;
 const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EIN_PATTERN = /^\d{2}-\d{7}$/;
 
@@ -106,7 +106,7 @@ export function validateStripeCheckoutInput(body: unknown): ValidatedStripeCheck
   ) {
     throw new StripeDonationValidationError(
       "invalid_amount",
-      "El monto debe estar entre $1.00 y $5,000.00."
+      "El monto debe estar entre $1.00 y $25,000.00."
     );
   }
   const frequency = body.frequency === "once"
@@ -152,6 +152,7 @@ export function buildStripeCheckoutSessionParams(input: {
   amountCents: number;
   frequency: StripeGiftFrequency;
   giftType: Exclude<StripeGiftType, "UNSPECIFIED">;
+  giftPurpose?: string | null;
   organizationName: string;
   appOrigin: string;
   paymentMethodConfigurationId: string;
@@ -165,12 +166,13 @@ export function buildStripeCheckoutSessionParams(input: {
     gift_type: input.giftType === "TITHE" ? "tithe" : "offering",
     lane: "eeuu_501c3"
   };
+  const description = input.frequency === "MONTHLY" ? "Entrega mensual" : "Entrega única";
   const priceData: Stripe.Checkout.SessionCreateParams.LineItem.PriceData = {
     currency: "usd",
     unit_amount: input.amountCents,
     product_data: {
       name: `Donación a ${cleanOrganizationName(input.organizationName)}`,
-      description: input.frequency === "MONTHLY" ? "Entrega mensual" : "Entrega única"
+      description: input.giftPurpose ? `${description} · ${input.giftPurpose}` : description
     }
   };
   if (input.frequency === "MONTHLY") {

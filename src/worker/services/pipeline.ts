@@ -1863,7 +1863,8 @@ function donorOverrideFromIntent(intent: DonationIntentRecord, payload: WompiWeb
     // Diezmo/Ofrenda rides through here so the "TipoAportacion" apéndice line
     // survives every issuance path (normal, rejected-rebuild, contingency), all of
     // which build the override from this single helper.
-    ...(intent.gift_type ? { giftType: intent.gift_type } : {})
+    ...(intent.gift_type ? { giftType: intent.gift_type } : {}),
+    ...(intent.gift_purpose ? { giftPurpose: intent.gift_purpose } : {})
   };
 }
 
