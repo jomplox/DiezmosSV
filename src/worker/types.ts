@@ -311,7 +311,7 @@ export interface DonationIntentRecord {
   donor_pais: string | null;
   // Diezmo vs Ofrenda (SV/Wompi/CDE flow only). Null for the US path and legacy rows.
   gift_type: DonationGiftType | null;
-  // Receipt label of the campaign the gift was made for (migration 0050). Optional on
+  // Receipt label of the campaign the gift was made for (migration 0051). Optional on
   // the type because rows read before the migration lack it.
   gift_purpose?: string | null;
   wompi_id_enlace: number | null;
