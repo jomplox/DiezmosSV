@@ -2,6 +2,7 @@ import type { Repository, StripeGiftType } from "../storage/repository";
 import { StripeGiftConflictError } from "../storage/repository/stripeDonations";
 import { newId } from "../utils/ids";
 import type { StripeGateway, StripeLegacyInvoiceSnapshot } from "./stripeClient";
+import { MAX_AMOUNT_CENTS, MIN_AMOUNT_CENTS } from "./stripeDonations";
 
 // Monthly subscriptions created by retired donation sites on the shared Stripe
 // account are adopted into the eeuu_501c3 lane: a durable checkout row is
@@ -174,5 +175,5 @@ function eligibleInvoice(
 }
 
 function validAmount(value: number | null): value is number {
-  return Number.isInteger(value) && Number(value) >= 100 && Number(value) <= 500000;
+  return Number.isInteger(value) && Number(value) >= MIN_AMOUNT_CENTS && Number(value) <= MAX_AMOUNT_CENTS;
 }

@@ -43,13 +43,20 @@ describe("Stripe Checkout donation contract", () => {
       giftType: "offering"
     })).toEqual({ requestId, amountCents: 2500, frequency: "MONTHLY", giftType: "OFFERING" });
 
+    expect(validateStripeCheckoutInput({
+      requestId,
+      amount: 25_000,
+      frequency: "once",
+      giftType: "offering"
+    })).toMatchObject({ amountCents: 2_500_000 });
+
     for (const body of [
       { requestId: "not-a-uuid", amount: 50, frequency: "once" },
       { requestId, amount: 0, frequency: "once" },
       { requestId, amount: "25junk", frequency: "once" },
       { requestId, amount: "1.001", frequency: "once" },
       { requestId, amount: 1.001, frequency: "once" },
-      { requestId, amount: 5000.01, frequency: "once" },
+      { requestId, amount: 25_000.01, frequency: "once", giftType: "offering" },
       { requestId, amount: 50, frequency: "weekly", giftType: "tithe" },
       { requestId, amount: 50, frequency: "once" },
       { requestId, amount: 50, frequency: "once", giftType: "UNSPECIFIED" }
