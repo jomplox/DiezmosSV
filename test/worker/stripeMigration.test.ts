@@ -35,7 +35,7 @@ const portalCapabilityMigrationPath = resolve(
 );
 const giftCeilingMigrationPath = resolve(
   import.meta.dirname,
-  "../../migrations/0051_us_gift_ceiling.sql"
+  "../../migrations/0052_us_gift_ceiling.sql"
 );
 
 describe("Stripe U.S. donation persistence", () => {
@@ -514,7 +514,7 @@ describe("Stripe U.S. donation persistence", () => {
   // node:sqlite commits each statement of the script on its own, so an order that left a
   // reference without its parent, even briefly, fails here the way it fails on D1.
   it("raises the U.S. gift ceiling without changing any stored row, index, or trigger", () => {
-    const database = track(openDatabases, migratedDatabaseThrough("0050"));
+    const database = track(openDatabases, migratedDatabaseThrough("0051"));
     for (const id of ["one", "two"]) {
       insertCheckout(database, `checkout_${id}`, `request_${id}`, `fingerprint_${id}`);
       insertWebhook(database, `evt_${id}`);

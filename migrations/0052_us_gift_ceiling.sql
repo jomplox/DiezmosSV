@@ -12,11 +12,11 @@
 -- Indexes and triggers are recreated verbatim after the rows return, so copying rows
 -- does not count as a change to them.
 
-CREATE TABLE stripe_acknowledgment_deliveries_pre0051 AS SELECT * FROM stripe_acknowledgment_deliveries ORDER BY rowid;
-CREATE TABLE stripe_invoice_settlements_pre0051 AS SELECT * FROM stripe_invoice_settlements ORDER BY rowid;
-CREATE TABLE stripe_gifts_pre0051 AS SELECT * FROM stripe_gifts ORDER BY rowid;
-CREATE TABLE stripe_checkout_sessions_pre0051 AS SELECT * FROM stripe_checkout_sessions ORDER BY rowid;
-CREATE TABLE stripe_webhook_events_pre0051 AS SELECT * FROM stripe_webhook_events ORDER BY rowid;
+CREATE TABLE stripe_acknowledgment_deliveries_pre0052 AS SELECT * FROM stripe_acknowledgment_deliveries ORDER BY rowid;
+CREATE TABLE stripe_invoice_settlements_pre0052 AS SELECT * FROM stripe_invoice_settlements ORDER BY rowid;
+CREATE TABLE stripe_gifts_pre0052 AS SELECT * FROM stripe_gifts ORDER BY rowid;
+CREATE TABLE stripe_checkout_sessions_pre0052 AS SELECT * FROM stripe_checkout_sessions ORDER BY rowid;
+CREATE TABLE stripe_webhook_events_pre0052 AS SELECT * FROM stripe_webhook_events ORDER BY rowid;
 
 DROP TABLE stripe_acknowledgment_deliveries;
 DROP TABLE stripe_invoice_settlements;
@@ -70,7 +70,7 @@ SELECT
   received_at, processed_at, updated_at, verified_secret_slot, verified_secret_generation,
   stripe_payment_intent_id, payment_method_type, payment_method_wallet,
   payment_method_charge_id, payment_method_amount_cents
-FROM stripe_webhook_events_pre0051 ORDER BY rowid;
+FROM stripe_webhook_events_pre0052 ORDER BY rowid;
 
 CREATE TABLE stripe_checkout_sessions (
   id TEXT PRIMARY KEY,
@@ -175,7 +175,7 @@ SELECT
   payment_method_type, payment_method_wallet, payment_method_charge_id, payment_method_event_id,
   portal_capability_hash, portal_capability_expires_at, portal_capability_revoked_at,
   provider_creation_claim_id, adopted_at, adoption_intro_delivery_id, gift_purpose
-FROM stripe_checkout_sessions_pre0051 ORDER BY rowid;
+FROM stripe_checkout_sessions_pre0052 ORDER BY rowid;
 
 CREATE TABLE stripe_gifts (
   id TEXT PRIMARY KEY,
@@ -241,7 +241,7 @@ SELECT
   settled_at, status, refunded_amount_cents, created_at, updated_at, gift_type, donor_phone,
   donor_address_json, payment_method_type, payment_method_wallet, payment_method_charge_id,
   payment_method_event_id, acknowledgment_suppressed
-FROM stripe_gifts_pre0051 ORDER BY rowid;
+FROM stripe_gifts_pre0052 ORDER BY rowid;
 
 CREATE TABLE stripe_invoice_settlements (
   invoice_id TEXT PRIMARY KEY,
@@ -332,7 +332,7 @@ SELECT
   failure_code, recorded_at, created_at, updated_at, donor_phone, donor_address_json,
   payment_method_type, payment_method_wallet, payment_method_charge_id, payment_method_event_id,
   payment_method_payment_intent_id, payment_method_amount_cents, payment_method_livemode
-FROM stripe_invoice_settlements_pre0051 ORDER BY rowid;
+FROM stripe_invoice_settlements_pre0052 ORDER BY rowid;
 
 CREATE TABLE stripe_acknowledgment_deliveries (
   id TEXT PRIMARY KEY,
@@ -382,13 +382,13 @@ SELECT
   snapshot_hash, snapshot_json, status, attempt_count, processing_claim_id, dispatch_started_at,
   provider_id_hash, failure_code, retry_safe, last_attempt_at, next_attempt_at, sent_at,
   created_at, updated_at
-FROM stripe_acknowledgment_deliveries_pre0051 ORDER BY rowid;
+FROM stripe_acknowledgment_deliveries_pre0052 ORDER BY rowid;
 
-DROP TABLE stripe_acknowledgment_deliveries_pre0051;
-DROP TABLE stripe_invoice_settlements_pre0051;
-DROP TABLE stripe_gifts_pre0051;
-DROP TABLE stripe_checkout_sessions_pre0051;
-DROP TABLE stripe_webhook_events_pre0051;
+DROP TABLE stripe_acknowledgment_deliveries_pre0052;
+DROP TABLE stripe_invoice_settlements_pre0052;
+DROP TABLE stripe_gifts_pre0052;
+DROP TABLE stripe_checkout_sessions_pre0052;
+DROP TABLE stripe_webhook_events_pre0052;
 
 CREATE INDEX idx_stripe_webhook_events_status
   ON stripe_webhook_events(status, updated_at);

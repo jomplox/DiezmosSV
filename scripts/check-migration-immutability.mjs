@@ -53,8 +53,9 @@ export const IMMUTABLE_MIGRATION_SHA256 = Object.freeze({
   "0047_provider_creation_legacy_index.sql": "52c0072c5d0c85ee488c5351cc0d33fcc01da3370b08d3a583440e7c8663aeeb",
   "0048_stripe_legacy_subscription_adoption.sql": "38e1670c3ab07841d3233c9c1264f775bc08b7de4e14c23e5b3689c69b538d6a",
   "0049_n1co_secondary_provider.sql": "8a19e50af5667fa49b65413111b851f901dda7848a2a18c74a7c3a5facc29330",
-  "0050_gift_purpose.sql": "9e386e30312457c21b0897fc2452b310d3120cdf324c63d608e465b63b717003",
-  "0051_us_gift_ceiling.sql": "0bfc4049ae5d790890f90f1d872238f4f9c32bb5fc8e96c606d3f98567db12a9"
+  // 0050 belongs to the open manage-link change, already applied to staging under that number.
+  "0051_gift_purpose.sql": "9e386e30312457c21b0897fc2452b310d3120cdf324c63d608e465b63b717003",
+  "0052_us_gift_ceiling.sql": "6b65e7e38a13eb0cb9c401c5c2af6bdb8ad352fc9f654cc790f418dec4711b10"
 });
 
 export function assertImmutableMigrations(
@@ -103,7 +104,7 @@ export function assertImmutableMigrations(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     assertImmutableMigrations();
-    process.stdout.write("Historical migrations 0001-0051 are immutable.\n");
+    process.stdout.write("Historical migrations 0001-0052 are immutable.\n");
   } catch (error) {
     process.stderr.write(
       `${error instanceof Error ? error.message : String(error)}\n`
