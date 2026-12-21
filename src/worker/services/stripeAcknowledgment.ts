@@ -40,6 +40,7 @@ export interface StripeAcknowledgmentContentInput {
   amountCents: number;
   frequency: StripeGiftFrequency;
   giftType: StripeGiftType;
+  giftPurpose?: string | null;
   settledAt: string;
   timeZone: string;
   legalName: string;
@@ -98,7 +99,7 @@ export function stripeAcknowledgmentContent(
     "{{detalleReembolso}}": correctionText.trim(),
     "{{tipoConstancia}}": typeLabel,
     "{{fecha}}": settledDateLabel,
-    "{{tipoEntrega}}": giftTypeLabel,
+    "{{tipoEntrega}}": input.giftPurpose ? `${giftTypeLabel} · ${input.giftPurpose}` : giftTypeLabel,
     "{{frecuencia}}": frequencyLabel,
     "{{nombreLegal}}": input.legalName,
     "{{ein}}": input.ein
@@ -143,6 +144,7 @@ export interface RenderStripeAcknowledgmentPdfInput {
   refundedAmountCents: number;
   frequency: StripeGiftFrequency;
   giftType: StripeGiftType;
+  giftPurpose?: string;
   sourceId: string;
   paymentMethod?: string;
   settledAt: string;
@@ -254,6 +256,7 @@ export async function renderStripeAcknowledgmentPdf(
       : "Revoked";
   const facts = [
     ["DONATION NAME:", `${giftType} · ${input.frequency === "MONTHLY" ? "Monthly" : "One-time"}`],
+    ...(input.giftPurpose ? [["DONATION PURPOSE:", input.giftPurpose] as const] : []),
     ["DONATION AMOUNT:", input.kind === "ORIGINAL" ? originalAmount : netAmount],
     ["PAYMENT METHOD:", input.paymentMethod ?? "Stripe"],
     ["DONATION STATUS:", status === "Completed" ? "Completado" : status],
@@ -637,6 +640,7 @@ export async function snapshotStripeAcknowledgmentEvidence(
     amountCents: source.amount_cents,
     frequency: source.frequency,
     giftType: source.gift_type,
+    giftPurpose: source.gift_purpose,
     settledAt: source.settled_at,
     timeZone,
     legalName: configuration.legalName,
@@ -669,6 +673,7 @@ export async function snapshotStripeAcknowledgmentEvidence(
       refundedAmountCents: source.evidence_refunded_amount_cents,
       frequency: source.frequency,
       giftType: source.gift_type,
+      ...(source.gift_purpose ? { giftPurpose: source.gift_purpose } : {}),
       sourceId: source.source_id,
       paymentMethod: stripePaymentMethodLabel(
         source.payment_method_type,
@@ -879,6 +884,7 @@ function validStripeAcknowledgmentPdfEvidence(value: unknown): value is StripeAc
     && Number(value.refundedAmountCents) >= 0
     && ["ONCE", "MONTHLY"].includes(String(value.frequency))
     && ["TITHE", "OFFERING", "UNSPECIFIED"].includes(String(value.giftType))
+    && (value.giftPurpose === undefined || typeof value.giftPurpose === "string")
     && typeof value.sourceId === "string"
     && (value.paymentMethod === undefined || typeof value.paymentMethod === "string")
     && typeof value.settledAt === "string"

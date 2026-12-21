@@ -4018,7 +4018,8 @@ export class Statement {
         expiresAt,
         giftType,
         datosTokenHash,
-        providerCreationClaimId
+        providerCreationClaimId,
+        giftPurpose
       ] = this.args;
       this.db.donationIntents.push({
         id: String(id),
@@ -4037,6 +4038,7 @@ export class Statement {
         donor_pais: donorPais == null ? null : String(donorPais),
         // gift_type is the last bound arg (appended by migration 0012).
         gift_type: giftType == null ? null : String(giftType),
+        gift_purpose: giftPurpose == null ? null : String(giftPurpose),
         wompi_id_enlace: null,
         wompi_url_enlace: null,
         wompi_url_enlace_largo: null,

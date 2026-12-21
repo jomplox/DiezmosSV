@@ -54,6 +54,7 @@ import {
 } from "./services/emailSender";
 import { DEFAULT_EMAIL_TEMPLATES, EMAIL_TEMPLATES_SETTING_KEY, EmailTemplateStoredStateError, EmailTemplateValidationError, emailTemplateResponse, normalizeEmailTemplateSettings, parseEmailTemplateScope, parseEmailTemplates, prepareScopedEmailTemplateUpdate } from "./services/emailTemplates";
 import { resolveDonationIntentBinding } from "./services/donationIntentBinding";
+import { GiftPurposeError, resolveGiftPurpose } from "./services/giftPurpose";
 import { issuanceFailureEvidence } from "./services/issuanceFailure";
 import { createStripeGateway, stripeWebhookSecretGeneration, StripeWebhookSignatureError } from "./services/stripeClient";
 import {
@@ -1643,12 +1644,15 @@ async function handleCreateDonationIntent(ctx: ApiRouteContext): Promise<Respons
   const draft = isDraftIntentBody(body);
   let input;
   try {
-    input = draft ? validateDraftIntentInput(body) : validateIntentInput(body);
+    input = {
+      ...(draft ? validateDraftIntentInput(body) : validateIntentInput(body)),
+      giftPurpose: resolveGiftPurpose(ctx.env, body.purpose)
+    };
     if (!draft) {
       intentProviderFor(input.amountCents, isN1coAvailable(ctx.env));
     }
   } catch (error) {
-    if (error instanceof IntentValidationError) {
+    if (error instanceof IntentValidationError || error instanceof GiftPurposeError) {
       return jsonResponse({ error: error.code, message: error.message }, { status: 400 });
     }
     throw error;
@@ -1712,15 +1716,19 @@ async function handleCreateStripeCheckout(ctx: ApiRouteContext): Promise<Respons
 
   let input;
   try {
-    input = validateStripeCheckoutInput(await readJsonObject(ctx.request, {
+    const body = await readJsonObject(ctx.request, {
       limitBytes: PUBLIC_JSON_BODY_LIMIT_BYTES,
       malformed: "empty-object"
-    }));
+    });
+    input = {
+      ...validateStripeCheckoutInput(body),
+      giftPurpose: resolveGiftPurpose(ctx.env, body.purpose)
+    };
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) {
       return donationBodyTooLargeResponse();
     }
-    if (error instanceof StripeDonationValidationError) {
+    if (error instanceof StripeDonationValidationError || error instanceof GiftPurposeError) {
       return jsonResponse({ error: error.code, message: error.message }, { status: 400 });
     }
     throw error;
@@ -1792,6 +1800,7 @@ async function handleCreateStripeCheckout(ctx: ApiRouteContext): Promise<Respons
           requestFingerprint: request.fingerprint,
           frequency: input.frequency,
           giftType: input.giftType,
+          giftPurpose: input.giftPurpose,
           amountCents: input.amountCents,
           livemode: stripeConfiguration.livemode,
           providerCreationClaimId: providerClaim.id,
@@ -1865,7 +1874,9 @@ async function handleCreateStripeCheckout(ctx: ApiRouteContext): Promise<Respons
   );
 }
 
-type StripeCheckoutCreationInput = ReturnType<typeof validateStripeCheckoutInput>;
+type StripeCheckoutCreationInput = ReturnType<typeof validateStripeCheckoutInput> & {
+  giftPurpose: string | null;
+};
 type StripeCheckoutConfiguration = ReturnType<typeof resolveStripeConfiguration>;
 type StripeCheckoutCreationPlan = {
   checkout: import("./storage/repository").StripeCheckoutRecord;
@@ -1895,7 +1906,8 @@ async function prepareExistingStripeCheckoutCreation(
     requestId: existing.request_id,
     amountCents: existing.amount_cents,
     frequency: existing.frequency,
-    giftType: existing.gift_type === "UNSPECIFIED" ? input.giftType : existing.gift_type
+    giftType: existing.gift_type === "UNSPECIFIED" ? input.giftType : existing.gift_type,
+    giftPurpose: existing.gift_purpose
   }, configuration);
   if (
     existing.request_fingerprint !== request.fingerprint
@@ -1997,6 +2009,7 @@ async function buildStripeCheckoutCreationRequest(
     amountCents: input.amountCents,
     frequency: input.frequency,
     giftType: input.giftType,
+    giftPurpose: input.giftPurpose,
     organizationName,
     appOrigin: resolveAppOrigin(ctx.env, ctx.url),
     paymentMethodConfigurationId: configuration.paymentMethodConfigurationId,
@@ -2015,6 +2028,7 @@ function stripeCheckoutMatchesInput(
 ): boolean {
   return checkout.frequency === input.frequency
     && checkout.gift_type === input.giftType
+    && checkout.gift_purpose === input.giftPurpose
     && checkout.amount_cents === input.amountCents
     && checkout.livemode === (livemode ? 1 : 0);
 }

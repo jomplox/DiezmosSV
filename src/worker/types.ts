@@ -69,6 +69,7 @@ export type Env = Pick<CloudflareBindings, "DB" | "ASSETS" | "ARCHIVE"> &
     EMAIL_FROM?: string;
     EMISOR_CONFIG_JSON?: string;
     DONATION_INTAKE_DISABLED?: string;
+    GIFT_PURPOSES?: string;
   };
 
 export interface IssuanceMessage {
@@ -310,6 +311,9 @@ export interface DonationIntentRecord {
   donor_pais: string | null;
   // Diezmo vs Ofrenda (SV/Wompi/CDE flow only). Null for the US path and legacy rows.
   gift_type: DonationGiftType | null;
+  // Receipt label of the campaign the gift was made for (migration 0050). Optional on
+  // the type because rows read before the migration lack it.
+  gift_purpose?: string | null;
   wompi_id_enlace: number | null;
   wompi_url_enlace: string | null;
   wompi_url_enlace_largo: string | null;

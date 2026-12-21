@@ -560,7 +560,7 @@ describe("donation intent correlation", () => {
 
   it("threads the intent gift type into the CDE apéndice on normal issuance (descripcion stays DONACIÓN)", async () => {
     const db = new InMemoryD1();
-    seedIntentRow(db, { gift_type: "DIEZMO" });
+    seedIntentRow(db, { gift_type: "DIEZMO", gift_purpose: "Campaña de ejemplo" });
     const eventId = seedWompiEvent(db, correlationWebhook());
 
     const record = await new IssuancePipeline(await pipelineEnv(db)).processWompiEvent(eventId);
@@ -570,6 +570,7 @@ describe("donation intent correlation", () => {
       cuerpoDocumento: Array<Record<string, unknown>>;
     };
     expect(cde.apendice).toContainEqual({ campo: "TipoAportacion", etiqueta: "Tipo", valor: "Diezmo" });
+    expect(cde.apendice).toContainEqual({ campo: "DestinoAportacion", etiqueta: "Destino", valor: "Campaña de ejemplo" });
     expect(cde.cuerpoDocumento[0].descripcion).toBe("DONACIÓN");
   });
 

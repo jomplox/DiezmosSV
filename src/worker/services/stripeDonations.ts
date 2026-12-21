@@ -152,6 +152,7 @@ export function buildStripeCheckoutSessionParams(input: {
   amountCents: number;
   frequency: StripeGiftFrequency;
   giftType: Exclude<StripeGiftType, "UNSPECIFIED">;
+  giftPurpose?: string | null;
   organizationName: string;
   appOrigin: string;
   paymentMethodConfigurationId: string;
@@ -165,12 +166,13 @@ export function buildStripeCheckoutSessionParams(input: {
     gift_type: input.giftType === "TITHE" ? "tithe" : "offering",
     lane: "eeuu_501c3"
   };
+  const description = input.frequency === "MONTHLY" ? "Entrega mensual" : "Entrega única";
   const priceData: Stripe.Checkout.SessionCreateParams.LineItem.PriceData = {
     currency: "usd",
     unit_amount: input.amountCents,
     product_data: {
       name: `Donación a ${cleanOrganizationName(input.organizationName)}`,
-      description: input.frequency === "MONTHLY" ? "Entrega mensual" : "Entrega única"
+      description: input.giftPurpose ? `${description} · ${input.giftPurpose}` : description
     }
   };
   if (input.frequency === "MONTHLY") {

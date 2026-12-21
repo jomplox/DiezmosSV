@@ -23,6 +23,7 @@ export interface StripeCheckoutRecord {
   stripe_session_id: string | null;
   frequency: StripeGiftFrequency;
   gift_type: StripeGiftType;
+  gift_purpose: string | null;
   amount_cents: number;
   currency: "usd";
   livemode: 0 | 1;
@@ -107,6 +108,7 @@ export interface StripeAcknowledgmentClaim {
   payment_method_wallet: string | null;
   frequency: StripeGiftFrequency;
   gift_type: StripeGiftType;
+  gift_purpose?: string | null;
   amount_cents: number;
   settled_at: string;
   revision: number;
@@ -177,6 +179,7 @@ export async function reserveStripeCheckout(
     requestFingerprint: string;
     frequency: StripeGiftFrequency;
     giftType: Exclude<StripeGiftType, "UNSPECIFIED">;
+    giftPurpose?: string | null;
     amountCents: number;
     livemode: boolean;
     providerCreationClaimId: string;
@@ -189,8 +192,9 @@ export async function reserveStripeCheckout(
   await db.prepare(
     `INSERT OR IGNORE INTO stripe_checkout_sessions (
        id, request_id, request_fingerprint, frequency, gift_type, amount_cents, currency,
-       livemode, status, payment_status, provider_creation_claim_id, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, 'usd', ?, 'CREATING', 'UNPAID', ?, ?, ?)`
+       livemode, status, payment_status, provider_creation_claim_id, gift_purpose,
+       created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, 'usd', ?, 'CREATING', 'UNPAID', ?, ?, ?, ?)`
   ).bind(
     input.id,
     input.requestId,
@@ -200,6 +204,7 @@ export async function reserveStripeCheckout(
     input.amountCents,
     input.livemode ? 1 : 0,
     input.providerCreationClaimId,
+    input.giftPurpose ?? null,
     input.now,
     input.now
   ).run();
@@ -1582,10 +1587,11 @@ export async function getStripeAcknowledgmentEvidenceSource(
             delivery.snapshot_hash, delivery.snapshot_json,
             gift.donor_name, gift.donor_email, gift.source_id,
             gift.payment_method_type, gift.payment_method_wallet,
-            gift.frequency, gift.gift_type,
+            gift.frequency, gift.gift_type, checkout.gift_purpose,
             gift.amount_cents, gift.settled_at
        FROM stripe_acknowledgment_deliveries AS delivery
        JOIN stripe_gifts AS gift ON gift.id = delivery.gift_id
+       LEFT JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
       WHERE delivery.id = ?`
   ).bind(id).first<StripeAcknowledgmentClaim & { status: string; processing_claim_id: string | null }>();
 }

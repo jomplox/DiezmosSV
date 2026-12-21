@@ -88,6 +88,20 @@ describe("DTE PDF rendering", () => {
     expect(DTE_PDF_RENDERER_VERSION).toBe("cde-pdf:v7");
   });
 
+  it("prints the gift purpose under the donation line only when the CDE carries one", async () => {
+    const record = testDocument();
+    expect(await renderToText(record)).not.toContain("Destino:");
+
+    const plain = JSON.parse(record.plain_json) as Record<string, any>;
+    plain.apendice = [
+      ...(plain.apendice ?? []),
+      { campo: "DestinoAportacion", etiqueta: "Destino", valor: "Campaña de ejemplo" }
+    ];
+    record.plain_json = JSON.stringify(plain);
+
+    expect(await renderToText(record)).toMatch(/DONACI[ÓO]N[^\n]*\n\s*Destino: Campaña de ejemplo/);
+  });
+
   it("prints amounts of $1,000 and more with a thousands separator", async () => {
     const record = testDocument();
     const plain = JSON.parse(record.plain_json) as Record<string, any>;

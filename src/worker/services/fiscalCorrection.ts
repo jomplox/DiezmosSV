@@ -216,7 +216,8 @@ function correctionOverride(
     },
     codPais: correction.codPais,
     codDomiciliado: correction.codDomiciliado,
-    ...(intent?.gift_type ? { giftType: intent.gift_type } : {})
+    ...(intent?.gift_type ? { giftType: intent.gift_type } : {}),
+    ...(intent?.gift_purpose ? { giftPurpose: intent.gift_purpose } : {})
   };
 }
 
