@@ -165,7 +165,7 @@ describe("legacy Wompi issuance migration compatibility", () => {
     const repository = new Repository(sqliteD1(database));
     await expect(
       repository.getCompletedIntentForDocument("document_after_upgrade")
-    ).resolves.toEqual({ id: "legacy_intent" });
+    ).resolves.toEqual({ id: "legacy_intent", gift_purpose: null });
 
     const afterFirstRun = compatibilityFingerprint(database);
     const rowAfterFirstRun = database.prepare(

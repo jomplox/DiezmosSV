@@ -351,17 +351,17 @@ export async function expireDonationIntentsByIds(
     .run();
 }
 
-// Single indexed lookup (idx_donation_intents_document_id, migration 0009) for the
-// document detail's donor-data-verified badge: is there a COMPLETED intent that
-// produced this CDE?
+// Single indexed lookup (idx_donation_intents_document_id, migration 0009): the
+// COMPLETED intent that produced this CDE, if any. Feeds the document detail's
+// donor-data-verified badge and the campaign's receipt email.
 export async function getCompletedIntentForDocument(
   db: D1Database,
   documentId: string
-): Promise<{ id: string } | null> {
+): Promise<{ id: string; gift_purpose: string | null } | null> {
   return db
-    .prepare("SELECT id FROM donation_intents WHERE document_id = ? AND status = 'COMPLETED' LIMIT 1")
+    .prepare("SELECT id, gift_purpose FROM donation_intents WHERE document_id = ? AND status = 'COMPLETED' LIMIT 1")
     .bind(documentId)
-    .first<{ id: string }>();
+    .first<{ id: string; gift_purpose: string | null }>();
 }
 
 export async function hasAuditAction(

@@ -20,6 +20,7 @@ import {
   renderEmailTemplateValue,
   type EmailTemplateValue
 } from "./emailTemplates";
+import { campaignEmailTemplates } from "./giftPurpose";
 import { resolveStripeConfiguration } from "./stripeDonations";
 import { stripeUsTimeZone } from "./stripeAnnualStatement";
 import { logWorkerError } from "./observability";
@@ -625,7 +626,11 @@ export async function snapshotStripeAcknowledgmentEvidence(
   }
   const configuration = resolveStripeConfiguration(env);
   const branding = await loadEmailBranding(repo, env);
-  const templates = parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
+  const templates = campaignEmailTemplates(
+    env,
+    source.gift_purpose,
+    parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
+  );
   const timeZone = stripeUsTimeZone(env);
   const donationSite = donationSiteLabel(env);
   const introduceAdoption = source.kind === "ORIGINAL"

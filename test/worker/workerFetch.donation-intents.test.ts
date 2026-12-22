@@ -112,15 +112,20 @@ describe("donation intents", () => {
 
   it("snapshots the configured gift purpose on full and draft intents", async () => {
     const db = new InMemoryD1();
-    const purposeEnv = env(db, { GIFT_PURPOSES: JSON.stringify({ campana: "Campaña de ejemplo" }) });
+    const purposeEnv = env(db, {
+      GIFT_PURPOSES: JSON.stringify({
+        campana: "Campaña de ejemplo",
+        con_correo: { label: "Campaña con correo", emails: {} }
+      })
+    });
 
     const full = await worker.fetch(intentRequest(validIntentBody({ purpose: "campana" })), purposeEnv);
-    const draft = await worker.fetch(intentRequest({ amount: "25.00", giftType: "OFRENDA", purpose: "campana" }), purposeEnv);
+    const draft = await worker.fetch(intentRequest({ amount: "25.00", giftType: "OFRENDA", purpose: "con_correo" }), purposeEnv);
     const plain = await worker.fetch(intentRequest(validIntentBody()), purposeEnv);
 
     expect([full.status, draft.status, plain.status]).toEqual([201, 201, 201]);
     expect(db.donationIntents.map((intent) => intent.gift_purpose))
-      .toEqual(["Campaña de ejemplo", "Campaña de ejemplo", null]);
+      .toEqual(["Campaña de ejemplo", "Campaña con correo", null]);
   });
 
   // A purpose the receipt cannot name must stop the gift before it is given.
@@ -131,6 +136,7 @@ describe("donation intents", () => {
     ["no configured purposes", undefined, "campana"],
     ["a broken configuration", "{campana", "campana"],
     ["a blank label", JSON.stringify({ campana: "  " }), "campana"],
+    ["an email but no label", JSON.stringify({ campana: { emails: {} } }), "campana"],
     ["a label too long for the receipt", JSON.stringify({ campana: "x".repeat(61) }), "campana"]
   ])("rejects a gift purpose with %s before creating anything", async (_case, configured, purpose) => {
     const db = new InMemoryD1();

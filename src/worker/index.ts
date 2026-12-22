@@ -54,7 +54,7 @@ import {
 } from "./services/emailSender";
 import { DEFAULT_EMAIL_TEMPLATES, EMAIL_TEMPLATES_SETTING_KEY, EmailTemplateStoredStateError, EmailTemplateValidationError, emailTemplateResponse, normalizeEmailTemplateSettings, parseEmailTemplateScope, parseEmailTemplates, prepareScopedEmailTemplateUpdate } from "./services/emailTemplates";
 import { resolveDonationIntentBinding } from "./services/donationIntentBinding";
-import { GiftPurposeError, resolveGiftPurpose } from "./services/giftPurpose";
+import { campaignEmailTemplates, GiftPurposeError, resolveGiftPurpose } from "./services/giftPurpose";
 import { issuanceFailureEvidence } from "./services/issuanceFailure";
 import { createStripeGateway, stripeWebhookSecretGeneration, StripeWebhookSignatureError } from "./services/stripeClient";
 import {
@@ -5772,7 +5772,11 @@ async function handleDocumentRoute(
     let providerDispatchStarted = false;
     let response: EmailDeliveryResult;
     try {
-      const templates = parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
+      const templates = campaignEmailTemplates(
+        env,
+        (await repo.getCompletedIntentForDocument(document.id))?.gift_purpose,
+        parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
+      );
       const branding = await loadEmailBranding(repo, env);
       response = await new EmailService(env, templates, branding).sendReceipt(
         document,

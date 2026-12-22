@@ -194,10 +194,10 @@ export async function renderDtePdf(record: DteDocumentRecord, logo?: PdfBranding
     nrc: formatNrc(receptor.nrc),
     documentLabel: documentLabelFor(receptor.tipoDocumento),
     documentNumber: formatDocument(receptor.numDocumento),
-    addressLines: [receptorContactLine(receptor, apendiceValue(document, "DireccionExtranjera"))]
+    addressLines: [receptorContactLine(receptor, foreignAddressFromApendice(document))]
   });
 
-  drawItemsTable(page, item, amount, apendiceValue(document, "DestinoAportacion"), regular);
+  drawItemsTable(page, item, amount, regular);
   drawTotals(page, amount, document.resumen?.totalLetras, regular, bold);
   if (record.status === "INVALIDATED") {
     drawInvalidatedWatermark(page, bold);
@@ -394,7 +394,7 @@ function clampLines(lines: string[], maxLines: number, font: PDFFont, size: numb
   return kept;
 }
 
-function drawItemsTable(page: PDFPage, item: CdeItem, amount: number, purpose: string | null, regular: PDFFont): void {
+function drawItemsTable(page: PDFPage, item: CdeItem, amount: number, regular: PDFFont): void {
   const black = rgb(0, 0, 0);
   drawRoundedRectangle(page, { x: 18, y: 548, width: 576, height: 22, radius: 5, color: black });
   drawTextSafe(page, "CANTIDAD", { x: 24, y: 555, size: 8.3, font: regular, color: rgb(1, 1, 1) });
@@ -404,9 +404,6 @@ function drawItemsTable(page: PDFPage, item: CdeItem, amount: number, purpose: s
   drawTextSafe(page, formatQuantity(numberValue(item.cantidad, 1)), { x: 24, y: 538, size: 8.2, font: regular, color: black });
   drawTextSafe(page, clean(item.descripcion) || "DONACIÓN", { x: 75, y: 538, size: 8.2, font: regular, color: black });
   drawRightAligned(page, formatMoney(numberValue(item.valor, amount), false), 538, 8.2, regular, 588, black);
-  if (purpose) {
-    drawTextSafe(page, `Destino: ${purpose}`, { x: 75, y: 526, size: 8.2, font: regular, color: black });
-  }
 }
 
 function drawTotals(page: PDFPage, amount: number, totalLetras: string | null | undefined, regular: PDFFont, bold: PDFFont): void {
@@ -515,9 +512,9 @@ function receptorContactLine(receptor: Party, foreignAddress: string | null): st
 // El documento legal de un receptor extranjero lleva direccion null (MH rechaza el
 // objeto para no domiciliados); su país y la dirección que escribió viajan en el
 // apéndice DireccionExtranjera, de donde el PDF los recupera.
-function apendiceValue(document: CdePdfJson, campo: string): string | null {
+function foreignAddressFromApendice(document: CdePdfJson): string | null {
   const entries = Array.isArray(document.apendice) ? (document.apendice as unknown[]) : [];
-  const entry = entries.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).campo === campo);
+  const entry = entries.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).campo === "DireccionExtranjera");
   const valor = entry ? (entry as Record<string, unknown>).valor : null;
   return typeof valor === "string" && valor.trim() ? valor.trim() : null;
 }

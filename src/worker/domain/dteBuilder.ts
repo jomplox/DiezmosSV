@@ -47,8 +47,6 @@ export interface IntentDonorOverride {
   // informational "TipoAportacion" line is appended to the CDE apéndice. The legal
   // cuerpoDocumento.descripcion stays "DONACIÓN" regardless — the tipo is metadata.
   giftType?: DonationGiftType;
-  // Campaign label carried by the intent, appended the same way as "DestinoAportacion".
-  giftPurpose?: string;
 }
 
 // The legal donation description, pinned to the church's real production convention
@@ -260,9 +258,6 @@ export function buildCdeDocument(payload: WompiWebhook, config: EmisorConfig, op
       // gift_type. The legal descripcion above stays "DONACIÓN"; this is metadata.
       ...(override?.giftType
         ? [{ campo: "TipoAportacion", etiqueta: "Tipo", valor: GIFT_TYPE_APENDICE_LABEL[override.giftType] }]
-        : []),
-      ...(override?.giftPurpose
-        ? [{ campo: "DestinoAportacion", etiqueta: "Destino", valor: override.giftPurpose }]
         : []),
       // Receptor extranjero: MH prohíbe el objeto direccion para no domiciliados
       // (direccion viaja null), así que el país y la dirección que el donante escribió
