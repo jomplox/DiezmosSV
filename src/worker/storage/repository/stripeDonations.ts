@@ -1353,6 +1353,22 @@ export async function claimNextStripeAcknowledgment(
   input: { claimId: string; now: string }
 ): Promise<StripeAcknowledgmentClaim | null> {
   const staleBefore = stripeClaimStaleBefore(input.now);
+  // Charge and Checkout events can overlap: Charge finds no gift to fill while Checkout
+  // is still recording it without a method. Such a gift would never become claimable.
+  await db.prepare(
+    `UPDATE stripe_gifts
+        SET payment_method_type = charge.payment_method_type,
+            payment_method_wallet = charge.payment_method_wallet,
+            payment_method_charge_id = charge.payment_method_charge_id,
+            payment_method_event_id = charge.id, updated_at = ?
+       FROM stripe_webhook_events AS charge
+      WHERE stripe_gifts.payment_method_type IS NULL
+        AND charge.event_type = 'charge.succeeded'
+        AND charge.status IN ('PROCESSING', 'PROCESSED')
+        AND charge.stripe_payment_intent_id = stripe_gifts.stripe_payment_intent_id
+        AND charge.payment_method_type IS NOT NULL
+        AND charge.payment_method_amount_cents = stripe_gifts.amount_cents`
+  ).bind(input.now).run();
   await db.prepare(
     `UPDATE stripe_acknowledgment_deliveries
         SET status = 'REVIEW', processing_claim_id = NULL,

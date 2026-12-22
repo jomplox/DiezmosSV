@@ -130,6 +130,62 @@ describe("Stripe signed webhooks", () => {
     });
   });
 
+  it("still sends the receipt when Charge lands while Checkout is recording the gift", async () => {
+    const checkout = await createCheckout(workerEnv, {
+      requestId: "0d3f3c55-6a0e-4d0f-9d64-5b1f0f6c2a17",
+      amount: 50,
+      frequency: "once"
+    });
+    const row = checkoutRow(database, checkout.sessionId);
+    const charge = stripeEvent("evt_charge_overlapping", "charge.succeeded", succeededCharge({
+      id: "ch_overlapping",
+      paymentIntentId: "pi_overlapping",
+      amountCents: 5000,
+      checkoutId: row.id,
+      methodType: "card"
+    }));
+    const completed = stripeEvent("evt_checkout_overlapping", "checkout.session.completed", checkoutSession({
+      id: checkout.sessionId,
+      checkoutId: row.id,
+      amountCents: 5000,
+      frequency: "once",
+      paymentIntentId: "pi_overlapping"
+    }));
+    // Checkout has read its row without a method; Charge then finds no gift to fill.
+    const db = workerEnv.DB;
+    let chargeStatus: number | null = null;
+    const overlappingDb = new Proxy(db, {
+      get(target, property) {
+        if (property !== "batch") {
+          const value = Reflect.get(target, property);
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return async (statements: D1PreparedStatement[]) => {
+          const paid = database.prepare(
+            "SELECT payment_status FROM stripe_checkout_sessions WHERE id = ?"
+          ).get(row.id) as { payment_status: string };
+          if (chargeStatus === null && paid.payment_status === "PAID") {
+            chargeStatus = (await sendSignedWebhook(workerEnv, charge)).status;
+            expect(count(database, "stripe_gifts")).toBe(0);
+          }
+          return target.batch(statements);
+        };
+      }
+    });
+
+    expect((await sendSignedWebhook({ ...workerEnv, DB: overlappingDb }, completed)).status).toBe(200);
+    expect(chargeStatus).toBe(200);
+    expect(database.prepare(
+      `SELECT payment_method_type, payment_method_charge_id
+         FROM stripe_gifts WHERE source_id = 'pi_overlapping'`
+    ).get()).toEqual({ payment_method_type: "card", payment_method_charge_id: "ch_overlapping" });
+    const delivery = database.prepare(
+      "SELECT status, snapshot_json FROM stripe_acknowledgment_deliveries"
+    ).get() as { status: string; snapshot_json: string };
+    expect(delivery.status).toBe("SENT");
+    expect(JSON.parse(delivery.snapshot_json)).toMatchObject({ pdf: { paymentMethod: "Card" } });
+  });
+
   it("accepts Stripe ACH Charge evidence whose provider identifier uses py_", async () => {
     const checkout = await createCheckout(workerEnv, {
       requestId: "a731a0b0-3e06-4e5c-953b-8c6c08c1f39c",
