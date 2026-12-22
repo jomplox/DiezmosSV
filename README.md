@@ -617,7 +617,7 @@ selected private config and are duplicated per Wrangler environment:
 | `ARCHIVE` (binding) | R2 bucket binding for the monthly legal-retention export and the white-label logo objects. The committed example config names `diezmossv-local-archive-example`, `diezmossv-staging-archive-example`, and `diezmossv-production-archive-example`; real bucket names belong only in the selected private config. |
 | `EMAIL_ARBITRARY_RECIPIENTS` | Optional `"true"` marker set after Cloudflare Email Sending is confirmed able to reach external donor addresses. The committed example already sets it for `staging`; local and production leave it unset. |
 | `DONATION_INTAKE_DISABLED` | Emergency kill switch for new public intake. When exactly `"true"`, Wompi intent mutations and `POST /api/donations/stripe/checkout` return `503 donation_intake_disabled`; `/`, `/donar`, and `/donar/gracias` serve an empty locked-down document. Stripe's result page, status reads, webhook, acknowledgments, and Billing Portal remain available so an existing or monthly donor is not stranded. The Wompi webhook, issuance pipeline, and admin panel also keep working. The committed example sets it to `"true"` for `production`; unset or any other value leaves intake open. |
-| `GIFT_PURPOSES` | Optional JSON map from a campaign code to the label its receipts print, for example `{"campaign":"Building fund"}`; each label is 1–60 characters. A separate campaign site sends the code as `purpose` when it starts a gift. The label is stored with the gift, so later edits do not change gifts already started. A code without a usable label is rejected with `400 invalid_gift_purpose` before the gift is given; gifts without `purpose` are unaffected. |
+| `GIFT_PURPOSES` | Optional JSON map from a campaign code to its label, for example `{"campaign":"Building fund"}`; each label is 1–60 characters. A campaign with its own receipt emails uses an object instead: `{"campaign":{"label":"Building fund","emails":{"dteReceipt":{"subject":"…","body":"…"},"stripeAcknowledgment":{"subject":"…","body":"…"}}}}`, with the same variables as the templates in the admin panel; a missing or invalid one keeps the regular template. A separate campaign site sends the code as `purpose` when it starts a gift. The label is stored with the gift, so later edits do not change gifts already started. A code without a usable label is rejected with `400 invalid_gift_purpose` before the gift is given; gifts without `purpose` are unaffected. |
 | `MH_AUTH_URL_*` · `MH_RECEPCION_URL_*` · `MH_ANULACION_URL_*` | MH endpoints available only for the deployment's credential lane. `MH_AUTH_URL_TEST_FALLBACK` may be absent/empty, the exact official TEST auth URL (a no-op), or the exact central auth URL `https://api.dtes.mh.gob.sv/seguridad/auth` for TEST accounts after MH code 106. Every other value is rejected before Wompi collection and before fallback credentials are sent; it is not a PROD transmission capability. |
 | `MH_USER_AGENT` | User-Agent header sent to MH. |
 | `EMISOR_CONFIG_JSON` | Demo/local issuer config lives in the selected private env file; set the real remote value as a Cloudflare secret. |
@@ -916,9 +916,9 @@ vehicle, never a different beneficiary; the copy is residence-based, not
 destination-based. On the SV path the donor first states whether the gift is a **diezmo** or an
 **ofrenda** (a required chip selector); that choice names the Wompi payment sheet and rides on the CDE
 apéndice as an informational `TipoAportacion` line, while the legal `descripcion` stays **`DONACIÓN`**.
-A gift started by a campaign site also names its purpose (see `GIFT_PURPOSES`): a `DestinoAportacion`
-apéndice line and a “Destino” line on the CDE PDF, or a “DONATION PURPOSE” line on the U.S. receipt and
-the same label on Stripe's form and in the receipt email.
+A gift started by a campaign site can have its own receipt emails (see `GIFT_PURPOSES`). The CDE never
+names the campaign: its JSON and PDF are the same as for any other gift. The U.S. receipt does, on a
+“DONATION PURPOSE” line, as do Stripe's form and the U.S. receipt email.
 
 The Worker validates the form data, persists a **donation intent** (identity + address only; name and
 email are stored null, except the empresa razón social), and mints a **single-use, cards-only Wompi

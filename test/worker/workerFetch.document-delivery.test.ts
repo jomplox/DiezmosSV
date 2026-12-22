@@ -428,6 +428,55 @@ describe("document email resend", () => {
     });
   });
 
+  it.each([
+    ["the campaign's template", "{{monto}} para la campaña.", "$100.00 para la campaña."],
+    ["the regular template when the campaign's uses an unknown variable", "{{otro}} para la campaña.", "Recibimos $100.00."]
+  ])("resends a campaign gift's receipt with %s", async (_case, body, expectedText) => {
+    const db = new InMemoryD1();
+    const sentMessages: unknown[] = [];
+    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
+    db.documents.push(testDocument());
+    db.donationIntents.push({
+      id: "di_campaign",
+      status: "COMPLETED",
+      document_id: "doc_1",
+      gift_purpose: "Campaña de ejemplo"
+    });
+    db.settings.push({
+      key: "email_templates_json",
+      value: JSON.stringify({ dteReceipt: { subject: "CDE listo", body: "Recibimos {{monto}}." } }),
+      updated_by: "user_owner",
+      updated_at: "2026-06-26T01:46:47.015Z"
+    });
+
+    const response = await worker.fetch(
+      new Request("https://example.org/api/documents/doc_1/resend", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-token",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
+      }),
+      env(db, {
+        MOCK_EXTERNAL_SERVICES: "false",
+        EMAIL_FROM: "legacy-contact-6@example.com",
+        GIFT_PURPOSES: JSON.stringify({
+          campana: { label: "Campaña de ejemplo", emails: { dteReceipt: { body } } }
+        }),
+        EMAIL: {
+          send: async (message: unknown) => {
+            sentMessages.push(message);
+            return { messageId: "cf-email-campaign" };
+          }
+        } as SendEmail
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(sentMessages).toEqual([expect.objectContaining({ subject: "CDE listo", text: expectedText })]);
+  });
+
   it("attaches only the PDF representation and JSON document even when a signed JWS exists", async () => {
     const db = new InMemoryD1();
     const sentMessages: unknown[] = [];

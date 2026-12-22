@@ -640,6 +640,31 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
     }
   });
 
+  it("sends a campaign gift's acknowledgment with the campaign's own email", async () => {
+    database.prepare(
+      "UPDATE stripe_checkout_sessions SET gift_purpose = 'Campaña de ejemplo' WHERE id = 'stripe_checkout_fixture'"
+    ).run();
+    const emailSend = vi.fn().mockResolvedValue({ messageId: "campaign-provider" });
+
+    await expect(deliverNextStripeAcknowledgment({
+      ...workerEnv,
+      MOCK_EXTERNAL_SERVICES: "false",
+      EMAIL_FROM: "sender@example.org",
+      EMAIL: { send: emailSend } as unknown as SendEmail,
+      GIFT_PURPOSES: JSON.stringify({
+        campana: {
+          label: "Campaña de ejemplo",
+          emails: { stripeAcknowledgment: { subject: "Gracias por la campaña", body: "{{donante}}: {{monto}}, EIN {{ein}}" } }
+        }
+      })
+    }, repo, { now: "2026-08-10T12:01:00.000Z" })).resolves.toMatchObject({ outcome: "SENT" });
+
+    expect(emailSend).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      subject: "Gracias por la campaña",
+      text: expect.stringMatching(/^Ana Ejemplo: \$50\.00 USD, EIN \d{2}-\d{7}$/)
+    }));
+  });
+
   it("claims, dispatches, and finalizes one acknowledgment idempotently", async () => {
     expect(await deliverNextStripeAcknowledgment(workerEnv, repo, {
       now: "2026-08-10T12:01:00.000Z"
