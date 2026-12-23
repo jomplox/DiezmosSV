@@ -97,6 +97,7 @@ describe("migration immutability checker", () => {
       "0047_provider_creation_legacy_index.sql",
       "0048_stripe_legacy_subscription_adoption.sql",
       "0049_n1co_secondary_provider.sql",
+      "0050_stripe_portal_email_links.sql",
       "0051_gift_purpose.sql",
       "0052_us_gift_ceiling.sql"
     ]);
@@ -133,6 +134,7 @@ describe("migration immutability checker", () => {
       "0047_provider_creation_legacy_index.sql",
       "0048_stripe_legacy_subscription_adoption.sql",
       "0049_n1co_secondary_provider.sql",
+      "0050_stripe_portal_email_links.sql",
       "0051_gift_purpose.sql",
       "0052_us_gift_ceiling.sql"
     ]) {

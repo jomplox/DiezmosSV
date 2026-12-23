@@ -442,10 +442,12 @@ function redirectToCanonicalDocument(env: Env, url: URL): Response | null {
     url.pathname === "/donar/gracias" || url.pathname === "/donar/gracias/";
   const isStripeResultPath =
     url.pathname === "/donar/stripe/resultado" || url.pathname === "/donar/stripe/resultado/";
+  const isStripeManagePath =
+    url.pathname === "/donar/stripe/administrar" || url.pathname === "/donar/stripe/administrar/";
 
   if (shouldCanonicalizeOrigin) {
     const target = new URL(canonicalOrigin);
-    if (isAdminPath || isGraciasPath || isStripeResultPath) {
+    if (isAdminPath || isGraciasPath || isStripeResultPath || isStripeManagePath) {
       target.pathname = url.pathname;
       target.search = url.search;
     } else if (url.pathname === "/donar" || url.pathname === "/donar/") {
@@ -465,6 +467,7 @@ function redirectToCanonicalDocument(env: Env, url: URL): Response | null {
     isAdminPath ||
     isGraciasPath ||
     isStripeResultPath ||
+    isStripeManagePath ||
     url.pathname.startsWith("/assets/")
   ) {
     return null;
@@ -2413,10 +2416,71 @@ async function handleStripePortal(ctx: ApiRouteContext): Promise<Response> {
       { status: 403, headers: { "Cache-Control": "no-store" } }
     );
   }
+  return openStripeBillingPortal(
+    ctx,
+    checkout.stripe_customer_id,
+    `${resolveAppOrigin(ctx.env, ctx.url)}/donar/stripe/resultado?session_id=${encodeURIComponent(sessionId)}`
+  );
+}
+
+// The personal link in each monthly acknowledgment email opens the same portal
+// from any browser while it lasts; unknown and expired links answer alike.
+async function handleStripePortalLink(ctx: ApiRouteContext): Promise<Response> {
+  const rejected = rejectUnsafePublicJsonMutation(ctx.request, ctx.url);
+  if (rejected) return rejected;
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonObject(ctx.request, {
+      limitBytes: PUBLIC_JSON_BODY_LIMIT_BYTES,
+      malformed: "empty-object"
+    });
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      return donationBodyTooLargeResponse();
+    }
+    throw error;
+  }
+  const token = typeof body.token === "string" ? body.token : "";
+  const checkout = /^[A-Za-z0-9_-]{43}$/.test(token)
+    ? await ctx.repo.getStripeCheckoutByPortalEmailLink({
+      tokenHash: await sha256Hex(utf8Bytes(token)),
+      now: nowIso()
+    })
+    : null;
+  if (!checkout) {
+    return jsonResponse(
+      { error: "stripe_portal_link_expired", message: "Este enlace ya venció. Use el enlace de su constancia mensual más reciente." },
+      { status: 410, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+  if (checkout.subscription_status === "CANCELED") {
+    return jsonResponse(
+      { error: "stripe_portal_link_canceled", message: "Esta entrega mensual ya fue cancelada." },
+      { status: 409, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+  if (checkout.frequency !== "MONTHLY" || checkout.payment_status !== "PAID" || !checkout.stripe_customer_id) {
+    return jsonResponse(
+      { error: "stripe_portal_unavailable", message: "La administración de su entrega mensual aún no está disponible." },
+      { status: 409, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+  return openStripeBillingPortal(
+    ctx,
+    checkout.stripe_customer_id,
+    `${resolveAppOrigin(ctx.env, ctx.url)}/donar?ruta=eeuu`
+  );
+}
+
+async function openStripeBillingPortal(
+  ctx: ApiRouteContext,
+  customerId: string,
+  returnUrl: string
+): Promise<Response> {
   const rateNow = new Date();
   const rateLimitClaimId = await ctx.repo.claimStripePortalRateLimit({
     ipKeyHash: await rateLimitKey(`stripe-portal-ip:${clientIpFrom(ctx.request)}`),
-    customerKeyHash: await rateLimitKey(`stripe-portal-customer:${checkout.stripe_customer_id}`),
+    customerKeyHash: await rateLimitKey(`stripe-portal-customer:${customerId}`),
     now: rateNow.toISOString(),
     cutoff: new Date(rateNow.getTime() - STRIPE_PORTAL_RATE_WINDOW_MS).toISOString(),
     expiresAt: new Date(rateNow.getTime() + STRIPE_PORTAL_RATE_WINDOW_MS).toISOString(),
@@ -2441,9 +2505,9 @@ async function handleStripePortal(ctx: ApiRouteContext): Promise<Response> {
   }
   try {
     const portal = await createStripeGateway(configuration).createBillingPortalSession({
-      customerId: checkout.stripe_customer_id,
+      customerId,
       configurationId: configuration.billingPortalConfigurationId,
-      returnUrl: `${resolveAppOrigin(ctx.env, ctx.url)}/donar/stripe/resultado?session_id=${encodeURIComponent(sessionId)}`
+      returnUrl
     });
     assertStripeHostedUrl(portal.url, "billing", configuration.mock);
     return jsonResponse(portal, { headers: { "Cache-Control": "no-store" } });
@@ -4005,7 +4069,8 @@ const publicRoutes: Array<Route<ApiRouteContext>> = [
   { method: "POST", pattern: /^\/api\/donations\/intent\/([^/]+)\/n1co$/, handler: handleDonationIntentN1co },
   { method: "POST", pattern: "/api/donations/stripe/checkout", handler: handleCreateStripeCheckout },
   { method: "GET", pattern: /^\/api\/donations\/stripe\/session\/([^/]+)$/, handler: handleStripeCheckoutStatus },
-  { method: "POST", pattern: "/api/donations/stripe/portal", handler: handleStripePortal }
+  { method: "POST", pattern: "/api/donations/stripe/portal", handler: handleStripePortal },
+  { method: "POST", pattern: "/api/donations/stripe/portal/link", handler: handleStripePortalLink }
 ];
 
 const authRoutes: Array<Route<ApiRouteContext>> = [

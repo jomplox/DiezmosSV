@@ -113,6 +113,8 @@ import {
   recordStripePaymentMethodForInvoiceByPaymentIntent as recordStripePaymentMethodForInvoiceByPaymentIntentRepository,
   recordStripeWebhookPaymentMethodEvidence as recordStripeWebhookPaymentMethodEvidenceRepository,
   hasValidStripePortalCapability as hasValidStripePortalCapabilityRepository,
+  issueStripePortalEmailLink as issueStripePortalEmailLinkRepository,
+  getStripeCheckoutByPortalEmailLink as getStripeCheckoutByPortalEmailLinkRepository,
   revokeStripePortalCapability as revokeStripePortalCapabilityRepository,
   rotateStripePortalCapability as rotateStripePortalCapabilityRepository,
   reserveStripeCheckout as reserveStripeCheckoutRepository,
@@ -411,6 +413,18 @@ export class Repository {
     input: Parameters<typeof revokeStripePortalCapabilityRepository>[1]
   ): Promise<boolean> {
     return revokeStripePortalCapabilityRepository(this.db, input);
+  }
+
+  async issueStripePortalEmailLink(
+    input: Parameters<typeof issueStripePortalEmailLinkRepository>[1]
+  ): Promise<boolean> {
+    return issueStripePortalEmailLinkRepository(this.db, input);
+  }
+
+  async getStripeCheckoutByPortalEmailLink(
+    input: Parameters<typeof getStripeCheckoutByPortalEmailLinkRepository>[1]
+  ): Promise<StripeCheckoutRecord | null> {
+    return getStripeCheckoutByPortalEmailLinkRepository(this.db, input);
   }
 
   async attachStripeCheckoutSession(
