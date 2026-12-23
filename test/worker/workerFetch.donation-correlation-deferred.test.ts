@@ -573,6 +573,60 @@ describe("donation intent correlation", () => {
     expect(cde.cuerpoDocumento[0].descripcion).toBe("DONACIÓN");
   });
 
+  it("keeps a campaign gift's CDE identical to a regular one and names the campaign only in its email", async () => {
+    const purposes = JSON.stringify({
+      campana: {
+        label: "Campaña de ejemplo",
+        emails: {
+          dteReceipt: {
+            subject: "Gracias por la campaña {{numeroControl}}",
+            body: "Apreciable {{donante}}, recibimos {{monto}} para la campaña."
+          }
+        }
+      }
+    });
+    const issue = async (giftPurpose: string | null) => {
+      const db = new InMemoryD1();
+      seedIntentRow(db, { gift_type: "OFRENDA", gift_purpose: giftPurpose });
+      const eventId = seedWompiEvent(db, correlationWebhook());
+      const sent: Array<{ subject: string; text: string }> = [];
+      vi.spyOn(MhClient.prototype, "transmitDte").mockResolvedValue({
+        accepted: true,
+        estado: "PROCESADO",
+        selloRecibido: "SELLO-CAMPANA",
+        observaciones: [],
+        raw: { estado: "PROCESADO" }
+      });
+      const record = await new IssuancePipeline({
+        ...(await pipelineEnv(db)),
+        MOCK_EXTERNAL_SERVICES: "false",
+        GIFT_PURPOSES: purposes,
+        EMAIL_FROM: "comprobantes@example.org",
+        EMAIL: {
+          send: async (message: unknown) => {
+            sent.push(message as { subject: string; text: string });
+            return { messageId: "campaign-receipt" };
+          }
+        } as SendEmail
+      }).processWompiEvent(eventId);
+      const cde = JSON.parse(record!.plain_json) as Record<string, any>;
+      // Las únicas partes que cambian entre dos emisiones cualesquiera.
+      for (const field of ["codigoGeneracion", "fecEmi", "horEmi"]) delete cde.identificacion[field];
+      return { cde, sent, numeroControl: record!.numero_control };
+    };
+
+    const regular = await issue(null);
+    const campaign = await issue("Campaña de ejemplo");
+
+    expect(campaign.cde).toEqual(regular.cde);
+    expect(regular.sent).toHaveLength(1);
+    expect(regular.sent[0]!.text).not.toContain("campaña");
+    expect(campaign.sent).toEqual([expect.objectContaining({
+      subject: `Gracias por la campaña ${campaign.numeroControl}`,
+      text: expect.stringMatching(/^Apreciable .+, recibimos \$25\.00 para la campaña\.$/)
+    })]);
+  });
+
   it("omits the TipoAportacion apéndice for an intent with no gift type", async () => {
     const db = new InMemoryD1();
     seedIntentRow(db); // gift_type undefined → treated as null

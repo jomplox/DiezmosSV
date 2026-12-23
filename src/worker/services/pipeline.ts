@@ -17,6 +17,7 @@ import { sendOperationalAlert } from "./alerts";
 import { loadEmailBranding } from "./branding";
 import { classifyEmailDispatchError, emailDeliveryAuditEvidence, EmailService, type EmailDeliveryResult } from "./email";
 import { EMAIL_TEMPLATES_SETTING_KEY, parseEmailTemplates } from "./emailTemplates";
+import { campaignEmailTemplates } from "./giftPurpose";
 import { resolveDonationIntentBinding } from "./donationIntentBinding";
 import type { DonationIntentBinding } from "./donationIntentBinding";
 import { logWorkerError } from "./observability";
@@ -1757,7 +1758,11 @@ export class IssuancePipeline {
     let response: EmailDeliveryResult;
     let providerDispatchStarted = false;
     try {
-      const templates = parseEmailTemplates(await this.repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
+      const templates = campaignEmailTemplates(
+        this.env,
+        (await this.repo.getCompletedIntentForDocument(record.id))?.gift_purpose,
+        parseEmailTemplates(await this.repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
+      );
       const branding = await loadEmailBranding(this.repo, this.env);
       response = await new EmailService(this.env, templates, branding).sendReceipt(
         record,

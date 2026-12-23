@@ -105,6 +105,8 @@ export interface ValidatedIntentInput extends ValidatedDonorData {
   // (Stripe) path — which never sends it — keeps working. Present-but-invalid is
   // rejected (invalid_gift_type).
   giftType: DonationGiftType | null;
+  // Receipt label of a campaign gift, resolved by the route (see giftPurpose.ts).
+  giftPurpose?: string | null;
 }
 
 // A draft intent carries only the amount and (optionally) the gift type — the values
@@ -114,6 +116,7 @@ export interface ValidatedIntentInput extends ValidatedDonorData {
 export interface ValidatedDraftIntentInput {
   amountCents: number;
   giftType: DonationGiftType | null;
+  giftPurpose?: string | null;
 }
 
 // Parses dollars (string like "25.50" or a number) into integer cents inside the
@@ -547,6 +550,7 @@ export async function createDonationIntent(
     direccionComplemento: input.direccionComplemento,
     donorPais: input.donorPais,
     giftType: input.giftType,
+    giftPurpose: input.giftPurpose,
     clientIp,
     expiresAt: addHours(start, INTENT_VALIDITY_HOURS),
     datosTokenHash: null,
@@ -588,6 +592,7 @@ export async function createDraftDonationIntent(
     direccionComplemento: null,
     donorPais: null,
     giftType: input.giftType,
+    giftPurpose: input.giftPurpose,
     clientIp,
     expiresAt: addHours(start, INTENT_VALIDITY_HOURS),
     datosTokenHash,

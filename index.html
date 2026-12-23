@@ -11,6 +11,15 @@
           ? "donor"
           : "admin"
       );
+      // Donor pages ship their own dark palette (styles.css). Declaring it here, before
+      // first paint, also keeps Safari's Adaptive Dark Mode from auto-darkening them.
+      // The admin declares nothing and keeps its current behavior.
+      if (document.documentElement.getAttribute("data-bootstrap-route") === "donor") {
+        var colorScheme = document.createElement("meta");
+        colorScheme.name = "color-scheme";
+        colorScheme.content = "light dark";
+        document.head.appendChild(colorScheme);
+      }
     </script>
     <style id="bootstrap-shell-styles">
       :root {
@@ -116,6 +125,17 @@
 
       html[data-bootstrap-route="donor"] #root {
         visibility: hidden;
+      }
+
+      html[data-bootstrap-route="donor"] {
+        color-scheme: light dark;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        html[data-bootstrap-route="donor"],
+        html[data-bootstrap-route="donor"] body {
+          background: #0e0e0f;
+        }
       }
 
       @media (max-width: 640px) {

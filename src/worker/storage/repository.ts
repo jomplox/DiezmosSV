@@ -1141,7 +1141,7 @@ export class Repository {
     return expireDonationIntentsByIdsRepository(this.db, ids, updatedAt);
   }
 
-  async getCompletedIntentForDocument(documentId: string): Promise<{ id: string } | null> {
+  async getCompletedIntentForDocument(documentId: string): Promise<{ id: string; gift_purpose: string | null } | null> {
     return getCompletedIntentForDocumentRepository(this.db, documentId);
   }
 

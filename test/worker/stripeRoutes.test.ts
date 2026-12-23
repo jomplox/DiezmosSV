@@ -93,6 +93,56 @@ describe("Stripe public donation routes", () => {
     expect(giftTypeConflict.response.status).toBe(409);
   });
 
+  it("keeps the configured gift purpose with the checkout and treats a different one as another gift", async () => {
+    workerEnv = {
+      ...workerEnv,
+      GIFT_PURPOSES: JSON.stringify({ campana: "Campaña de ejemplo" })
+    };
+    const gift = { requestId, amount: 50, frequency: "once", giftType: "offering" };
+
+    const unknown = await createCheckout(workerEnv, { ...gift, purpose: "otra" });
+    expect(unknown.response.status).toBe(400);
+    expect(unknown.body).toMatchObject({ error: "invalid_gift_purpose" });
+    expect(database.prepare("SELECT COUNT(*) AS count FROM stripe_checkout_sessions").get())
+      .toEqual({ count: 0 });
+
+    const created = await createCheckout(workerEnv, { ...gift, purpose: "campana" });
+    expect(created.response.status).toBe(201);
+    expect(database.prepare("SELECT gift_purpose FROM stripe_checkout_sessions").get())
+      .toEqual({ gift_purpose: "Campaña de ejemplo" });
+
+    const replay = await createCheckout(workerEnv, { ...gift, purpose: "campana" });
+    expect(replay.response.status).toBe(200);
+    const withoutPurpose = await createCheckout(workerEnv, gift);
+    expect(withoutPurpose.response.status).toBe(409);
+  });
+
+  it("names the gift purpose on Stripe's form, unchanged when an unanswered request is retried", async () => {
+    const descriptions: Array<string | null> = [];
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const params = new URLSearchParams(await request.text());
+      descriptions.push(params.get("line_items[0][price_data][product_data][description]"));
+      return descriptions.length === 1
+        ? stripeJson({ error: { type: "api_error", message: "ambiguous fixture" } }, 500, {
+          "stripe-should-retry": "false"
+        })
+        : stripeCheckoutJson(params);
+    }));
+    const purposeEnv: Env = {
+      ...stripeProxyEnv(workerEnv),
+      GIFT_PURPOSES: JSON.stringify({ campana: "Campaña de ejemplo" })
+    };
+    const gift = { requestId, amount: 50, frequency: "once", giftType: "offering", purpose: "campana" };
+
+    expect((await createCheckout(purposeEnv, gift)).response.status).toBe(502);
+    expect((await createCheckout(purposeEnv, gift)).response.status).toBe(201);
+    expect(descriptions).toEqual([
+      "Entrega única · Campaña de ejemplo",
+      "Entrega única · Campaña de ejemplo"
+    ]);
+  });
+
   it("releases a Stripe provider claim when reservation persistence fails", async () => {
     workerEnv = { ...workerEnv, DB: withFailingStripeReservation(database) };
 

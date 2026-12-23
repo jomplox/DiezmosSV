@@ -5309,6 +5309,268 @@ pre {
   }
 }
 
+/* Donor pages in dark mode. index.html declares color-scheme "light dark" on the donor
+   routes only, so Safari's Adaptive Dark Mode leaves them alone and this palette is
+   what a dark-mode donor sees: the same monochrome ceremony, inverted (light text and
+   white primary fills on near-black). Provider iframes (Wompi, Stripe, Givebutter)
+   still draw their own light pages inside the hosted surfaces. */
+@media (prefers-color-scheme: dark) {
+  html[data-bootstrap-route="donor"] {
+    --donar-dark-page: #0e0e0f;
+    --donar-dark-card: #18181a;
+    --donar-dark-raised: #222225;
+    --donar-dark-hover: #2b2b2f;
+    --donar-dark-line: #2e2e31;
+    --donar-dark-line-strong: #3d3d42;
+    --donar-dark-ink: #f2f2f2;
+    --donar-dark-label: #d6d6d6;
+    --donar-dark-ink-secondary: #b3b3b3;
+    --donar-dark-ink-muted: #8e8e93;
+    /* Shared tokens the donor pages inherit (base button, .error, .auth-notice). */
+    --ink: var(--donar-dark-ink);
+    --ink-secondary: var(--donar-dark-ink-secondary);
+    --ink-muted: var(--donar-dark-ink-muted);
+    --line: var(--donar-dark-line);
+    --line-strong: var(--donar-dark-line-strong);
+    --surface: var(--donar-dark-raised);
+    --surface-muted: var(--donar-dark-page);
+    --danger: #ff8b80;
+    --danger-ink: #ff8b80;
+    --danger-border: #7a3a35;
+    --accent-tint: var(--donar-dark-raised);
+    --accent-tint-border: var(--donar-dark-line-strong);
+    --accent-ink: var(--donar-dark-ink);
+    background: var(--donar-dark-page);
+  }
+
+  html[data-bootstrap-route="donor"] body,
+  html[data-bootstrap-route="donor"] .donar-screen {
+    background: var(--donar-dark-page);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-card {
+    background: var(--donar-dark-card);
+    border-color: var(--donar-dark-line);
+    box-shadow: none;
+    color: var(--donar-dark-ink);
+  }
+
+  /* Configured logos are uploaded for a light page; show them as a white mark. The
+     stock vector logo is recolored directly. */
+  html[data-bootstrap-route="donor"] img.donar-logo {
+    filter: brightness(0) invert(1);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-logo path {
+    fill: var(--donar-dark-ink);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-door-icon g[stroke="#595959"],
+  html[data-bootstrap-route="donor"] .donar-title-world-icon g[stroke="#595959"] {
+    stroke: var(--donar-dark-ink-secondary);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-door-icon circle[fill="#ffffff"] {
+    fill: var(--donar-dark-raised);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-title-world-icon circle[fill="#ffffff"] {
+    fill: var(--donar-dark-card);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-card h1,
+  html[data-bootstrap-route="donor"] .donar-glyph,
+  html[data-bootstrap-route="donor"] .donar-summary-line,
+  html[data-bootstrap-route="donor"] .donar-summary-edit:hover,
+  html[data-bootstrap-route="donor"] .donar-card .link-button:hover,
+  html[data-bootstrap-route="donor"] .donar-change-door:hover,
+  html[data-bootstrap-route="donor"] .donar-thanks,
+  html[data-bootstrap-route="donor"] .donar-thanks h1,
+  html[data-bootstrap-route="donor"] .donar-stripe-hosted-preview h2 {
+    color: var(--donar-dark-ink);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-form label,
+  html[data-bootstrap-route="donor"] .donar-segment-option,
+  html[data-bootstrap-route="donor"] .donar-result-return,
+  html[data-bootstrap-route="donor"] .donar-stripe-mock-banner {
+    color: var(--donar-dark-label);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-assurance,
+  html[data-bootstrap-route="donor"] .donar-intro,
+  html[data-bootstrap-route="donor"] .donar-note,
+  html[data-bootstrap-route="donor"] .donar-stripe-monthly-note,
+  html[data-bootstrap-route="donor"] .donar-summary-edit,
+  html[data-bootstrap-route="donor"] .donar-provider-choice-copy small,
+  html[data-bootstrap-route="donor"] .donar-provider-choice-arrow,
+  html[data-bootstrap-route="donor"] .donar-givebutter-loading,
+  html[data-bootstrap-route="donor"] .donar-givebutter-hint,
+  html[data-bootstrap-route="donor"] .donar-card .link-button,
+  html[data-bootstrap-route="donor"] .donar-support a,
+  html[data-bootstrap-route="donor"] .donar-widget-loading,
+  html[data-bootstrap-route="donor"] .donar-landing-subtitle,
+  html[data-bootstrap-route="donor"] .donar-landing-unifier,
+  html[data-bootstrap-route="donor"] .donar-door-desc,
+  html[data-bootstrap-route="donor"] .donar-change-door,
+  html[data-bootstrap-route="donor"] .donar-stripe-loading,
+  html[data-bootstrap-route="donor"] .donar-stripe-disclosure,
+  html[data-bootstrap-route="donor"] .donar-stripe-hosted-preview p,
+  html[data-bootstrap-route="donor"] .donar-result-checking p,
+  html[data-bootstrap-route="donor"] .donar-stripe-trust {
+    color: var(--donar-dark-ink-secondary);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-step-label,
+  html[data-bootstrap-route="donor"] .donar-step-indicator,
+  html[data-bootstrap-route="donor"] .donar-hero-currency,
+  html[data-bootstrap-route="donor"] .donar-support,
+  html[data-bootstrap-route="donor"] .donar-stripe-hosted-brand span:last-child {
+    color: var(--donar-dark-ink-muted);
+  }
+
+  /* Primary fills invert: white with black text, as black-on-white is in light mode. */
+  html[data-bootstrap-route="donor"] .donar-card .primary,
+  html[data-bootstrap-route="donor"] .donar-segment-option.active,
+  html[data-bootstrap-route="donor"] .donar-chip.active {
+    background: var(--donar-dark-ink);
+    border-color: var(--donar-dark-ink);
+    color: #000000;
+  }
+
+  html[data-bootstrap-route="donor"] .donar-card .primary:hover {
+    background: #ffffff;
+    border-color: #ffffff;
+  }
+
+  html[data-bootstrap-route="donor"] .donar-card button:focus-visible,
+  html[data-bootstrap-route="donor"] .donar-card a:focus-visible,
+  html[data-bootstrap-route="donor"] .donar-card input:focus-visible,
+  html[data-bootstrap-route="donor"] .donar-card select:focus-visible,
+  html[data-bootstrap-route="donor"] .donar-card textarea:focus-visible,
+  html[data-bootstrap-route="donor"] .donar-segment-option:has(input:focus-visible),
+  html[data-bootstrap-route="donor"] .donar-door:focus-visible {
+    outline-color: var(--donar-dark-ink);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-provider-choice:focus-visible {
+    outline-color: rgba(255, 255, 255, 0.4);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-form input,
+  html[data-bootstrap-route="donor"] .donar-form select,
+  html[data-bootstrap-route="donor"] .donar-form textarea,
+  html[data-bootstrap-route="donor"] .donar-chip,
+  html[data-bootstrap-route="donor"] .donar-door,
+  html[data-bootstrap-route="donor"] .donar-provider-choice {
+    background: var(--donar-dark-raised);
+    border-color: var(--donar-dark-line-strong);
+    color: var(--donar-dark-ink);
+    box-shadow: none;
+  }
+
+  html[data-bootstrap-route="donor"] .donar-form input:focus,
+  html[data-bootstrap-route="donor"] .donar-form select:focus,
+  html[data-bootstrap-route="donor"] .donar-form textarea:focus,
+  html[data-bootstrap-route="donor"] .donar-chip:hover,
+  html[data-bootstrap-route="donor"] .donar-door:hover,
+  html[data-bootstrap-route="donor"] .donar-door:focus-visible,
+  html[data-bootstrap-route="donor"] .donar-provider-choice:hover {
+    border-color: var(--donar-dark-ink);
+    box-shadow: none;
+  }
+
+  /* Re-assert the invalid border over the dark control border above. */
+  html[data-bootstrap-route="donor"] .donar-form input[aria-invalid="true"],
+  html[data-bootstrap-route="donor"] .donar-form select[aria-invalid="true"],
+  html[data-bootstrap-route="donor"] .donar-form textarea[aria-invalid="true"] {
+    border-color: var(--danger);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-segment {
+    background: var(--donar-dark-raised);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-segment-option:not(.active):hover {
+    background: var(--donar-dark-hover);
+  }
+
+  /* The hero amount is an underline, not a box: undo the dark control fill above. */
+  html[data-bootstrap-route="donor"] .donar-hero-amount input {
+    color: var(--donar-dark-ink);
+    caret-color: var(--donar-dark-ink);
+    background: transparent;
+    border-bottom-color: var(--donar-dark-line-strong);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-hero-amount input:focus {
+    border-bottom-color: var(--donar-dark-ink);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-hero-amount input::placeholder {
+    color: #4a4a4f;
+  }
+
+  html[data-bootstrap-route="donor"] .donar-foreign-toggle input[type="checkbox"] {
+    accent-color: var(--donar-dark-ink);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-summary,
+  html[data-bootstrap-route="donor"] .donar-hosted-surface {
+    border-color: var(--donar-dark-line-strong);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-hosted-surface,
+  html[data-bootstrap-route="donor"] .donar-givebutter-frame,
+  html[data-bootstrap-route="donor"] .donar-givebutter-loading,
+  html[data-bootstrap-route="donor"] .donar-stripe-loading,
+  html[data-bootstrap-route="donor"] .donar-stripe-hosted-preview {
+    background: var(--donar-dark-card);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-spinner {
+    border-color: var(--donar-dark-line-strong);
+    border-top-color: var(--donar-dark-ink);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-stripe-load-error .secondary {
+    border-color: var(--donar-dark-ink);
+    background: transparent;
+    color: var(--donar-dark-ink);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-provider-dock {
+    border-top-color: var(--donar-dark-line);
+    background: rgba(24, 24, 26, 0.98);
+    box-shadow: none;
+  }
+
+  html[data-bootstrap-route="donor"] .donar-stripe-mock-banner {
+    border-color: var(--donar-dark-line-strong);
+    background: var(--donar-dark-raised);
+  }
+
+  html[data-bootstrap-route="donor"] .donar-stripe-hosted-skeleton span {
+    border-color: var(--donar-dark-line);
+    background: var(--donar-dark-raised);
+  }
+}
+
+/* Phones: the card goes full-bleed, so the page takes the card color, as in light. */
+@media (prefers-color-scheme: dark) and (max-width: 430px) {
+  html[data-bootstrap-route="donor"],
+  html[data-bootstrap-route="donor"] body,
+  html[data-bootstrap-route="donor"] .donar-screen {
+    background: var(--donar-dark-card);
+  }
+}
+
+@media (prefers-color-scheme: dark) and (prefers-reduced-motion: reduce) {
+  html[data-bootstrap-route="donor"] .donar-spinner {
+    border-top-color: var(--donar-dark-line-strong);
+  }
+}
+
 .toast-region {
   pointer-events: none;
 }

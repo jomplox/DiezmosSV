@@ -315,10 +315,13 @@ export function renderEmailTemplateValue(
   };
 }
 
-function mergeEmailTemplates(input: unknown): EmailTemplateSettings {
-  const defaults = cloneDefaultTemplates();
+export function mergeEmailTemplates(
+  input: unknown,
+  base: EmailTemplateSettings = cloneDefaultTemplates()
+): EmailTemplateSettings {
+  const merged = { ...base };
   if (!isRecord(input)) {
-    return defaults;
+    return merged;
   }
   for (const definition of EMAIL_TEMPLATE_DEFINITIONS) {
     const rawTemplate = input[definition.type];
@@ -326,15 +329,15 @@ function mergeEmailTemplates(input: unknown): EmailTemplateSettings {
     try {
       const rawSubject = stringValue(rawTemplate.subject);
       assertSafeEmailSubject(rawSubject);
-      const subject = rawSubject.trim() || defaults[definition.type].subject;
-      const body = stringValue(rawTemplate.body).trim() || defaults[definition.type].body;
+      const subject = rawSubject.trim() || merged[definition.type].subject;
+      const body = stringValue(rawTemplate.body).trim() || merged[definition.type].body;
       assertSupportedPlaceholders(definition, subject, body);
-      defaults[definition.type] = { subject, body };
+      merged[definition.type] = { subject, body };
     } catch (error) {
       if (!(error instanceof EmailTemplateValidationError)) throw error;
     }
   }
-  return defaults;
+  return merged;
 }
 
 function assertSupportedPlaceholders(

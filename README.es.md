@@ -419,8 +419,12 @@ no llega a ningún lado. El evento lleva el monto en USD, un SHA-256 truncado de
 Checkout Session como `transaction_id` (nunca el ID mismo, que abre las páginas de la entrega) y la dirección
 de la página sin su consulta. Primero van los valores predeterminados de consentimiento: sin almacenamiento
 publicitario en el EEE, el Reino Unido y Suiza, y sin personalización ni Analytics en ningún lugar. No hay
-`gtag('config')`, de modo que los demás destinos de la misma etiqueta de Google no envían nada. El build
-privado rechaza cualquier otro valor; omita la clave y el navegador no reporta nada.
+`gtag('config')`, de modo que los demás destinos de la misma etiqueta de Google no envían nada. Sin esa
+llamada, la etiqueta tampoco guarda el clic de un anuncio; por eso, cuando un anuncio enlaza directamente a
+la aplicación, esta guarda el `gclid` en la cookie `_gcl_aw` de gtag durante 90 días, una vez que
+`/cdn-cgi/trace` del borde de Cloudflare ubica al visitante fuera de esas regiones de consentimiento; sin
+respuesta, no guarda nada. El build privado rechaza cualquier otro valor; omita la clave y el navegador no
+reporta ni guarda nada.
 
 ```bash
 export DIEZMOSSV_STAGING_DEPLOY_CONFIG=/ruta/privada/absoluta/staging.env
@@ -636,6 +640,7 @@ configuración privada seleccionada y se duplican por ambiente de Wrangler:
 | `ARCHIVE` (binding) | Binding del bucket de R2 para la exportación mensual de retención legal y los objetos del logo de marca blanca. La configuración de ejemplo versionada nombra `diezmossv-local-archive-example`, `diezmossv-staging-archive-example` y `diezmossv-production-archive-example`; los nombres reales de bucket pertenecen únicamente a la configuración privada seleccionada. |
 | `EMAIL_ARBITRARY_RECIPIENTS` | Marcador opcional `"true"` que se define después de confirmar que Cloudflare Email Sending puede alcanzar direcciones externas de donantes. El ejemplo versionado ya lo define para `staging`; local y producción lo dejan sin definir. |
 | `DONATION_INTAKE_DISABLED` | Interruptor de emergencia para nueva recepción pública. Cuando vale exactamente `"true"`, las mutaciones de intentos Wompi y `POST /api/donations/stripe/checkout` responden `503 donation_intake_disabled`; `/`, `/donar` y `/donar/gracias` sirven un documento vacío y cerrado. La página de resultado de Stripe, lecturas de estado, webhook, recibos y Billing Portal (incluido el enlace de administración enviado por correo) siguen disponibles para no dejar varado a un donante existente o mensual. El webhook de Wompi, la tubería de emisión y el panel de administración también siguen funcionando. El ejemplo versionado lo fija en `"true"` para `production`; sin definir o con cualquier otro valor, la recepción queda abierta. |
+| `GIFT_PURPOSES` | Mapa JSON opcional de un código de campaña a su etiqueta, por ejemplo `{"campana":"Fondo de construcción"}`; cada etiqueta tiene de 1 a 60 caracteres. Una campaña con sus propios correos de recibo usa un objeto: `{"campana":{"label":"Fondo de construcción","emails":{"dteReceipt":{"subject":"…","body":"…"},"stripeAcknowledgment":{"subject":"…","body":"…"}}}}`, con las mismas variables que las plantillas del panel de administración; si falta uno o no es válido, se usa la plantilla habitual. Un sitio de campaña aparte envía el código como `purpose` al iniciar una entrega. La etiqueta se guarda con la entrega, así que los cambios posteriores no alteran las ya iniciadas. Un código sin etiqueta utilizable se rechaza con `400 invalid_gift_purpose` antes de realizar la entrega; las entregas sin `purpose` no cambian. |
 | `MH_AUTH_URL_*` · `MH_RECEPCION_URL_*` · `MH_ANULACION_URL_*` | Endpoints de MH disponibles solo para el carril de credenciales del despliegue. `MH_AUTH_URL_TEST_FALLBACK` puede estar ausente/vacío, ser la URL oficial exacta de autenticación TEST (sin efecto), o la URL exacta de autenticación central `https://api.dtes.mh.gob.sv/seguridad/auth` para cuentas TEST tras el código 106 de MH. Cualquier otro valor se rechaza antes de la recepción por Wompi y antes de enviar credenciales al respaldo; no es una capacidad de transmisión en PROD. |
 | `MH_USER_AGENT` | Encabezado User-Agent enviado a MH. |
 | `EMISOR_CONFIG_JSON` | La configuración del emisor de demostración/local vive en el archivo de entorno privado seleccionado; el valor remoto real se define como secreto de Cloudflare. |
@@ -953,7 +958,10 @@ solo el vehículo de donación en EE. UU., nunca un beneficiario distinto; el te
 residencia, no en el destino. En la ruta SV el donante primero indica si su aportación es un **diezmo**
 o una **ofrenda** (un selector de chips obligatorio); esa elección da nombre a la hoja de Wompi y viaja
 en el apéndice del CDE como una línea informativa `TipoAportacion`, mientras que la `descripcion` legal
-se mantiene en **`DONACIÓN`**.
+se mantiene en **`DONACIÓN`**. Una entrega iniciada por un sitio de campaña puede tener sus propios
+correos de recibo (vea `GIFT_PURPOSES`). El CDE nunca nombra la campaña: su JSON y su PDF son iguales a
+los de cualquier otra entrega. El recibo de EE. UU. sí la nombra, en una línea «DONATION PURPOSE», igual
+que el formulario de Stripe y el correo del recibo de EE. UU.
 
 El Worker valida los datos del formulario, persiste un **intento de donación** (identidad + dirección
 únicamente; el nombre y el correo se guardan nulos, salvo la razón social de la empresa) y genera un
