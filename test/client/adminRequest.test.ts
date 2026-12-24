@@ -63,6 +63,25 @@ describe("admin request", () => {
     expect(await sent[0].json()).toEqual({ email: "ana@example.org" });
   });
 
+  it.each<[string, (request: AdminRequest) => Promise<unknown>]>([
+    ["json", (request) => request.json("/api/statements/stripe/annual/send", { method: "POST" })],
+    ["upload", (request) => request.upload("/api/settings/branding/logo", LOGO)]
+  ])("does not take a cut-short answer to %s for an empty one", async (_verb, call) => {
+    workerAnswers(() => new Response('{"sent": 1, "ski'));
+
+    const error = await call(createAdminRequest("session-token")).catch((reason: unknown) => reason);
+
+    expect(error).toEqual(new Error("La respuesta del servidor llegó incompleta. Actualice y revise antes de repetir la acción."));
+    // The Worker did not refuse: it may have done the work.
+    expect(isApiError(error)).toBe(false);
+  });
+
+  it("accepts an answer that has no content by design", async () => {
+    workerAnswers(() => new Response(null, { status: 204 }));
+
+    await expect(createAdminRequest("session-token").json("/api/auth/logout", { method: "POST" })).resolves.toEqual({});
+  });
+
   it("sends no credentials before sign-in", async () => {
     workerAnswers(() => Response.json({ bootstrapAvailable: false }));
 

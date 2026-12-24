@@ -55,7 +55,7 @@ export function createAdminRequest(
           },
           body: options.body ? JSON.stringify(options.body) : undefined
         });
-        return (await readJson(response)) as T;
+        return (await readAnswer(response)) as T;
       }),
 
     async download(path, fallbackFilename) {
@@ -72,7 +72,7 @@ export function createAdminRequest(
     upload: <T>(path: string, file: File) =>
       asAccount(async () => {
         const response = await send(path, { method: "PUT", headers: { "Content-Type": file.type }, body: file });
-        return (await readJson(response)) as T;
+        return (await readAnswer(response)) as T;
       })
   };
 }
@@ -96,7 +96,15 @@ class ApiError extends Error {
   }
 }
 
-// An answer without a readable JSON body counts as an empty one.
+// The Worker did not refuse, so an answer cut short says nothing of what it did.
+function readAnswer(response: Response): Promise<unknown> {
+  if (response.status === 204) return Promise.resolve({});
+  return response.json().catch(() => {
+    throw new Error("La respuesta del servidor llegó incompleta. Actualice y revise antes de repetir la acción.");
+  });
+}
+
+// A refusal without a readable JSON body is known by its status alone.
 function readJson(response: Response): Promise<unknown> {
   return response.json().catch(() => ({}));
 }

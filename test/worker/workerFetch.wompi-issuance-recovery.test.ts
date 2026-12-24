@@ -19,8 +19,8 @@ describe("Wompi document identifier reservation", () => {
     insertRow(db, "wompi_events", wompiEventForReservation());
     const repo = new Repository(sqliteD1(db));
 
-    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
-    const repeated = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
+    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
+    const repeated = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
 
     expect(identifiers).toMatchObject({
       sequence: 1,
@@ -35,7 +35,7 @@ describe("Wompi document identifier reservation", () => {
     insertRow(db, "wompi_events", wompiEventForReservation());
     const repo = new Repository(sqliteD1(db));
 
-    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004");
+    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004", "2026-07-18");
 
     expect(identifiers.numeroControl).toBe("DTE-15-M001P004-000000000000001");
   });
@@ -44,7 +44,7 @@ describe("Wompi document identifier reservation", () => {
     const db = migratedDatabase();
     const repo = new Repository(sqliteD1(db));
 
-    await repo.nextControlSequence("00", "m001-p004");
+    await repo.nextControlSequence("00", "m001-p004", "2026-07-18");
 
     expect(storedRows(db, "document_sequences").map((row) => row.control_prefix)).toEqual(["M001P004"]);
   });
@@ -54,13 +54,13 @@ describe("Wompi document identifier reservation", () => {
     insertRow(db, "wompi_events", wompiEventForReservation());
     const repo = new Repository(sqliteD1(db));
 
-    const reserved = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
+    const reserved = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
 
     await expect(
-      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P005")
+      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P005", "2026-07-18")
     ).rejects.toThrow(/prefijo/i);
     await expect(
-      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004")
+      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004", "2026-07-18")
     ).resolves.toEqual(reserved);
     expect(storedRow(db, "wompi_events", "wompi_1")).toMatchObject({
       control_prefix: "M001P004",
@@ -75,7 +75,7 @@ describe("Wompi document identifier reservation", () => {
     insertRow(db, "wompi_events", wompiEventForReservation());
     const repo = new Repository(sqliteD1(db));
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "short")).rejects.toThrow();
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "short", "2026-07-18")).rejects.toThrow();
     expect(nextSequence(db)).toBe(1);
   });
 
@@ -84,7 +84,7 @@ describe("Wompi document identifier reservation", () => {
     insertRow(db, "wompi_events", wompiEventForReservation());
     const repo = new Repository(sqliteD1(db));
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "01", "M001P004")).rejects.toThrow();
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "01", "M001P004", "2026-07-18")).rejects.toThrow();
     expect(nextSequence(db)).toBe(1);
   });
 
@@ -93,7 +93,7 @@ describe("Wompi document identifier reservation", () => {
     insertRow(db, "wompi_events", wompiEventForReservation({ control_prefix: "M001P004" }));
     const repo = new Repository(sqliteD1(db));
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004")).rejects.toThrow();
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18")).rejects.toThrow();
     expect(nextSequence(db)).toBe(1);
   });
 });

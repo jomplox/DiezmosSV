@@ -91,7 +91,7 @@ facturado por invocación, auditable y barato de operar.
 | 🏷️ **Marca blanca** | Personalice el panel, las páginas del donante, el correo al donante, **el PDF del comprobante y la constancia anual** con el nombre visible de su iglesia, su color de acento, su dirección de soporte y sus logos (guardados en R2) desde la configuración de **Marca** — sin necesidad de un fork. Un logo cargado se ajusta a la misma banda de tinta reservada que trae el logo por defecto, de modo que el diseño alrededor sigue siendo válido. |
 | 🛡️ **Acceso seguro** | Hash de contraseñas con PBKDF2, sesiones por token bearer, control de acceso basado en roles, restablecimiento de contraseña autogestionado y limitación de tasa respaldada en D1 sobre el inicio de sesión, el restablecimiento de contraseña y los endpoints públicos de donación — con procedencia auditada por cada claim. |
 | 📬 **Correo con marca** | Todo el correo al donante se envía como HTML con la marca de la organización. Los propietarios pueden editar plantillas separadas de asunto/cuerpo para comprobantes CDE e invalidaciones de El Salvador, y para constancias inmediatas, correcciones/revocaciones por reembolso y constancias anuales de Stripe en EE. UU. Los PDF estadounidenses permanecen como documentos legales fijos. |
-| 🚨 **Alertas operativas** | Alerta a una dirección de correo configurable ante fallos de emisión, fallos de entrega del comprobante, indisponibilidad de MH, CDE sin resultado de MH, eventos estancados, fallos de retención y vencimiento del certificado de firma de MH. Cada incidente emite además un evento `operational_alert` en Workers Logs, libre de datos personales, para alertar de forma independiente desde Cloudflare Observability y entregar por Notifications. |
+| 🚨 **Alertas operativas** | Alerta a una dirección de correo configurable ante fallos de emisión, fallos de entrega del comprobante, indisponibilidad de MH, CDE sin resultado de MH, CDE aceptados sin terminar, eventos estancados, fallos de retención y vencimiento del certificado de firma de MH. Cada incidente emite además un evento `operational_alert` en Workers Logs, libre de datos personales, para alertar de forma independiente desde Cloudflare Observability y entregar por Notifications. |
 | 🗃️ **Retención legal** | Un cron mensual exporta a R2 una instantánea inmutable y verificada por hash de todos los registros legales, para retención tributaria de varios años con independencia de D1. El panel **Respaldos mensuales** permite explorar, verificar y descargar cada mes como ZIP. |
 
 > 💸 **Ejecútelo antes de tener credenciales.** La configuración por defecto (local) de `wrangler.toml`
@@ -211,7 +211,7 @@ DiezmosSV/
 │   ├── client/                 # Panel React + Vite, /donar, fuentes, recursos
 │   └── shared/                 # Catálogos · DUI · NIT · ventanas legales · política de contraseñas
 │                               # correcciones fiscales · entrega · montos · correo
-├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0052)
+├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0053)
 ├── DTE/svfe-json-schemas/      # Esquemas JSON de MH para validación
 ├── docs/                       # Despliegue/UAT · manual del operador · restauración de retención
 │                               # cutover/conciliación de claims fiscales · recuperación previa al CDE
@@ -1075,9 +1075,11 @@ Usuarios, Exportar, Configuración.
 - **Fallos** lista tanto los fallos a nivel de CDE (`FAILED` y `REJECTED` de MH) **como los fallos de
   emisión previos al CDE** — eventos aprobados de Wompi que murieron antes de que existiera un
   documento — con evidencia del error buscable y recuperación guiada, para que ninguna donación
-  aprobada se pierda en silencio. También lista un CDE cuya transmisión lleva una hora sin un
-  resultado de MH registrado; una alerta diaria lo nombra hasta que alguien lo concilie, y el Worker
-  nunca lo reenvía. También lista, como **Aviso por revisar**, el CDE invalidado cuyo aviso al
+  aprobada se pierda en silencio. También lista un CDE cuya transmisión o invalidación lleva una
+  hora sin un resultado de MH registrado; una alerta diaria lo nombra hasta que alguien lo concilie,
+  y el Worker nunca lo reenvía. Un CDE aceptado que sigue sin terminar después de una hora, cuyo
+  donante quizá no tenga comprobante, aparece como **Comprobante por completar** y también recibe
+  una alerta diaria. También lista, como **Aviso por revisar**, el CDE invalidado cuyo aviso al
   donante espera a una persona.
 - **Analítica** grafica las tendencias del carril de Wompi (montos, conteos, mezcla diezmo/ofrenda)
   agrupadas en America/El_Salvador (UTC-6 fijo). Los CDE emitidos a mano (rápido/avanzado) se excluyen
@@ -1208,7 +1210,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 ## 📚 Modelo de datos
 
 <details>
-<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0052)</strong></summary>
+<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0053)</strong></summary>
 
 <br/>
 
@@ -1222,7 +1224,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 | `contingency_periods` | Ventanas históricas de caída de MH (solo lectura; las emisiones nuevas se difieren en su lugar). |
 | `audit_logs` | Bitácora inmutable de acciones: actor, acción, entidad, metadatos. |
 | `mh_tokens` | Tokens de autenticación de MH cacheados, por ambiente. |
-| `document_sequences` | Contadores de número de control por ambiente/prefijo. Los avanza la tubería de emisión y, para las correcciones fiscales, un trigger de base de datos que incrementa el contador dentro de la misma transacción de la sentencia que hace la reserva y aborta salvo que mueva exactamente una fila. |
+| `document_sequences` | Contadores de número de control por ambiente, prefijo y ejercicio fiscal: el número vuelve a 1 con el primer CDE de cada año, según la `fecEmi` en hora de El Salvador. El prefijo solo es la serie de 2026 y anteriores; los años siguientes usan `prefijo@año`, que nunca aparece en el CDE (0053). Los avanza la tubería de emisión y, para las correcciones fiscales, un trigger de base de datos que incrementa el contador dentro de la misma transacción de la sentencia que hace la reserva y aborta salvo que mueva exactamente una fila. |
 | `email_deliveries` | Intentos de correo reclamados, evidencia de envío/resultado, IDs del proveedor y hashes de evidencia del PDF/JSON. |
 | `operational_alert_deliveries` | Claims por incidente y por destinatario para la entrega del correo de alerta. |
 | `stripe_checkout_sessions` | Intento de Checkout del carril estadounidense y estado saneado del proveedor, con cronologías monotónicas independientes de Checkout y suscripción, y marcas de incorporación para suscripciones mensuales heredadas de un sitio de donaciones retirado (0048). |

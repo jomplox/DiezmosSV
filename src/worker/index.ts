@@ -171,7 +171,7 @@ import {
 import { donorFilterLengthError } from "../shared/donorFilters";
 import { isValidEmail } from "../shared/email";
 import { elSalvadorDateOnly, formatElSalvadorDate } from "../shared/legalWindows";
-import { elSalvadorRangeWindow, previousElSalvadorMonth } from "../shared/elSalvadorCalendar";
+import { elSalvadorDayKey, elSalvadorRangeWindow, previousElSalvadorMonth } from "../shared/elSalvadorCalendar";
 import {
   FiscalCorrectionValidationError,
   fiscalCorrectionChangedFields,
@@ -842,11 +842,16 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
   } catch (error) {
     logWorkerError(env, "certificate_expiry_check_failed", error);
   }
-  // Last: it sends one e-mail per CDE, and a mail provider that never answers holds up what follows.
+  // Last: these send one e-mail per CDE, and a mail provider that never answers holds up what follows.
   try {
-    await pipeline.alertOnOldTransmissionClaims();
+    await pipeline.alertOnOldFiscalClaims();
   } catch (error) {
-    logWorkerError(env, "transmission_claim_alert_sweep_failed", error);
+    logWorkerError(env, "fiscal_claim_alert_sweep_failed", error);
+  }
+  try {
+    await pipeline.alertOnUnfinalizedCdes();
+  } catch (error) {
+    logWorkerError(env, "unfinalized_cde_alert_sweep_failed", error);
   }
 }
 
@@ -3317,9 +3322,12 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
       }, { status: 409 });
     }
   }
+  // One clock read, so the number and fecEmi fall in the same fiscal year.
+  const issuedAt = new Date();
   const buildWithSequence = (sequence: number) =>
     buildDirectCdeDocument({ ...input, ...donorFields }, config, {
       sequence,
+      issuedAt,
       environment,
       payment: payment.value ?? undefined
     });
@@ -3327,7 +3335,7 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
   try {
     // Trial build: data that cannot become a CDE must fail before a control number is taken.
     cdeDocumentSummary(buildWithSequence(1));
-    document = buildWithSequence(await ctx.repo.nextControlSequence(environment, config.controlPrefix));
+    document = buildWithSequence(await ctx.repo.nextControlSequence(environment, config.controlPrefix, elSalvadorDayKey(issuedAt.toISOString())));
   } catch (error) {
     return jsonResponse({ error: "invalid_test_payload", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }
@@ -3405,10 +3413,12 @@ async function handleAdvancedDte(ctx: ApiRouteContext): Promise<Response> {
   const environment = await activeEmissionEnvironment(ctx.repo, ctx.env);
   let document: Record<string, unknown>;
   try {
+    // One clock read, so the number and fecEmi fall in the same fiscal year.
+    const issuedAt = new Date();
     // Trial build, as in handleTestDte: a draft that cannot become a CDE must not take a control number.
-    cdeDocumentSummary(buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment }));
-    const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
-    document = buildAdvancedCdeDocument(body.draft, config, { sequence, environment });
+    cdeDocumentSummary(buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment, issuedAt }));
+    const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix, elSalvadorDayKey(issuedAt.toISOString()));
+    document = buildAdvancedCdeDocument(body.draft, config, { sequence, environment, issuedAt });
   } catch (error) {
     return jsonResponse({ error: "invalid_advanced_cde", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }

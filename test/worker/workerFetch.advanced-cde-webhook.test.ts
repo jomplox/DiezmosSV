@@ -1,10 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { EnvironmentNotAllowedError } from "../../src/worker/services/environmentPolicy";
 import { IssuancePipeline } from "../../src/worker/services/pipeline";
 import type { DteDocumentRecord, WompiWebhook } from "../../src/worker/types";
 import { makeIntent } from "./fixtures";
+import { setClock } from "./support/controlSeriesFixtures";
 import { TEST_RESEND_REQUEST_ID } from "./support/documentDeliveryFixtures";
 import {
   advancedCdeDraft,
@@ -19,6 +20,7 @@ import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { signWompiBody } from "./support/workerFetchHelpers";
 
 installWorkerFetchGlobals();
+afterEach(() => vi.useRealTimers());
 
 const WOMPI_WEBHOOK_SECRET = "wompi-secret";
 
@@ -271,10 +273,11 @@ describe("advanced CDE generation", () => {
   });
 
   it("refuses a production quick CDE without a payment reference before consuming a control number", async () => {
+    setClock("2026-07-09T18:00:00.000Z");
     const db = migratedDatabase();
     const queued: unknown[] = [];
     openSession(db, "OWNER");
-    const sequenceBefore = nextSequence(db);
+    const sequenceBefore = nextSequence(db, "01");
 
     const response = await postQuickDte(
       db,
@@ -287,17 +290,18 @@ describe("advanced CDE generation", () => {
     await expect(response.json()).resolves.toMatchObject({ error: "missing_payment_reference" });
     expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(queued).toEqual([]);
-    expect(nextSequence(db)).toBe(sequenceBefore);
+    expect(nextSequence(db, "01")).toBe(sequenceBefore);
   });
 
   it("refuses a second live CDE for the same payment reference", async () => {
+    setClock("2026-07-09T18:00:00.000Z");
     const db = migratedDatabase();
     const queued: unknown[] = [];
     openSession(db, "OWNER");
 
     const first = await postQuickDte(db, referencedQuickBody(), "production", queued);
     expect(first.status).toBe(202);
-    const sequenceAfterFirst = nextSequence(db);
+    const sequenceAfterFirst = nextSequence(db, "01");
 
     const second = await postQuickDte(db, referencedQuickBody({ amount: "2000.00" }), "production", queued);
 
@@ -308,7 +312,7 @@ describe("advanced CDE generation", () => {
     });
     expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(1);
     expect(queued).toHaveLength(1);
-    expect(nextSequence(db)).toBe(sequenceAfterFirst);
+    expect(nextSequence(db, "01")).toBe(sequenceAfterFirst);
   });
 
   it("re-issues a payment reference whose earlier CDE MH rejected", async () => {
@@ -1325,7 +1329,7 @@ describe("Wompi webhook integration", () => {
 
     expect(error).toBeInstanceOf(EnvironmentNotAllowedError);
     expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
-    expect(nextSequence(db)).toBe(1);
+    expect(nextSequence(db, "01")).toBe(1);
     expect(storedRows(db, "wompi_events")[0].processed_at).toBeNull();
   });
 

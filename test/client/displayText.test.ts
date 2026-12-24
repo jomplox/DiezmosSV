@@ -87,6 +87,7 @@ describe("client display text", () => {
     expect(auditActionLabel("DTE_TRANSMISSION_DEFERRED")).toBe("Transmisión diferida");
     expect(auditActionLabel("ALERT_SENT:MH_UNAVAILABLE")).toBe("Alerta enviada: Hacienda no disponible");
     expect(auditActionLabel("ALERT_SENT:MH_RESULT_PENDING")).toBe("Alerta enviada: CDE sin resultado de Hacienda");
+    expect(auditActionLabel("ALERT_SENT:CDE_NOT_FINALIZED")).toBe("Alerta enviada: CDE aceptado sin terminar");
     expect(auditActionLabel("ALERT_SENT:DTE_FAILED")).toBe("Alerta enviada: DTE fallido");
     expect(auditActionLabel("ALERT_SENT:ADVANCED_CDE_FAILED")).toBe("Alerta enviada: CDE avanzado fallido");
     expect(auditActionLabel("ALERT_SENT:CONTINGENCY_OPENED")).toBe("Alerta enviada: Periodo histórico abierto");

@@ -90,7 +90,7 @@ auditable, and cheap to run.
 | 🏷️ **White-label** | Rebrand the panel, donor pages, donor email, **the receipt PDF, and the annual certificate** with your church's display name, accent color, support address, and logos (stored in R2) from the **Marca** settings — no fork needed. An uploaded logo is fitted into the same reserved ink band as the built-in default, so the surrounding layout stays valid. |
 | 🛡️ **Secure access** | PBKDF2 password hashing, bearer-token sessions, role-based access control, self-service password reset, and D1-backed rate limiting on login, password reset, and public donation endpoints — with per-claim audit provenance. |
 | 📬 **Branded email** | All donor email is sent as branded HTML. Owners can edit separate subject/body templates for Salvadoran CDE receipts and invalidations, and for U.S. Stripe immediate acknowledgments, refund corrections/revocations, and annual statements. The U.S. PDF attachments remain fixed legal documents. |
-| 🚨 **Operational alerting** | Alerts a configurable email address on emission failures, receipt-delivery failures, MH unavailability, CDEs left without an MH result, stalled events, retention failures, and MH signer-certificate expiry. Each incident also emits a privacy-safe `operational_alert` Workers Logs event for independent Cloudflare Observability alerting and Notifications delivery. |
+| 🚨 **Operational alerting** | Alerts a configurable email address on emission failures, receipt-delivery failures, MH unavailability, CDEs left without an MH result, accepted CDEs left unfinished, stalled events, retention failures, and MH signer-certificate expiry. Each incident also emits a privacy-safe `operational_alert` Workers Logs event for independent Cloudflare Observability alerting and Notifications delivery. |
 | 🗃️ **Legal retention** | A monthly cron exports an immutable, hash-verified snapshot of all legal records to R2 for multi-year tax retention independent of D1. The **Respaldos mensuales** panel browses, verifies, and downloads each month as a ZIP. |
 
 > 💸 **Run it before you have credentials.** The default (local) `wrangler.toml` config sets
@@ -204,7 +204,7 @@ DiezmosSV/
 │   ├── client/                 # React + Vite admin panel, /donar, fonts, assets
 │   └── shared/                 # Catalogs · DUI · NIT · legal windows · password policy
 │                               # fiscal corrections · checkout · money · email
-├── migrations/                 # D1 schema (incremental, append-only 0001…0052)
+├── migrations/                 # D1 schema (incremental, append-only 0001…0053)
 ├── DTE/svfe-json-schemas/      # MH-bundled JSON schemas for validation
 ├── docs/                       # Deploy/UAT · operator runbook · retention-restore
 │                               # fiscal-claim cutover/reconciliation · pre-CDE recovery
@@ -1030,8 +1030,10 @@ Configuración.
 - **Fallos** lists both CDE-level failures (`FAILED` and MH `REJECTED`) **and pre-CDE issuance
   failures** — approved Wompi events that died before a document existed — with searchable error
   evidence and guided recovery, so no approved donation is silently lost. It also lists a CDE whose
-  transmission has gone an hour without a recorded MH result; one alert a day names it until someone
-  reconciles it, and the Worker never resends it. An invalidated CDE whose notice to the donor waits
+  transmission or invalidation has gone an hour without a recorded MH result; one alert a day names
+  it until someone reconciles it, and the Worker never resends it. An accepted CDE that is still
+  unfinished after an hour, so that its donor may have no receipt, is listed as **Comprobante por
+  completar** and alerted on daily too. An invalidated CDE whose notice to the donor waits
   for a person is listed too, as **Aviso por revisar**.
 - **Analítica** charts Wompi-lane trends (amounts, counts, diezmo/ofrenda mix) bucketed in
   America/El_Salvador (fixed UTC-6). Hand-issued CDEs (quick/advanced) are excluded from the charts
@@ -1159,7 +1161,7 @@ The safety model is the fiscal-claim model applied to a repair path:
 ## 🗄 Data model
 
 <details>
-<summary><strong>D1 tables (migrations/0001_init.sql, extended through 0052)</strong></summary>
+<summary><strong>D1 tables (migrations/0001_init.sql, extended through 0053)</strong></summary>
 
 <br/>
 
@@ -1173,7 +1175,7 @@ The safety model is the fiscal-claim model applied to a repair path:
 | `contingency_periods` | Historical MH-outage windows (read-only; new emissions defer instead). |
 | `audit_logs` | Immutable action log: actor, action, entity, metadata. |
 | `mh_tokens` | Cached MH auth tokens, per environment. |
-| `document_sequences` | Control-number counters per environment/prefix. Advanced by the issuance pipeline and, for fiscal corrections, by a database trigger that increments the counter inside the same statement transaction as the reservation and aborts unless it moves exactly one row. |
+| `document_sequences` | Control-number counters per environment, prefix and fiscal year: the number restarts at 1 with the first CDE of each year, decided by `fecEmi` in El Salvador time. The bare prefix is the series of 2026 and earlier; later years use `prefix@year`, which never appears in the CDE (0053). Advanced by the issuance pipeline and, for fiscal corrections, by a database trigger that increments the counter inside the same statement transaction as the reservation and aborts unless it moves exactly one row. |
 | `email_deliveries` | Claimed email attempts, dispatch/outcome evidence, provider IDs, and PDF/JSON evidence hashes. |
 | `operational_alert_deliveries` | Incident- and recipient-scoped claims for alert email delivery. |
 | `stripe_checkout_sessions` | U.S.-lane Checkout intent and sanitized provider state, including independent monotonic checkout/subscription chronology, and adoption markers for legacy monthly subscriptions brought in from a retired donation site (0048). |

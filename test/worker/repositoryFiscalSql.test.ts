@@ -596,7 +596,8 @@ describe("fiscal repository SQL on SQLite", () => {
     const reserved = await repository.reserveWompiDocumentIdentifiers(
       wompiEventId,
       "00",
-      "M001P004"
+      "M001P004",
+      "2026-07-18"
     );
     const document = await repository.createClaimedWompiDteDocument({
       wompiEventId,
@@ -712,7 +713,8 @@ describe("fiscal repository SQL on SQLite", () => {
     const reserved = await repository.reserveWompiDocumentIdentifiers(
       wompiEventId,
       "00",
-      "M001P004"
+      "M001P004",
+      "2026-07-18"
     );
     const document = await repository.createClaimedWompiDteDocument({
       wompiEventId,
@@ -1241,6 +1243,7 @@ describe("fiscal repository SQL on SQLite", () => {
         fiscalClaimId,
         environment: "00",
         controlPrefix: "M001P004",
+        fecEmi: "2026-07-18",
         codigoGeneracion: "91919191-9191-4191-8191-919191919191"
       });
       if (!identifiers) return false;
@@ -1282,6 +1285,7 @@ describe("fiscal repository SQL on SQLite", () => {
       fiscalClaimId,
       environment: "00",
       controlPrefix: "M001P004",
+      fecEmi: "2026-07-18",
       codigoGeneracion: "92929292-9292-4292-8292-929292929292"
     });
     expect(reserved).toEqual({
@@ -1341,6 +1345,7 @@ describe("fiscal repository SQL on SQLite", () => {
       fiscalClaimId,
       environment: "00",
       controlPrefix: "M001P004",
+      fecEmi: "2026-07-18",
       codigoGeneracion: "93939393-9393-4393-8393-939393939393"
     })).resolves.toEqual(reserved);
     expect(database.prepare(
@@ -1723,7 +1728,7 @@ describe("fiscal repository SQL on SQLite", () => {
     const allocations = await Promise.all(
       [first, second].map((result) =>
         result.kind === "claimed"
-          ? repository.nextControlSequence("00", "M001P004")
+          ? repository.nextControlSequence("00", "M001P004", "2026-07-18")
           : Promise.resolve(null)
       )
     );
@@ -4781,6 +4786,7 @@ async function reserveDocumentCorrectionIdentifiers(
     fiscalClaimId: correction.fiscal_claim_id,
     environment: correction.environment,
     controlPrefix,
+    fecEmi: "2026-07-18",
     codigoGeneracion
   })).resolves.toEqual({
     sequence: Number(sequenceText),

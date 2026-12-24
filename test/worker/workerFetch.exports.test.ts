@@ -41,7 +41,7 @@ describe("F960 CSV export", () => {
       ...testDocument(),
       id: "doc_failed",
       wompi_event_id: "wompi_failed",
-      codigo_generacion: "0E9A4B17-C473-4B75-B2C7-E5B06D076D3B",
+      codigo_generacion: "0E000000-0000-4000-8000-0000000000B2",
       numero_control: "DTE-15-M001P004-000000000000010",
       status: "FAILED",
       sello_recibido: null

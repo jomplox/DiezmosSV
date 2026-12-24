@@ -486,7 +486,7 @@ function buildRig(caller: Caller, kind: Kind, overrides: Partial<DteDocumentReco
       cuerpoDocumento: [{ cantidad: 1, descripcion: "DONACIÓN", valor: 100 }],
       resumen: { valorTotal: 100, totalLetras: null }
     }),
-    ...(kind === "transitorio" ? signed : caller === "automatic" ? { post_accept_finalized_at: null } : {}),
+    ...(kind === "transitorio" ? signed : caller === "automatic" ? { accepted_at: new Date().toISOString(), post_accept_finalized_at: null } : {}),
     ...(kind === "transitorio" && caller === "resend" ? { transmission_deferred_at: new Date().toISOString() } : {}),
     ...overrides
   }));

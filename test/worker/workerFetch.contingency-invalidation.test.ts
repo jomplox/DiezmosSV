@@ -162,7 +162,7 @@ describe("contingency history (read-only)", () => {
       document_id: "doc_2",
       line_no: 2,
       status: "BATCH_SENT",
-      codigo_generacion: "8C2A5D5F-1111-4111-8111-1111119E416F",
+      codigo_generacion: "8C000000-1111-4111-8111-1111110000C5",
       tipo_dte: "15",
       signed_jws: "signed-cde-jws-2",
       sello_recibido: null,
