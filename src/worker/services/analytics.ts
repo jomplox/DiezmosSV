@@ -1,3 +1,10 @@
+import {
+  elSalvadorDateParts,
+  elSalvadorHourOfWeek,
+  elSalvadorMonthKey,
+  elSalvadorRangeWindow,
+  elSalvadorWeekKey
+} from "../../shared/elSalvadorCalendar";
 import { RETENTION_PAGE_SIZE, type Repository } from "../storage/repository";
 import type { GivingChannel, GivingChannelTotals } from "../storage/repository/analyticsReads";
 import type { Ambiente, DonationGiftType } from "../types";
@@ -9,9 +16,7 @@ import { utf8Bytes } from "../utils/encoding";
 // asistente en línea; el mapa de calor deja fuera los CDE emitidos a mano, cuya hora es
 // la del operador; y la geografía solo ubica donaciones con dirección del donante.
 //
-// Todo el bucketing de fechas usa America/El_Salvador como offset fijo UTC-6 (sin
-// horario de verano en El Salvador), reflejando el helper de certificate.ts.
-const EL_SALVADOR_UTC_OFFSET_HOURS = 6;
+// Todo el bucketing de fechas usa la hora local de El Salvador (shared/elSalvadorCalendar).
 const MAX_ANALYTICS_ROWS = 10_000;
 const MAX_ANALYTICS_BYTES = 8 * 1024 * 1024;
 // An authenticated document-email amendment can fill its 256 KiB request body.
@@ -120,42 +125,8 @@ export interface AnalyticsRange {
   to: string; // YYYY-MM-DD (inclusive, El Salvador local)
 }
 
-// ----- El Salvador local time helpers (fixed UTC-6) -----
-
-// Shift a UTC instant back by the El Salvador offset so the calendar fields of the
-// resulting Date (read in UTC) equal the El Salvador local wall-clock fields.
-function elSalvadorLocalDate(iso: string): Date {
-  const instant = new Date(iso);
-  return new Date(instant.getTime() - EL_SALVADOR_UTC_OFFSET_HOURS * 3_600_000);
-}
-
 function pad2(value: number): string {
   return value < 10 ? `0${value}` : String(value);
-}
-
-export function elSalvadorMonthKey(iso: string): string {
-  const local = elSalvadorLocalDate(iso);
-  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}`;
-}
-
-export function elSalvadorDayKey(iso: string): string {
-  const local = elSalvadorLocalDate(iso);
-  return `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())}`;
-}
-
-// Monday-of-week key (ISO week start) in El Salvador local time. getUTCDay is
-// 0=Sun..6=Sat on the shifted date; we re-base to 0=Mon..6=Sun and step back.
-export function elSalvadorWeekKey(iso: string): string {
-  const local = elSalvadorLocalDate(iso);
-  const dayMon0 = (local.getUTCDay() + 6) % 7;
-  const monday = new Date(local.getTime() - dayMon0 * 86_400_000);
-  return `${monday.getUTCFullYear()}-${pad2(monday.getUTCMonth() + 1)}-${pad2(monday.getUTCDate())}`;
-}
-
-// day: 0=Mon..6=Sun, hour: 0..23 in El Salvador local time.
-export function elSalvadorHourOfWeek(iso: string): { day: number; hour: number } {
-  const local = elSalvadorLocalDate(iso);
-  return { day: (local.getUTCDay() + 6) % 7, hour: local.getUTCHours() };
 }
 
 // Difference in whole months between two YYYY-MM keys (right - left).
@@ -569,14 +540,13 @@ function donorMixSeries(accepted: AnalyticsDocumentRow[], history: AnalyticsDocu
 }
 
 function yoySeries(accepted: AnalyticsDocumentRow[], now: Date): YoyPoint[] {
-  const currentYear = elSalvadorLocalDate(now.toISOString()).getUTCFullYear();
+  const currentYear = elSalvadorDateParts(now.toISOString()).year;
   const priorYear = currentYear - 1;
   const current = new Array(12).fill(0);
   const prior = new Array(12).fill(0);
   for (const doc of accepted) {
-    const local = elSalvadorLocalDate(doc.issued_at);
-    const year = local.getUTCFullYear();
-    const monthIndex = local.getUTCMonth();
+    const { year, month } = elSalvadorDateParts(doc.issued_at);
+    const monthIndex = month - 1;
     if (year === currentYear) current[monthIndex] += doc.amount_cents;
     else if (year === priorYear) prior[monthIndex] += doc.amount_cents;
   }
@@ -844,9 +814,8 @@ function projection(accepted: AnalyticsDocumentRow[], now: Date): ProjectionMetr
   // Simple run-rate: current-month total scaled by days-in-month / elapsed-days. In the
   // first days one large gift multiplies into a figure several times the best month on
   // record, so nothing is projected until the month has a week of data.
-  const local = elSalvadorLocalDate(now.toISOString());
-  const daysInMonth = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 0)).getUTCDate();
-  const dayOfMonth = local.getUTCDate();
+  const { year, month, day: dayOfMonth } = elSalvadorDateParts(now.toISOString());
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const runRateCents = dayOfMonth < PROJECTION_FIRST_DAY ? null : Math.round(currentMonthCents / (dayOfMonth / daysInMonth));
 
   return { currentMonthKey, currentMonthCents, movingAverageCents, runRateCents };
@@ -908,21 +877,10 @@ export function buildGivingSummary(
 
 // ----- Repository readers (thin paged SELECTs feeding the pure functions) -----
 
-// [startIso, endIso) UTC bounds for a YYYY-MM-DD..YYYY-MM-DD inclusive range as
-// observed in El Salvador local time (fixed UTC-6). The `to` day is made exclusive
-// by advancing one day, so the whole `to` day is included.
 // D1 returns gift_type as a raw string; the CHECK constraint restricts it to
 // DIEZMO/OFRENDA/null so this narrowing is a no-op guard, not real validation.
 function coerceGiftType(value: string | null): DonationGiftType | null {
   return value === "DIEZMO" || value === "OFRENDA" ? value : null;
-}
-
-export function elSalvadorRangeWindow(range: AnalyticsRange): { startIso: string; endIso: string } {
-  const [fy, fm, fd] = range.from.split("-").map(Number);
-  const [ty, tm, td] = range.to.split("-").map(Number);
-  const start = new Date(Date.UTC(fy, fm - 1, fd, EL_SALVADOR_UTC_OFFSET_HOURS, 0, 0));
-  const end = new Date(Date.UTC(ty, tm - 1, td + 1, EL_SALVADOR_UTC_OFFSET_HOURS, 0, 0));
-  return { startIso: start.toISOString(), endIso: end.toISOString() };
 }
 
 // Reads the whole analytics dataset for one environment and date range, then folds it

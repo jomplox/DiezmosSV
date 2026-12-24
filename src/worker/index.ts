@@ -118,7 +118,6 @@ import {
 import {
   AnalyticsCapacityError,
   computeAnalytics,
-  elSalvadorRangeWindow,
   municipalityDisplayLabel,
   type AnalyticsRange
 } from "./services/analytics";
@@ -140,7 +139,7 @@ import { auditContextFrom } from "./services/requestContext";
 import { hasAccountAuditAudience, projectAuditRows, projectContingencyEvents } from "./services/auditProjection";
 import { BackupArchiveTooLargeError, BACKUP_MONTH_DOWNLOAD_MAX_BYTES, collectBackupMonthObjects, manifestedBackupTableKey, listBackupMonths, verifyBackupMonth } from "./services/backups";
 import { zipStored } from "./utils/zip";
-import { previousElSalvadorMonth, retentionManifestKey, runRetentionExport } from "./services/retention";
+import { retentionManifestKey, runRetentionExport } from "./services/retention";
 import { WompiApiService } from "./services/wompiApi";
 import { isN1coAvailable, N1coApiService } from "./services/n1coApi";
 import {
@@ -153,6 +152,7 @@ import {
 } from "./services/wompiNotifications";
 import { isValidEmail } from "../shared/email";
 import { elSalvadorDateOnly, formatElSalvadorDate } from "../shared/legalWindows";
+import { elSalvadorRangeWindow, previousElSalvadorMonth } from "../shared/elSalvadorCalendar";
 import {
   FiscalCorrectionValidationError,
   fiscalCorrectionChangedFields,

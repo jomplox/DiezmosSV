@@ -1,3 +1,4 @@
+import { elSalvadorMonth, previousElSalvadorMonth } from "../../shared/elSalvadorCalendar";
 import { Repository } from "../storage/repository";
 import type { AuthUser } from "./auth";
 import type { Env } from "../types";
@@ -8,9 +9,7 @@ import {
   RETENTION_CANONICAL_TABLES,
   RETENTION_KEY_ROOT,
   canonicalRetentionManifestJson,
-  elSalvadorMonth,
   parseRetentionManifest,
-  previousElSalvadorMonth,
   retentionManifestKey,
   type RetentionManifest
 } from "./retention";

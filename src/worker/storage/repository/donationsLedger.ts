@@ -1,3 +1,5 @@
+import { elSalvadorDayWindow } from "../../../shared/elSalvadorCalendar";
+
 // Unified admin "Donaciones" ledger: every gift received through either door,
 // newest first. The two lanes stay in their own tables (Stripe data must never
 // enter the MH issuance lifecycle); they are only merged here, at read time.
@@ -62,14 +64,6 @@ interface DonationLedgerSqlRow {
   acknowledgment_status: DonationLedgerRow["acknowledgmentStatus"];
 }
 
-// El Salvador has no DST: a calendar day there starts at 06:00 UTC (same fixed
-// offset as the analytics bucketing).
-function elSalvadorDayStartIso(day: string, addDays = 0): string {
-  const start = new Date(`${day}T06:00:00.000Z`);
-  start.setUTCDate(start.getUTCDate() + addDays);
-  return start.toISOString();
-}
-
 export function isLedgerDay(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00.000Z`);
@@ -112,11 +106,11 @@ export async function listDonations(
   }
   if (filters.from) {
     conditions.push("received_at >= ?");
-    bindings.push(elSalvadorDayStartIso(filters.from));
+    bindings.push(elSalvadorDayWindow(filters.from).startIso);
   }
   if (filters.to) {
     conditions.push("received_at < ?");
-    bindings.push(elSalvadorDayStartIso(filters.to, 1));
+    bindings.push(elSalvadorDayWindow(filters.to).endIso);
   }
   const cursor = parseLedgerCursor(filters.cursor);
   if (cursor) {
