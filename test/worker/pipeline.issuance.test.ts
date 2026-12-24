@@ -10,9 +10,9 @@ import { IssuancePipeline } from "../../src/worker/services/pipeline";
 import type { DonationIntentRecord, DteDocumentRecord, Env, FiscalCorrectionRecord } from "../../src/worker/types";
 import { makeDocument as testDocument, makeIntent } from "./fixtures";
 import { advancedFailingDocument, emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
-import { insertRow, storedRow, storedRows } from "./support/rows";
+import { insertDocument, insertRow, storedRow, storedRows } from "./support/rows";
 import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { jsonResponse } from "./support/workerFetchHelpers";
@@ -753,21 +753,21 @@ describe("IssuancePipeline receipt email claim behavior", () => {
   }
 
   it("claims the delivery row and post-accept dispatch marker before the provider is called", async () => {
-    const db = new InMemoryD1();
-    db.documents.push(acceptedAdvancedDocument());
+    const db = migratedDatabase();
+    insertDocument(db, acceptedAdvancedDocument());
     const sent: SentEmail[] = [];
     const observedAtDispatch: Array<Record<string, unknown>> = [];
     const send = vi.fn(async (message: unknown) => {
-      const row = db.emailDeliveries.find((delivery) => delivery.document_id === "doc_1");
+      const row = storedRows(db, "email_deliveries").find((delivery) => delivery.document_id === "doc_1");
       observedAtDispatch.push({
         deliveryStatus: row?.status,
         providerDispatchStarted: row?.provider_dispatch_started_at != null,
-        postAcceptDispatchStarted: db.documents[0].post_accept_email_dispatch_started_at != null
+        postAcceptDispatchStarted: storedRow(db, "dte_documents", "doc_1").post_accept_email_dispatch_started_at != null
       });
       sent.push(message as SentEmail);
       return { messageId: "receipt-claim-1" };
     });
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "comprobantes@example.org",
       EMAIL: { send } as SendEmail
@@ -782,7 +782,7 @@ describe("IssuancePipeline receipt email claim behavior", () => {
       providerDispatchStarted: true,
       postAcceptDispatchStarted: true
     }]);
-    const delivery = db.emailDeliveries.find((row) => row.document_id === "doc_1");
+    const delivery = storedRows(db, "email_deliveries").find((row) => row.document_id === "doc_1");
     expect(delivery).toMatchObject({
       status: "SENT",
       email_type: "dteReceipt",
@@ -795,22 +795,22 @@ describe("IssuancePipeline receipt email claim behavior", () => {
     });
     // The provider send carried the claimed idempotency identity.
     expect(sent[0].headers).toEqual({ "X-Idempotency-Key": delivery?.idempotency_key });
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "EMAIL_SENT",
       entity_type: "dte_document",
       entity_id: "doc_1",
       summary: "Comprobante enviado al correo registrado."
     }));
-    expect(db.documents[0].post_accept_finalized_at).toEqual(expect.any(String));
+    expect(storedRow(db, "dte_documents", "doc_1").post_accept_finalized_at).toEqual(expect.any(String));
   });
 
   it("finalizes the claim FAILED with UNKNOWN outcome when the provider throws after dispatch", async () => {
-    const db = new InMemoryD1();
-    db.documents.push(acceptedAdvancedDocument());
+    const db = migratedDatabase();
+    insertDocument(db, acceptedAdvancedDocument());
     const send = vi.fn(async () => {
       throw new Error("proveedor caído");
     });
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "comprobantes@example.org",
       EMAIL: { send } as SendEmail
@@ -821,7 +821,7 @@ describe("IssuancePipeline receipt email claim behavior", () => {
     // An email failure never blocks post-accept finalization of the fiscal document.
     expect(result).toEqual({ finalized: 1, failed: 0 });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(db.emailDeliveries).toEqual([
+    expect(storedRows(db, "email_deliveries")).toEqual([
       expect.objectContaining({
         document_id: "doc_1",
         status: "FAILED",
@@ -833,20 +833,20 @@ describe("IssuancePipeline receipt email claim behavior", () => {
         provider_dispatch_started_at: expect.any(String)
       })
     ]);
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "EMAIL_FAILED",
       entity_type: "dte_document",
       entity_id: "doc_1",
       summary: "No se pudo confirmar el resultado del envío con el proveedor."
     }));
-    expect(db.audits).not.toContainEqual(expect.objectContaining({ action: "EMAIL_SENT" }));
-    expect(db.documents[0].post_accept_finalized_at).toEqual(expect.any(String));
+    expect(storedRows(db, "audit_logs")).not.toContainEqual(expect.objectContaining({ action: "EMAIL_SENT" }));
+    expect(storedRow(db, "dte_documents", "doc_1").post_accept_finalized_at).toEqual(expect.any(String));
   });
 
   it("does not contact the provider again when SENT evidence already exists", async () => {
-    const db = new InMemoryD1();
-    db.documents.push(acceptedAdvancedDocument());
-    db.emailDeliveries.push({
+    const db = migratedDatabase();
+    insertDocument(db, acceptedAdvancedDocument());
+    insertRow(db, "email_deliveries", {
       id: "email_prev_sent",
       document_id: "doc_1",
       to_email: "legacy-contact-2@example.com",
@@ -862,7 +862,7 @@ describe("IssuancePipeline receipt email claim behavior", () => {
       provider_delivery_id: null
     });
     const send = vi.fn(async () => ({ messageId: "must-not-send" }));
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "comprobantes@example.org",
       EMAIL: { send } as SendEmail
@@ -872,9 +872,9 @@ describe("IssuancePipeline receipt email claim behavior", () => {
 
     expect(result).toEqual({ finalized: 1, failed: 0 });
     expect(send).not.toHaveBeenCalled();
-    expect(db.emailDeliveries).toHaveLength(1);
-    expect(db.documents[0].post_accept_finalized_at).toEqual(expect.any(String));
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toHaveLength(1);
+    expect(storedRow(db, "dte_documents", "doc_1").post_accept_finalized_at).toEqual(expect.any(String));
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "ADVANCED_CDE_ACCEPTED",
       entity_type: "dte_document",
       entity_id: "doc_1"

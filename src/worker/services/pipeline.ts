@@ -14,15 +14,13 @@ import type { DonationIntentRecord, DteDocumentRecord, Env, FiscalCorrectionReco
 import { nowIso } from "../utils/dates";
 import { newId } from "../utils/ids";
 import { sendOperationalAlert } from "./alerts";
-import { loadEmailBranding } from "./branding";
-import { classifyEmailDispatchError, emailDeliveryAuditEvidence, EmailService, type EmailDeliveryResult } from "./email";
-import { EMAIL_TEMPLATES_SETTING_KEY, parseEmailTemplates } from "./emailTemplates";
-import { campaignEmailTemplates } from "./giftPurpose";
+import { receiptEmailType } from "./email";
 import { resolveDonationIntentBinding } from "./donationIntentBinding";
 import type { DonationIntentBinding } from "./donationIntentBinding";
 import { logWorkerError } from "./observability";
 import { stagingSmokeRunIdFromTransaction } from "./stagingSmoke";
 import { MhClient, MhPreDispatchError } from "./mhClient";
+import { deliverReceipt } from "./receiptDelivery";
 import {
   assertDeploymentAllowsAmbiente,
   deploymentEnvironmentPolicy,
@@ -55,8 +53,6 @@ class PostAcceptFinalizationOwnershipError extends Error {
     this.name = "PostAcceptFinalizationOwnershipError";
   }
 }
-
-class TransitorioSupersededError extends Error {}
 
 const WOMPI_INTENT_QUARANTINED_MESSAGE =
   "El evento Wompi está en cuarentena porque no coincide con una intención lista.";
@@ -1732,7 +1728,7 @@ export class IssuancePipeline {
 
   private async emailReceipt(
     record: DteDocumentRecord,
-    beforeProviderDispatch?: () => void | Promise<void>
+    beforeDispatch?: () => Promise<void>
   ): Promise<boolean> {
     if (!record.donor_email) {
       await this.repo.createAuditIfAbsent({
@@ -1743,10 +1739,7 @@ export class IssuancePipeline {
       });
       return true;
     }
-    const emailType =
-      record.status === "SIGNED" && record.transmission_deferred_at
-        ? "dteReceiptTransitorio"
-        : "dteReceipt";
+    const emailType = receiptEmailType(record);
     const deliveryClaim = await this.repo.claimEmailDelivery({
       documentId: record.id,
       toEmail: record.donor_email,
@@ -1757,57 +1750,17 @@ export class IssuancePipeline {
       return this.repo.hasSentEmail(record.id, emailType);
     }
 
-    let response: EmailDeliveryResult;
-    let providerDispatchStarted = false;
-    try {
-      const templates = campaignEmailTemplates(
-        this.env,
-        (await this.repo.getCompletedIntentForDocument(record.id))?.gift_purpose,
-        parseEmailTemplates(await this.repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
-      );
-      const branding = await loadEmailBranding(this.repo, this.env);
-      response = await new EmailService(this.env, templates, branding).sendReceipt(
-        record,
-        record.donor_email,
-        deliveryClaim.idempotencyKey,
-        async () => {
-          await beforeProviderDispatch?.();
-          const marked = await this.repo.markEmailDeliveryDispatchStarted(
-            deliveryClaim.id,
-            deliveryClaim.claimToken
-          );
-          if (!marked) {
-            throw new Error("La reserva de correo perdió propiedad antes del envío");
-          }
-          if (emailType === "dteReceiptTransitorio") {
-            // The scheduled job may have finished the CDE while this e-mail was being
-            // prepared; "en trámite" must not reach the donor after the final receipt.
-            const current = await this.repo.getDteDocument(record.id);
-            if (current?.status !== "SIGNED" || !current.transmission_deferred_at) {
-              throw new TransitorioSupersededError();
-            }
-          }
-          providerDispatchStarted = true;
-        }
-      );
-    } catch (error) {
-      if (error instanceof PostAcceptFinalizationOwnershipError) {
-        throw error;
-      }
-      if (error instanceof TransitorioSupersededError) {
-        await this.repo.discardUnsentEmailDelivery(deliveryClaim.id, deliveryClaim.claimToken);
-        return true;
-      }
-      const failure = classifyEmailDispatchError(error, providerDispatchStarted);
-      await this.repo.finalizeEmailDeliveryClaim(deliveryClaim.id, deliveryClaim.claimToken, {
-        status: "FAILED",
-        providerResponse: failure.providerResponse,
-        emailType,
-        documentStatusAtSend: record.status,
-        outcomeClass: failure.outcomeClass,
-        failureCode: failure.code,
-        retrySafe: failure.retrySafe
-      });
+    const delivery = await deliverReceipt(this.env, this.repo, {
+      document: record,
+      toEmail: record.donor_email,
+      claim: deliveryClaim,
+      beforeDispatch
+    });
+    if (delivery.outcome === "superseded") {
+      return true;
+    }
+    if (delivery.outcome === "failed") {
+      const { failure } = delivery;
       await this.repo.createAudit({
         action: "EMAIL_FAILED",
         entityType: "dte_document",
@@ -1825,24 +1778,13 @@ export class IssuancePipeline {
       return false;
     }
 
-    await this.repo.finalizeEmailDeliveryClaim(deliveryClaim.id, deliveryClaim.claimToken, {
-      status: "SENT",
-      providerResponse: response.providerResponse,
-      emailType: response.emailType,
-      documentStatusAtSend: response.documentStatusAtSend,
-      templateVersion: response.templateVersion,
-      pdfRendererVersion: response.pdfRendererVersion,
-      pdfSha256: response.pdfSha256,
-      dteJsonSha256: response.dteJsonSha256,
-      providerDeliveryId: response.providerDeliveryId
-    });
     try {
       await this.repo.createAudit({
         action: "EMAIL_SENT",
         entityType: "dte_document",
         entityId: record.id,
         summary: "Comprobante enviado al correo registrado.",
-        metadata: emailDeliveryAuditEvidence(response)
+        metadata: delivery.evidence
       });
     } catch (error) {
       // The durable SENT delivery is the side-effect authority. A secondary audit

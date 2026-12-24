@@ -79,17 +79,6 @@ export function stripeUsTimeZone(
   return timeZone;
 }
 
-export function stripeUsCurrentYear(
-  env: Pick<Env, "STRIPE_MOCK_MODE" | "STRIPE_US_TIME_ZONE">,
-  now: Date
-): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: stripeUsTimeZone(env),
-    year: "numeric"
-  }).formatToParts(now);
-  return Number(parts.find((part) => part.type === "year")?.value ?? 0);
-}
-
 export function stripeUsYearWindow(
   env: Pick<Env, "STRIPE_MOCK_MODE" | "STRIPE_US_TIME_ZONE">,
   year: number

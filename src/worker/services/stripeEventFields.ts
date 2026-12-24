@@ -61,6 +61,12 @@ export function requireObjectType(value: Record<string, unknown>, expected: stri
   if (value.object !== expected) throw new StripeWebhookEventError("event_object_invalid");
 }
 
+export function epochIso(value: unknown): string | null {
+  if (!Number.isInteger(value) || Number(value) <= 0) return null;
+  const date = new Date(Number(value) * 1000);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
 export function record(value: unknown): Record<string, unknown> {
   const result = optionalRecord(value);
   if (!result) throw new StripeWebhookEventError("event_object_invalid");

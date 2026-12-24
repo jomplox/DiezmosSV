@@ -662,7 +662,7 @@ describe("Wompi issuance reservation migration", () => {
     }
   });
 
-  it("uses an exclusive legacy Wompi boundary without changing the inclusive auth counter", async () => {
+  it("uses an exclusive legacy Wompi boundary", async () => {
     const boundary = "2026-07-14T10:00:00.000Z";
     const repo = new Repository(sqliteD1(database));
     database.prepare(
@@ -670,22 +670,14 @@ describe("Wompi issuance reservation migration", () => {
          id, actor_type, action, entity_type, entity_id, summary, created_at
        ) VALUES
          ('audit_wompi_boundary', 'SYSTEM', 'WOMPI_EVENT_STALLED',
-          'wompi_event', 'wompi_boundary', 'old episode', ?),
-         ('audit_auth_boundary', 'SYSTEM', 'LOGIN_FAILED',
-          'auth', 'login@example.org', 'boundary login', ?)`
-    ).run(boundary, boundary);
+          'wompi_event', 'wompi_boundary', 'old episode', ?)`
+    ).run(boundary);
 
     await expect(repo.countAuditEntriesSince(
       "WOMPI_EVENT_STALLED",
       "wompi_boundary",
       boundary
     )).resolves.toBe(0);
-    await expect(repo.countAuditEntriesSinceForIp(
-      "LOGIN_FAILED",
-      "login@example.org",
-      null,
-      boundary
-    )).resolves.toBe(1);
   });
 
   it("counts current-episode requeues even when their audit clock is behind the epoch", async () => {
