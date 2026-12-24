@@ -217,8 +217,9 @@ La sección **Fallos** reúne varias situaciones distintas:
   puede confirmar si el proveedor lo aceptó. El detalle explica si el envío se puede
   intentar otra vez con seguridad o necesita revisión.
 - Un CDE **Invalidado** aparece aquí con **Aviso por revisar** cuando el donante quizá no
-  recibió el aviso de su invalidación y el sistema ya no lo enviará. El detalle dice qué
-  hacer. Sale de la lista cuando soporte registra el aviso como enviado. Vea la sección 8.
+  recibió el aviso de su invalidación y el sistema ya no lo enviará por su cuenta. El detalle
+  dice qué hacer. Sale de la lista cuando el aviso queda registrado como enviado. Vea la
+  sección 8.
 
 En una tarjeta **CDE NO CREADO**, **Número reservado** significa que el sistema apartó ese
 número para crear el mismo comprobante al reintentar; no significa que el CDE ya fue
@@ -262,6 +263,10 @@ Para un CDE **Fallido**, **Rechazado** o con fallo de correo:
   aviso rojo. Púlselo una sola vez; si el sistema no puede confirmar el resultado
   anterior, el botón queda bloqueado para evitar dos correos y pide revisión manual.
   No intente sortear un aviso **Correo por revisar** con otro navegador o usuario.
+- **Reenviar correo** no está disponible mientras Hacienda no haya aceptado el CDE, salvo si
+  está **En trámite**: todavía no hay un comprobante que enviar. Corrija o reintente el CDE; el
+  comprobante sale solo cuando Hacienda lo acepta. Tampoco está disponible si el CDE no tiene
+  correo: agréguelo con el lápiz junto a **Correo de envío**.
 
 **Cuándo escalar a soporte técnico:** si un mismo CDE sigue en **Fallido** o **Rechazado**
 después de un reintento seguro, o si el mensaje de error menciona credenciales, firma o
@@ -327,13 +332,16 @@ o una operación que se deja sin efecto). Reglas importantes:
   su cuenta. Si el resultado queda en duda o el plazo se agota, el CDE aparece en **Fallos**
   con **Aviso por revisar** y llega la alerta **Aviso de invalidación pendiente de
   revisión**. Solo entonces le toca a una persona.
-- **Antes de enviar ese aviso a mano, revise siempre su estado.** Busque el CDE en **Fallos**.
-  Si no está allí con **Aviso por revisar**, no lo envíe: el aviso ya salió o el sistema
-  todavía lo está enviando, y el donante lo recibiría dos veces. Si está, envíelo una sola
-  vez y pida a soporte que lo registre de inmediato, antes de cualquier otro paso
+- **Para enviar ese aviso, abra el CDE y pulse una sola vez Reenviar aviso.** El sistema lo
+  registra y, si estaba en **Fallos** con **Aviso por revisar**, sale de la lista. Si responde
+  que ya está en curso, no insista: el sistema lo está enviando. Si el aviso no salió, vuelva
+  a abrir el CDE más tarde: el sistema puede haberlo enviado, porque lo reintenta 24 horas.
+- Si no se sabe si el aviso llegó, **Reenviar aviso** queda bloqueado para no enviarlo dos
+  veces. Pida a soporte que lo revise con el proveedor de correo y lo registre
   ([cómo revisarlo y registrarlo](fiscal-claim-reconciliation.md#sending-an-invalidation-notice-by-hand)).
-  Las invalidaciones que soporte concilió con Hacienda no aparecen en **Fallos**; de ese
-  aviso se encarga soporte. **Reenviar correo** manda el comprobante, no este aviso.
+- **No envíe el aviso por otro medio sin revisar antes su estado con soporte:** el donante
+  podría recibirlo dos veces. Las invalidaciones que soporte concilió con Hacienda no aparecen
+  en **Fallos**; de ese aviso se encarga soporte.
 
 Para invalidar: seleccione el CDE, pulse **Invalidar** y, en la ventana **Confirmar
 invalidación**, elija el **Tipo de invalidación**:

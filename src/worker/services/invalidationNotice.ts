@@ -83,25 +83,40 @@ async function settle(
     await alertPerson(env, repo, document, incidentId, owed.outcome_class ?? "UNKNOWN");
     return;
   }
-  if (!document.donor_email) {
-    return;
-  }
-  const giveUp = async (claim: { id: string; claimToken: string }, outcomeClass: "UNKNOWN" | "NOT_SENT", failureCode: string) => {
-    await repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
+  type Unfinished = { id: string; claimToken: string };
+  const close = (claim: Unfinished, outcomeClass: "UNKNOWN" | "NOT_SENT", failureCode: string, retrySafe: boolean) =>
+    repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
       status: "FAILED",
       providerResponse: { code: failureCode },
       emailType: "dteInvalidation",
       documentStatusAtSend: document.status,
       outcomeClass,
       failureCode,
-      retrySafe: false
+      retrySafe
     });
+  const giveUp = async (claim: Unfinished, outcomeClass: "UNKNOWN" | "NOT_SENT", failureCode: string) => {
+    await close(claim, outcomeClass, failureCode, false);
     await leaveToPerson(env, repo, document, actor, claim.id, outcomeClass, failureCode);
   };
 
-  if (owed.status === "PENDING" && owed.provider_dispatch_started_at) {
+  const pending = owed.status === "PENDING" ? { id: owed.id, claimToken: owed.claim_token } : null;
+  if (pending && owed.provider_dispatch_started_at) {
     // It was handed to the provider and nobody recorded the answer. It may have arrived.
-    await giveUp({ id: owed.id, claimToken: owed.claim_token }, "UNKNOWN", "EMAIL_RESULT_NOT_RECORDED");
+    if (owed.already_sent) {
+      // The donor was told, so nobody needs to act.
+      await close(pending, "UNKNOWN", "EMAIL_RESULT_NOT_RECORDED", false);
+    } else {
+      await giveUp(pending, "UNKNOWN", "EMAIL_RESULT_NOT_RECORDED");
+    }
+    return;
+  }
+  // An operator's resend that stopped before the provider, and that this job may not send.
+  // Left pending it would refuse every later resend.
+  const release = async () => {
+    if (pending) await close(pending, "NOT_SENT", "EMAIL_PRE_DISPATCH_FAILED", true);
+  };
+  if (owed.already_sent || !document.donor_email) {
+    await release();
     return;
   }
   const claim = await repo.claimEmailDelivery({
@@ -111,6 +126,7 @@ async function settle(
     documentStatusAtSend: document.status
   });
   if (!claim) {
+    await release();
     return;
   }
   if (Date.parse(owed.created_at) < Date.now() - RETRY_WINDOW_MS) {
@@ -157,7 +173,7 @@ async function attempt(
 const PERSON_NEEDED = {
   UNKNOWN: "no se pudo confirmar si el aviso llegó al donante. Revise la entrega con el proveedor de correo antes de enviarlo otra vez",
   NOT_DELIVERED: "el aviso no pudo entregarse a ese correo. Avise al donante por otro medio",
-  NOT_SENT: "el aviso al donante no pudo enviarse en 24 horas y el sistema dejó de intentarlo. Envíelo una sola vez y registre la entrega"
+  NOT_SENT: "el aviso al donante no pudo enviarse en 24 horas y el sistema dejó de intentarlo. Envíelo una sola vez con Reenviar aviso"
 };
 
 /** For a delivery just closed. If this stops halfway, the scheduled job sends the alert. */

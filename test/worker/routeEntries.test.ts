@@ -111,7 +111,7 @@ const PATHS: readonly PathRow[] = [
   { path: `${DOCUMENT}/pdf`, entries: { GET: ["VIEWER", "200"] } },
   { path: `${DOCUMENT}/json`, entries: { GET: ["VIEWER", "200"] } },
   { path: `${DOCUMENT}/email`, entries: { PATCH: ["OPERATOR", "400 invalid_json_body"] } },
-  { path: `${DOCUMENT}/resend`, entries: { POST: ["OPERATOR", "400 invalid_resend_request_id"] } },
+  { path: `${DOCUMENT}/resend`, entries: { POST: ["OPERATOR", "409 document_without_seal"] } },
   { path: `${DOCUMENT}/retry`, entries: { POST: ["OPERATOR", "409 document_correction_required"] } },
   { path: `${DOCUMENT}/invalidate`, entries: { POST: ["OPERATOR", "409 document_not_accepted"] } },
 

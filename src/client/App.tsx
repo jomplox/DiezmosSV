@@ -1273,7 +1273,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         if (action === "resend") {
           resendRequestIds.current.delete(target.id);
         }
-        setToast(action === "resend" ? "Correo reenviado" : action === "retry" ? retryToast(result) : invalidationToast(result));
+        setToast(action === "resend" ? target.status === "INVALIDATED" ? "Aviso reenviado" : "Correo reenviado" : action === "retry" ? retryToast(result) : invalidationToast(result));
         if (action === "invalidate") setPendingInvalidationId(null);
         if (action === "resend") {
           setSelectedDocumentDetailVersion((current) => current + 1);

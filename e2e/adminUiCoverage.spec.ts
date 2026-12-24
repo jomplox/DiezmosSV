@@ -1267,6 +1267,32 @@ test("shows a CDE's new state when it changed while its receipt was being resent
   await expect(row).toContainText("RECHAZADO");
 });
 
+for (const [status, button, toast] of [
+  ["ACCEPTED", "Reenviar correo", "Correo reenviado"],
+  ["INVALIDATED", "Reenviar aviso", "Aviso reenviado"]
+]) {
+  test(`says "${toast}" after a resend for a CDE that is ${status}`, async ({ page }) => {
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname === "/api/documents") {
+        await fulfillJson(route, { documents: [listedDocument(1, { status })], hasMore: false, nextCursor: null, limit: 50 });
+        return true;
+      }
+      if (url.pathname === "/api/documents/dte_01/resend") {
+        await fulfillJson(route, { ok: true });
+        return true;
+      }
+      if (url.pathname === "/api/documents/dte_01") {
+        await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery: null, fiscalReconciliation: null, audit: [] });
+        return true;
+      }
+      return false;
+    });
+    await page.getByRole("table").locator("tbody tr").first().click();
+    await page.getByRole("button", { name: button, exact: true }).click();
+    await expect(page.locator(".toast")).toContainText(toast);
+  });
+}
+
 for (const section of ["Documentos", "Fallos"]) {
   test(`says why Cargar más failed in ${section}, and returns to sign-in when the session expired`, async ({ page }) => {
     let failure = 503;
@@ -1329,7 +1355,7 @@ for (const role of ["OPERATOR", "VIEWER"]) {
       await rows.nth(index).click();
       await expect(panel).toContainText(documents[index].numero_control);
       const shown = {
-        resend: await offered("Reenviar correo"),
+        resend: await offered(document.status === "INVALIDATED" ? "Reenviar aviso" : "Reenviar correo"),
         retry: document.status === "REJECTED" ? "replaced by the correction" : await offered("Reintentar DTE"),
         invalidate: await offered("Invalidar")
       };

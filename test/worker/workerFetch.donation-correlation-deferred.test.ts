@@ -19,7 +19,6 @@ import {
   emisorConfig,
   generatedCertificateXml
 } from "./support/dteFixtures";
-import { TEST_RESEND_REQUEST_ID } from "./support/documentDeliveryFixtures";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { jsonResponse, sha256Hex } from "./support/workerFetchHelpers";
 
@@ -1059,9 +1058,8 @@ describe("donation intent correlation", () => {
     }));
   });
 
-  it("sends the definitive accepted receipt even after a manual rejected-document resend", async () => {
+  it("sends the definitive accepted receipt even after one was sent while MH had rejected the CDE", async () => {
     const db = migratedDatabase();
-    openSession(db, "OPERATOR");
     insertDocument(db, testDocument({
       wompi_event_id: null,
       status: "REJECTED",
@@ -1071,23 +1069,11 @@ describe("donation intent correlation", () => {
       post_accept_finalized_at: null
     }));
 
-    const resend = await worker.fetch(
-      new Request("https://example.org/api/documents/doc_1/resend", {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer test-token",
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
-      }),
-      env(sqliteD1(db))
-    );
-    expect(resend.status).toBe(200);
-    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
-      email_type: "dteReceipt",
-      document_status_at_send: "REJECTED",
-      status: "SENT"
-    }));
+    // Refused now, but older CDEs have such a delivery on record.
+    insertRow(db, "email_deliveries", {
+      id: "email_rejected", document_id: "doc_1", to_email: "donor@example.org", status: "SENT", provider_response_json: "{}",
+      email_type: "dteReceipt", document_status_at_send: "REJECTED", claim_token: "email_claim_rejected"
+    });
 
     updateRow(db, "dte_documents", "doc_1", {
       status: "ACCEPTED",

@@ -17,7 +17,9 @@ const HINTS: Record<"resend" | "retry" | "invalidate", Partial<Record<Answer, st
   resend: {
     allowed: "Reenviar el comprobante al correo del donante",
     document_finalization_pending: FINALIZING,
-    fiscal_outcome_pending_reconciliation: CLAIMED
+    fiscal_outcome_pending_reconciliation: CLAIMED,
+    document_without_seal: "Disponible cuando Hacienda acepte el CDE",
+    missing_email: "Agregue primero el correo de envío"
   },
   retry: {
     allowed: "Reintentar procesamiento",
@@ -64,7 +66,14 @@ describe("what the panel offers for a CDE", () => {
     const shown = panel(cde(document), now);
     const button = (action: keyof typeof HINTS, answer: Answer) => ({ offered: answer === "allowed", hint: HINTS[action][answer] });
 
-    expect(shown["Reenviar correo"]).toEqual(button("resend", resend));
+    // What is resent for an invalidated CDE is the notice.
+    const notice = document.status === "INVALIDATED";
+    expect(shown[notice ? "Reenviar correo" : "Reenviar aviso"]).toBeUndefined();
+    expect(shown[notice ? "Reenviar aviso" : "Reenviar correo"]).toEqual(
+      notice && resend === "allowed"
+        ? { offered: true, hint: "Reenviar el aviso de invalidación al correo del donante" }
+        : button("resend", resend)
+    );
     expect(shown["Invalidar"]).toEqual(button("invalidate", invalidate));
     if (document.status === "REJECTED") {
       expect(shown["Reintentar DTE"]).toBeUndefined();
@@ -74,8 +83,23 @@ describe("what the panel offers for a CDE", () => {
 
     // After a failed e-mail the same action is offered inside the warning instead.
     const afterFailure = panel(cde(document), now, failedReceipt);
+    if (notice) {
+      expect(afterFailure).toEqual(shown);
+      return;
+    }
     expect(afterFailure["Reenviar correo"]).toBeUndefined();
     expect(afterFailure["Reenviar ahora"].offered).toBe(resend === "allowed");
+  });
+
+  it.each([
+    ["NOT_SENT", true],
+    ["NOT_DELIVERED", true],
+    ["UNKNOWN", false]
+  ] as const)("offers the notice again after one that ended %s: %s", (review, offered) => {
+    const invalidated = DOCUMENT_ACTION_STATES.find(({ state }) => state === "invalidated")!.document;
+    const button = panel({ ...cde(invalidated), invalidation_notice_review: review }, IN_WINDOW)["Reenviar aviso"];
+    expect(button.offered).toBe(offered);
+    if (!offered) expect(button.hint).toBe("Requiere revisión de soporte");
   });
 
   it.each(UNREACHABLE_STATES)("$state", ({ document, resend, retry, invalidate }) => {
