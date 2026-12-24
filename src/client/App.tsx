@@ -891,6 +891,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setDocumentsLoadingMore(true);
     try {
       await fetchDocumentPage({ append: true, cursor: documentNextCursor });
+    } catch (error) {
+      handleApiFailure(error);
     } finally {
       setDocumentsLoadingMore(false);
     }
