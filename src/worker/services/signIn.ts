@@ -11,15 +11,16 @@ import { DEFAULT_EMAIL_TEMPLATES } from "./emailTemplates";
 import type { AuditRequestContext } from "./requestContext";
 
 // The whole sign-in policy. LOGIN_FAILED audit rows are not only a record: they are what
-// the failure limits count, by e-mail and caller IP. So this module takes the caller, not
-// a Repository, and the address it throttles by is the one it writes on every row.
+// the failure limits count, by e-mail and caller IP, together with the guesses still being
+// checked. So this module takes the caller, not a Repository, and the address it throttles
+// by is the one it writes on every row.
 
 /** Attempts one address may make in a window, whatever the account. */
 const IP_ATTEMPT_LIMIT = 60;
 /**
  * Failures in a window that throttle an account from the address they came from, and that
  * make any other address prove the e-mail too. A stranger failing from elsewhere therefore
- * cannot lock the owner out.
+ * cannot lock the owner out. A guess counts as a failure until its password proves right.
  */
 const FAILURE_LIMIT = 5;
 /** Codes an account may be sent in a window. */
@@ -64,32 +65,41 @@ export async function signIn(
   // Failures are counted under this form; the password is checked for the e-mail as sent.
   const countedEmail = String(email ?? "").trim().toLowerCase();
   const startedAt = nowIso();
+  const ipKeyHash = await rateLimitKey(caller.ip);
   const accepted = await repo.claimLoginAttempt(
-    await rateLimitKey(caller.ip),
+    ipKeyHash,
     startedAt,
     authThrottleSinceIso(),
     authThrottleExpiresIso(),
     IP_ATTEMPT_LIMIT
   );
   if (!accepted) return { kind: "throttled" };
-  const failuresFromCaller = await repo.countAuditEntriesSinceForIp("LOGIN_FAILED", countedEmail, caller.ip, authThrottleSinceIso());
+  const guess = await repo.claimLoginGuess({
+    email: countedEmail,
+    ip: caller.ip,
+    emailKeyHash: await rateLimitKey(countedEmail),
+    ipKeyHash,
+    now: startedAt,
+    cutoff: authThrottleSinceIso(),
+    expiresAt: authThrottleExpiresIso(),
+    limit: FAILURE_LIMIT
+  });
   // Both throttles answer before the account is read or a password derived, so a throttled
   // attempt costs the same whether or not the account exists.
-  if (failuresFromCaller >= FAILURE_LIMIT) return { kind: "throttled" };
-  const accountFailures = await repo.countRecentAccountLoginFailures(countedEmail, authThrottleSinceIso());
+  if (!guess) return { kind: "throttled" };
 
   let session: LoginSessionResponse;
   try {
     const credentials = await verifyCredentials(repo, email, password);
-    if (accountFailures >= FAILURE_LIMIT) {
+    await repo.releaseLoginGuess(guess.id);
+    if (guess.accountFailures >= FAILURE_LIMIT) {
       return await requireStepUp(env, repo, credentials, startedAt);
     }
     session = await openSession(repo, credentials);
   } catch (error) {
-    await repo.createAudit({
-      action: "LOGIN_FAILED",
-      entityType: "user",
-      entityId: countedEmail,
+    await repo.recordLoginFailure({
+      id: guess.id,
+      email: countedEmail,
       summary: error instanceof Error ? error.message : String(error)
     });
     if (error instanceof CredentialsRefusedError) return { kind: "refused" };

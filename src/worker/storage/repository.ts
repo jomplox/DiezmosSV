@@ -48,11 +48,13 @@ import {
   claimStripePortalRateLimit as claimStripePortalRateLimitRepository,
   claimStripeProviderRecoveryRead as claimStripeProviderRecoveryReadRepository,
   claimLoginAttempt as claimLoginAttemptRepository,
+  claimLoginGuess as claimLoginGuessRepository,
   claimPasswordResetBudgets as claimPasswordResetBudgetsRepository,
-  countRecentAccountLoginFailures as countRecentAccountLoginFailuresRepository,
   deleteExpiredLoginRateLimits as deleteExpiredLoginRateLimitsRepository,
   deleteExpiredSecurityRateLimitClaims as deleteExpiredSecurityRateLimitClaimsRepository,
   finalizeStripeProviderRecoveryRead as finalizeStripeProviderRecoveryReadRepository,
+  recordLoginFailure as recordLoginFailureRepository,
+  releaseLoginGuess as releaseLoginGuessRepository,
   releaseUnusedProviderCreationClaim as releaseUnusedProviderCreationClaimRepository,
   releaseUnusedDonationIntentRateLimitClaim as releaseUnusedDonationIntentRateLimitClaimRepository
 } from "./repository/rateLimits";
@@ -175,7 +177,6 @@ import {
   RETENTION_PAGE_SIZE,
   countAuditEntries as countAuditEntriesRepository,
   countAuditEntriesSince as countAuditEntriesSinceRepository,
-  countAuditEntriesSinceForIp as countAuditEntriesSinceForIpRepository,
   listAcceptedDocumentsInYear as listAcceptedDocumentsInYearRepository,
   listAcceptedDteDocumentsForExport as listAcceptedDteDocumentsForExportRepository,
   listAcceptedWompiContactRows as listAcceptedWompiContactRowsRepository,
@@ -1834,8 +1835,18 @@ export class Repository {
     );
   }
 
-  async countRecentAccountLoginFailures(normalizedEmail: string, sinceIso: string): Promise<number> {
-    return countRecentAccountLoginFailuresRepository(this.db, normalizedEmail, sinceIso);
+  async claimLoginGuess(
+    input: Parameters<typeof claimLoginGuessRepository>[1]
+  ): Promise<{ id: string; accountFailures: number } | null> {
+    return claimLoginGuessRepository(this.db, input);
+  }
+
+  async releaseLoginGuess(id: string): Promise<void> {
+    return releaseLoginGuessRepository(this.db, id);
+  }
+
+  async recordLoginFailure(guess: { id: string; email: string; summary: string }): Promise<void> {
+    return recordLoginFailureRepository(this.db, this.auditContext, guess);
   }
 
   async deleteExpiredLoginRateLimits(now: string): Promise<void> {
@@ -1950,16 +1961,6 @@ export class Repository {
 
   async countAuditEntriesSince(action: string, entityId: string, sinceIso: string): Promise<number> {
     return countAuditEntriesSinceRepository(this.db, action, entityId, sinceIso);
-  }
-
-  async countAuditEntriesSinceForIp(action: string, entityId: string, actorIp: string | null, sinceIso: string): Promise<number> {
-    return countAuditEntriesSinceForIpRepository(
-      this.db,
-      action,
-      entityId,
-      actorIp,
-      sinceIso
-    );
   }
 
   async listRowsCreatedBetween(

@@ -156,6 +156,10 @@ export class InMemoryD1 {
   }
 
   async batch(statements: Statement[]): Promise<StatementRunResult[]> {
+    // Grants every sign-in guess: no test here nears the limit workerFetch.sign-in.test.ts covers.
+    if (statements.some((statement) => statement.sql.includes("RETURNING key_hash"))) {
+      return [{ results: [{ count: 0 }] }, { results: [{ key_hash: "guess" }] }] as unknown as StatementRunResult[];
+    }
     const credentialGuarded = statements.some(
       (statement) =>
         statement.sql.includes("INSERT INTO sessions") &&
@@ -3236,7 +3240,7 @@ export class Statement {
     if (this.sql.includes("INSERT OR IGNORE INTO document_sequences")) {
       this.db.sequencePrefixes.push(String(this.args[1]));
     }
-    if (this.sql.includes("DELETE FROM login_rate_limits")) {
+    if (this.sql.includes("DELETE FROM login_rate_limits WHERE expires_at")) {
       const [now] = this.args.map(String);
       for (const [key, row] of this.db.loginRateLimits) {
         if (row.expires_at <= now) {
