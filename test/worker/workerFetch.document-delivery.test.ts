@@ -4,13 +4,16 @@ import { EmailService } from "../../src/worker/services/email";
 import { MhClient } from "../../src/worker/services/mhClient";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
 import type { Env } from "../../src/worker/types";
-import { makeDocument as testDocument } from "./fixtures";
+import { makeDocument as testDocument, makeIntent } from "./fixtures";
 import {
   emailResendDb,
   resendDocument,
   TEST_RESEND_REQUEST_ID
 } from "./support/documentDeliveryFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
+import { InMemoryD1 } from "./support/inMemoryD1";
+import { insertRow, storedRows, updateRow } from "./support/rows";
+import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { jsonResponse, sha256Hex } from "./support/workerFetchHelpers";
 
@@ -29,20 +32,20 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({})
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({
       error: "invalid_resend_request_id"
     });
-    expect(db.emailDeliveries).toHaveLength(0);
+    expect(storedRows(db, "email_deliveries")).toHaveLength(0);
   });
 
   it("suppresses a repeated HTTP request with the same deliberate resend ID", async () => {
     const db = emailResendDb();
     const send = vi.fn(async () => ({ messageId: "cf-manual-resend-once" }));
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL: { send } as SendEmail
@@ -64,22 +67,22 @@ describe("document email resend", () => {
       attemptNo: 1
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(db.emailDeliveries).toHaveLength(1);
-    expect(db.emailDeliveries[0]).toMatchObject({
+    expect(storedRows(db, "email_deliveries")).toHaveLength(1);
+    expect(storedRows(db, "email_deliveries")[0]).toMatchObject({
       resend_request_id: TEST_RESEND_REQUEST_ID,
       attempt_no: 1,
       status: "SENT"
     });
-    const resendAudit = db.audits.find((row) => row.action === "EMAIL_RESENT");
+    const resendAudit = storedRows(db, "audit_logs").find((row) => row.action === "EMAIL_RESENT");
     expect(resendAudit).toBeTruthy();
     expect(JSON.stringify(resendAudit)).not.toContain("legacy-contact-2@example.com");
   });
 
   it("applies the stored Reply-To address to a real document email dispatch", async () => {
     const db = emailResendDb();
-    db.settings.push({ key: "email_reply_to", value: "legacy-contact-7@example.com" });
+    insertRow(db, "app_settings", { key: "email_reply_to", value: "legacy-contact-7@example.com" });
     const send = vi.fn(async () => ({ messageId: "cf-manual-resend-reply-to" }));
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL: { send } as SendEmail
@@ -108,7 +111,7 @@ describe("document email resend", () => {
       await providerRelease;
       return { messageId: "cf-manual-resend-concurrent" };
     });
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL: { send } as SendEmail
@@ -137,7 +140,7 @@ describe("document email resend", () => {
         { code: "E_HEADER_NOT_ALLOWED" }
       ))
       .mockResolvedValueOnce({ messageId: "cf-manual-resend-recovered" });
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL: { send } as SendEmail
@@ -167,8 +170,8 @@ describe("document email resend", () => {
       attemptNo: 2
     });
     expect(send).toHaveBeenCalledTimes(2);
-    expect(db.emailDeliveries).toHaveLength(1);
-    expect(db.emailDeliveries[0]).toMatchObject({
+    expect(storedRows(db, "email_deliveries")).toHaveLength(1);
+    expect(storedRows(db, "email_deliveries")[0]).toMatchObject({
       status: "SENT",
       resend_request_id: TEST_RESEND_REQUEST_ID,
       attempt_no: 2
@@ -184,7 +187,7 @@ describe("document email resend", () => {
         code: "E_INTERNAL_SERVER_ERROR"
       });
     });
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL: { send } as SendEmail
@@ -208,14 +211,14 @@ describe("document email resend", () => {
       attemptNo: 1
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
       status: "FAILED",
       outcome_class: "UNKNOWN",
       retry_safe: 0
     }));
     const persisted = JSON.stringify({
-      deliveries: db.emailDeliveries,
-      audits: db.audits,
+      deliveries: storedRows(db, "email_deliveries"),
+      audits: storedRows(db, "audit_logs"),
       response: failedBody
     });
     expect(persisted).not.toContain("https://private.example/token/abc");
@@ -232,7 +235,7 @@ describe("document email resend", () => {
       .mockRejectedValueOnce(Object.assign(new Error("ambiguous provider result"), {
         code: "E_INTERNAL_SERVER_ERROR"
       }));
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL: { send } as SendEmail
@@ -249,7 +252,7 @@ describe("document email resend", () => {
       attemptNo: 2
     });
     expect(send).toHaveBeenCalledTimes(2);
-    expect(db.emailDeliveries).toEqual(expect.arrayContaining([
+    expect(storedRows(db, "email_deliveries")).toEqual(expect.arrayContaining([
       expect.objectContaining({
         resend_request_id: olderRequestId,
         status: "FAILED",
@@ -267,7 +270,7 @@ describe("document email resend", () => {
 
   it("blocks a fresh resend ID when the latest legacy receipt failure is ambiguous", async () => {
     const db = emailResendDb();
-    db.emailDeliveries.push({
+    insertRow(db, "email_deliveries", {
       id: "email_legacy_ambiguous",
       document_id: "doc_1",
       to_email: "legacy-contact-2@example.com",
@@ -282,7 +285,7 @@ describe("document email resend", () => {
       created_at: "2026-07-17T16:59:00.000Z"
     });
     const send = vi.fn(async () => ({ messageId: "must-not-send" }));
-    const response = await resendDocument(env(db, {
+    const response = await resendDocument(env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL: { send } as SendEmail
@@ -295,14 +298,12 @@ describe("document email resend", () => {
       attemptNo: 1
     });
     expect(send).not.toHaveBeenCalled();
-    expect(db.emailDeliveries).toHaveLength(1);
+    expect(storedRows(db, "email_deliveries")).toHaveLength(1);
   });
 
   it("sends receipts through the Cloudflare Email Service binding", async () => {
-    const db = new InMemoryD1();
+    const db = emailResendDb();
     const sentMessages: unknown[] = [];
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument());
 
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/resend", {
@@ -313,7 +314,7 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL: {
@@ -363,7 +364,7 @@ describe("document email resend", () => {
       receptor: { correo: "legacy-contact-2@example.com" }
     });
     const providerDeliveryId = `sha256:${await sha256Hex(utf8Bytes("cf-email-1"))}`;
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
       document_id: "doc_1",
       to_email: "legacy-contact-2@example.com",
       status: "SENT",
@@ -379,11 +380,9 @@ describe("document email resend", () => {
   });
 
   it("uses the configured receipt email template", async () => {
-    const db = new InMemoryD1();
+    const db = emailResendDb();
     const sentMessages: unknown[] = [];
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument());
-    db.settings.push({
+    insertRow(db, "app_settings", {
       key: "email_templates_json",
       value: JSON.stringify({
         dteReceipt: {
@@ -408,7 +407,7 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL: {
@@ -432,17 +431,15 @@ describe("document email resend", () => {
     ["the campaign's template", "{{monto}} para la campaña.", "$100.00 para la campaña."],
     ["the regular template when the campaign's uses an unknown variable", "{{otro}} para la campaña.", "Recibimos $100.00."]
   ])("resends a campaign gift's receipt with %s", async (_case, body, expectedText) => {
-    const db = new InMemoryD1();
+    const db = emailResendDb();
     const sentMessages: unknown[] = [];
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument());
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_campaign",
       status: "COMPLETED",
       document_id: "doc_1",
       gift_purpose: "Campaña de ejemplo"
-    });
-    db.settings.push({
+    }));
+    insertRow(db, "app_settings", {
       key: "email_templates_json",
       value: JSON.stringify({ dteReceipt: { subject: "CDE listo", body: "Recibimos {{monto}}." } }),
       updated_by: "user_owner",
@@ -458,7 +455,7 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         GIFT_PURPOSES: JSON.stringify({
@@ -478,14 +475,10 @@ describe("document email resend", () => {
   });
 
   it("attaches only the PDF representation and JSON document even when a signed JWS exists", async () => {
-    const db = new InMemoryD1();
+    const db = emailResendDb();
     const sentMessages: unknown[] = [];
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
     const signedJws = "eyJhbGciOiJSUzUxMiJ9.eyJyZWNlcHRvciI6e319fQ.signature";
-    db.documents.push({
-      ...testDocument(),
-      signed_jws: signedJws
-    });
+    updateRow(db, "dte_documents", "doc_1", { signed_jws: signedJws });
 
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/resend", {
@@ -496,7 +489,7 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL: {
@@ -533,7 +526,7 @@ describe("document email resend", () => {
       receptor: expect.any(Object)
     });
     expect(sentMessage.attachments.some((attachment) => attachment.filename.endsWith(".jws"))).toBe(false);
-    expect(db.emailDeliveries).toContainEqual(
+    expect(storedRows(db, "email_deliveries")).toContainEqual(
       expect.objectContaining({
         document_id: "doc_1",
         dte_json_sha256: await sha256Hex(jsonAttachment?.content as Uint8Array)
@@ -542,9 +535,7 @@ describe("document email resend", () => {
   });
 
   it("does not cross providers after an ambiguous Cloudflare email failure", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument());
+    const db = emailResendDb();
     const providerFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ status: "accepted", id: "email_http_1" }), {
         status: 202,
@@ -564,7 +555,7 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL_ARBITRARY_RECIPIENTS: "true",
@@ -581,7 +572,7 @@ describe("document email resend", () => {
     });
     expect(cloudflareSend).toHaveBeenCalledTimes(1);
     expect(providerFetch).not.toHaveBeenCalled();
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
       document_id: "doc_1",
       to_email: "legacy-contact-2@example.com",
       status: "FAILED",
@@ -600,7 +591,7 @@ describe("document email resend", () => {
     );
 
     const response = await resendDocument(
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL_ARBITRARY_RECIPIENTS: "false",
@@ -614,7 +605,7 @@ describe("document email resend", () => {
     expect(cloudflareSend).not.toHaveBeenCalled();
     expect(providerFetch).toHaveBeenCalledTimes(1);
     const providerDeliveryId = `sha256:${await sha256Hex(utf8Bytes("email_http_selected"))}`;
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
       document_id: "doc_1",
       status: "SENT",
       provider_response_json: JSON.stringify({
@@ -625,7 +616,7 @@ describe("document email resend", () => {
   });
 
   it("passes a receipt claim's stable provider identity to the HTTP provider", async () => {
-    const db = new InMemoryD1();
+    const db = emailResendDb();
     const providerFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ status: "accepted", id: "email_http_stable" }), {
         status: 202,
@@ -634,7 +625,7 @@ describe("document email resend", () => {
     );
     const idempotencyKey = `dsv-receipt-v1-${"a".repeat(64)}`;
 
-    await new EmailService(env(db, {
+    await new EmailService(env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL_PROVIDER_URL: "https://mail.example/send",
@@ -661,7 +652,7 @@ describe("document email resend", () => {
       new Response(JSON.stringify({ id: "must-not-send" }), { status: 202 })
     );
     const response = await resendDocument(
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL_PROVIDER_URL: providerUrl,
@@ -679,7 +670,7 @@ describe("document email resend", () => {
       new Response(JSON.stringify({ id: "legacy-must-not-send" }), { status: 202 })
     );
     const response = await resendDocument(
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL_API_URL: "https://legacy-owner.example/send",
@@ -692,9 +683,7 @@ describe("document email resend", () => {
   });
 
   it("records and returns email failures when the provider is not configured", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument());
+    const db = emailResendDb();
 
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/resend", {
@@ -705,7 +694,7 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, { MOCK_EXTERNAL_SERVICES: "false", EMAIL_FROM: "legacy-contact-6@example.com" })
+      env(sqliteD1(db), { MOCK_EXTERNAL_SERVICES: "false", EMAIL_FROM: "legacy-contact-6@example.com" })
     );
 
     expect(response.status).toBe(502);
@@ -713,20 +702,18 @@ describe("document email resend", () => {
       error: "email_send_failed",
       message: expect.stringContaining("Configure el servicio de correo")
     });
-    expect(db.emailDeliveries).toHaveLength(1);
-    expect(db.emailDeliveries[0]).toMatchObject({
+    expect(storedRows(db, "email_deliveries")).toHaveLength(1);
+    expect(storedRows(db, "email_deliveries")[0]).toMatchObject({
       document_id: "doc_1",
       to_email: "legacy-contact-2@example.com",
       status: "FAILED"
     });
-    expect(db.audits).toContainEqual(expect.objectContaining({ action: "EMAIL_RESEND_FAILED", entity_id: "doc_1" }));
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({ action: "EMAIL_RESEND_FAILED", entity_id: "doc_1" }));
   });
 
   it("records a failed delivery when EMAIL_FROM is missing for a real send", async () => {
-    const db = new InMemoryD1();
+    const db = emailResendDb();
     const sentMessages: unknown[] = [];
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument());
 
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/resend", {
@@ -737,7 +724,7 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         // EMAIL_FROM intentionally omitted even though a provider binding exists.
         EMAIL: {
@@ -755,20 +742,18 @@ describe("document email resend", () => {
       message: "Configure el remitente de correo antes de enviar."
     });
     expect(sentMessages).toHaveLength(0);
-    expect(db.emailDeliveries).toHaveLength(1);
-    expect(db.emailDeliveries[0]).toMatchObject({
+    expect(storedRows(db, "email_deliveries")).toHaveLength(1);
+    expect(storedRows(db, "email_deliveries")[0]).toMatchObject({
       document_id: "doc_1",
       to_email: "legacy-contact-2@example.com",
       status: "FAILED"
     });
-    expect(db.audits).toContainEqual(expect.objectContaining({ action: "EMAIL_RESEND_FAILED", entity_id: "doc_1" }));
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({ action: "EMAIL_RESEND_FAILED", entity_id: "doc_1" }));
   });
 
   it("alerts on a manual resend failure using the delivery claim as the incident", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    db.documents.push(testDocument());
+    const db = emailResendDb();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const sent: Array<{ to: string; subject: string }> = [];
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/resend", {
@@ -779,7 +764,7 @@ describe("document email resend", () => {
         },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL: {
@@ -801,8 +786,8 @@ describe("document email resend", () => {
       to: "owner@example.org",
       subject: "Fallo al reenviar comprobante"
     });
-    const delivery = db.emailDeliveries[0];
-    const alertAudit = db.audits.find((audit) => audit.action === "ALERT_SENT:EMAIL_FAILED");
+    const delivery = storedRows(db, "email_deliveries")[0];
+    const alertAudit = storedRows(db, "audit_logs").find((audit) => audit.action === "ALERT_SENT:EMAIL_FAILED");
     expect(alertAudit).toBeTruthy();
     expect(JSON.parse(String(alertAudit?.metadata_json))).toEqual({
       incidentId: delivery.claim_token,
