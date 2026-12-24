@@ -188,7 +188,7 @@ describe("Stripe owner settings refresh ordering", () => {
 });
 
 const savedOrganization: StripeSettingsState["configuration"] = {
-  legalName: "Iglesia Elim USA",
+  legalName: "Iglesia Ejemplo USA",
   ein: "12-3456789",
   timeZone: "America/Chicago",
   organizationPhone: "+1 555 0100",
@@ -295,7 +295,7 @@ describe("Stripe organization propagation window", () => {
 
   test("records the submitted organization trimmed, matching what the worker stores", () => {
     expect(trimmedStripeOrganization({
-      legalName: "  Iglesia Elim USA  ",
+      legalName: "  Iglesia Ejemplo USA  ",
       ein: " 12-3456789 ",
       timeZone: " America/Chicago ",
       organizationPhone: " +1 555 0100 ",
