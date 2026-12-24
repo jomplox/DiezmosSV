@@ -339,6 +339,31 @@ describe("a CDE always has a fecEmi", () => {
     if (fecEmi === undefined) delete document.identificacion.fecEmi;
     expect(() => validateCde(document)).toThrow(/identificacion/);
   });
+
+  it("is stored as valid JSON with its fecEmi by every path, whatever the donor's name holds", async () => {
+    const { database } = databaseAt(813);
+    const bench = await issuanceBench(database);
+    setClock("2027-01-04T15:00:00.000Z");
+    const quick = await issueThroughRoute(bench, "/api/test/dte", { ...QUICK_CDE, donorName: 'A\u0000 \ud800 "ñ" \\ 👩‍👧' });
+    await issueThroughRoute(bench, "/api/test/dte/advanced", { draft: advancedCdeDraft() });
+    await bench.pipeline.processWompiEvent(seedWompiEvent(database, "paid", "2027-01-04T08:00:00-06:00"));
+    await correctFailedWompiEvent(bench, seedWompiEvent(database, "failed", "2027-01-04T08:00:00-06:00"));
+    const stored = () => database.prepare(
+      `SELECT json_valid(plain_json) AS valid, json_extract(plain_json, '$.identificacion.fecEmi') AS fecEmi, COUNT(*) AS cdes
+         FROM dte_documents GROUP BY 1, 2`
+    ).all();
+    expect(stored()).toEqual([{ valid: 1, fecEmi: "2027-01-04", cdes: 4 }]);
+
+    rejectDocument(database, quick.id);
+    await correctRejectedDocument(bench, quick.id);
+    expect(stored()).toEqual([{ valid: 1, fecEmi: "2027-01-04", cdes: 4 }]);
+  });
+
+  it("is refused by the database when its JSON is malformed", () => {
+    const { database } = databaseAt(813);
+    seedCde(database, 813, "2027-01-04");
+    expect(() => database.exec("UPDATE dte_documents SET plain_json = 'not json'")).toThrow(/malformed JSON/);
+  });
 });
 
 describe("the previous Worker on the new schema", () => {
