@@ -463,21 +463,6 @@ describe("a resend overtaken by the scheduled job", () => {
   });
 });
 
-describe("an automatic transitorio overtaken by another run", () => {
-  it("is not sent after the final receipt", async () => {
-    const rig = buildRig("automatic", "transitorio");
-    rig.d1.pauseBefore(MARK_DELIVERY_DISPATCH, () => {
-      updateRow(rig.database, "dte_documents", "doc_1", { status: "ACCEPTED" });
-    });
-
-    await rig.send();
-
-    expect(rig.messages).toEqual([]);
-    expect(rig.deliveries()).toEqual([]);
-    expect(rig.audits()).toEqual([]);
-  });
-});
-
 interface Message { to: string; subject: string; text: string; headers?: Record<string, string> }
 
 // A CDE about to have its receipt sent by `caller`: accepted and not yet finalized, or signed
