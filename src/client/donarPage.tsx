@@ -472,7 +472,8 @@ export function DonarPage() {
   // under its own field, cleared the moment that field changes.
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<DonationFieldErrors>({});
-  const [submitting, setSubmitting] = useState(false);
+  // The El Salvador gift whose intent request is on its way, if any (see giftToSend).
+  const [sentGift, setSentGift] = useState<string | null>(null);
   const [stage, setStage] = useState<DonarStage>("form");
   const [step, setStep] = useState<DonarStep>(1);
   const [intent, setIntent] = useState<DonarIntent | null>(null);
@@ -523,7 +524,8 @@ export function DonarPage() {
   const [embedHeight, setEmbedHeight] = useState<number | null>(null);
   // n1co alternative on Paso 3: the switch request in flight, its donor-facing failure,
   // and the n1co page embedded in place of the Wompi form once the switch succeeds.
-  const [n1coRedirecting, setN1coRedirecting] = useState(false);
+  const [n1coSwitchingIntentId, setN1coSwitchingIntentId] = useState<string | null>(null);
+  const n1coRedirecting = intent !== null && n1coSwitchingIntentId === intent.intentId;
   const [n1coError, setN1coError] = useState("");
   const [n1coEmbedUrl, setN1coEmbedUrl] = useState<string | null>(null);
   const [n1coFrameLoaded, setN1coFrameLoaded] = useState(false);
@@ -545,6 +547,10 @@ export function DonarPage() {
   const shownGift = `${door}:${Number.parseFloat(form.amount)}`;
   const shownGiftRef = useRef(shownGift);
   shownGiftRef.current = shownGift;
+
+  // The intent on Paso 3 now, for an answer about one the donor has since left.
+  const shownIntentRef = useRef(intent);
+  shownIntentRef.current = intent;
 
   // When to render the Stripe wizard instead of the SV fiscal steps: the EE.
   // UU. door, OR the país=US safety net on the SV form (harmless belt-and-braces).
@@ -572,6 +578,14 @@ export function DonarPage() {
     && (amountCents > (giftLimits?.stripeMaxCents ?? Number.POSITIVE_INFINITY) || amountCents >= stripeRefusedCents);
   const shownUsProvider = givebutterOnly ? "givebutter" : usProvider;
   const givebutterShown = givebutterMounted || givebutterOnly;
+
+  // The El Salvador gift that Paso 2 would send as it stands, or null on any other screen.
+  // Paso 3 opens only while this is still the gift that was sent: the donor must never
+  // see one gift over the form of another.
+  const giftToSend = step === 2 && !usDonation ? JSON.stringify(donationIntentBody(form)) : null;
+  const giftToSendRef = useRef(giftToSend);
+  giftToSendRef.current = giftToSend;
+  const submitting = sentGift !== null && sentGift === giftToSend;
 
   // Choose a door: record it in ?ruta (composing with — never clobbering — any
   // existing query) so a refresh keeps the door, then swap the view. null returns
@@ -813,6 +827,9 @@ export function DonarPage() {
         const statusPath = `${DONAR_INTENT_PATH}/${activeIntent.intentId}/status`;
         void donarApi<{ status: string; paid: boolean }>(statusPath)
           .then((result) => {
+            if (shownIntentRef.current !== activeIntent) {
+              return;
+            }
             if (result.paid || result.status === "COMPLETED") {
               setStage("thanks");
             }
@@ -958,12 +975,15 @@ export function DonarPage() {
     }
     setFieldErrors({});
     setError("");
-    setSubmitting(true);
+    const body = donationIntentBody(form);
+    const gift = JSON.stringify(body);
+    const stillShown = () => giftToSendRef.current === gift;
+    setSentGift(gift);
     try {
-      const created = await donarApi<DonarIntent>(DONAR_INTENT_PATH, {
-        method: "POST",
-        body: donationIntentBody(form)
-      });
+      const created = await donarApi<DonarIntent>(DONAR_INTENT_PATH, { method: "POST", body });
+      if (!stillShown()) {
+        return;
+      }
       setHandoff("loading");
       setN1coError("");
       setN1coEmbedUrl(null);
@@ -976,9 +996,11 @@ export function DonarPage() {
         returnToRefusedAmount(shownGift, err.message);
         return;
       }
-      setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      if (stillShown()) {
+        setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      }
     } finally {
-      setSubmitting(false);
+      setSentGift((current) => (current === gift ? null : current));
     }
   }
 
@@ -990,16 +1012,24 @@ export function DonarPage() {
     if (!intent || n1coRedirecting) {
       return;
     }
+    const { intentId } = intent;
+    const stillShown = () => shownIntentRef.current?.intentId === intentId;
     setN1coError("");
-    setN1coRedirecting(true);
+    setN1coSwitchingIntentId(intentId);
     try {
       const { paymentLinkUrl } = await donarApi<{ paymentLinkUrl: string }>(
         `${DONAR_INTENT_PATH}/${encodeURIComponent(intent.intentId)}/n1co`,
         { method: "POST", body: {} }
       );
+      if (!stillShown()) {
+        return;
+      }
       setN1coFrameLoaded(false);
       setN1coEmbedUrl(paymentLinkUrl);
     } catch (err) {
+      if (!stillShown()) {
+        return;
+      }
       if (err instanceof DonarApiError && err.code === "intent_already_paid") {
         // Wompi already received this entrega: confirm it instead of offering a second.
         setHandoff("verifying");
@@ -1007,7 +1037,7 @@ export function DonarPage() {
       }
       setN1coError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
     } finally {
-      setN1coRedirecting(false);
+      setN1coSwitchingIntentId((current) => (current === intentId ? null : current));
     }
   }
 
@@ -1534,7 +1564,7 @@ export function DonarPage() {
         {/* US Stripe step — our Spanish composition stays on this page while Stripe
             owns the embedded form and dynamically renders eligible methods. */}
         {step === 2 && usDonation && (
-          <div className={`donar-stripe donar-step${givebutterAvailable ? " donar-stripe-has-provider-dock" : ""}`}>
+          <div className={`donar-stripe donar-step${givebutterAvailable ? ` donar-stripe-has-provider-dock${givebutterOnly ? " donar-dock-support-only" : ""}` : ""}`}>
             <div className="donar-handoff">
               {/* tabIndex={-1} makes this programmatically focusable without adding a
                   tab stop: it is the landing point when the donor returns to Stripe. */}

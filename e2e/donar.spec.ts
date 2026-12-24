@@ -67,9 +67,9 @@ async function delayRoute(
   return { held, release, requestCount: () => requestCount };
 }
 
-async function enterWompiHandoff(page: Page): Promise<void> {
+async function enterWompiHandoff(page: Page, amount = DONOR.amount): Promise<void> {
   await page.goto("/donar?ruta=sv");
-  await page.getByLabel("Monto").fill(DONOR.amount);
+  await page.getByLabel("Monto").fill(amount);
   await page.getByRole("button", { name: "Continuar", exact: true }).click();
   await page.getByLabel("Número de documento").fill(DONOR.dui);
   await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
@@ -1147,6 +1147,216 @@ test("keeps checking the same intent when Wompi closes before its webhook is vis
   });
 });
 
+// Every intent the page asks for, answered with a Wompi link of its own. `hold` keeps
+// one request's answer back until the test releases it, as a slow network would.
+async function stubIntents(page: Page, { hold }: { hold?: number } = {}) {
+  const sent: Record<string, unknown>[] = [];
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  page.once("close", release);
+  await page.route("**/api/donations/intent", async (route) => {
+    const number = sent.push(route.request().postDataJSON() as Record<string, unknown>);
+    if (number === hold) await released;
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        intentId: `di_e2e_${number}`,
+        urlEnlace: `https://mock.wompi.sv/${number}`,
+        urlEnlaceLargo: `https://mock.wompi.sv/${number}/largo?id=${number}`,
+        n1coAvailable: true
+      })
+    }).catch(() => {
+      // A RED assertion may close the page before the held answer is released.
+    });
+  });
+  await page.route("**/api/donations/intent/*/status", (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ status: "LINK_CREATED", paid: false })
+  }));
+  return { sent, release };
+}
+
+// Releases a held answer and waits until the page has had time to act on it.
+async function landLateAnswer(page: Page, path: string, release: () => void): Promise<void> {
+  const answered = page.waitForResponse(path);
+  release();
+  await (await answered).finished();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
+const wompiFormOf = (page: Page, number: number) =>
+  page.locator(`iframe[title="Entrega segura con Wompi"][src^="https://mock.wompi.sv/${number}/"]`);
+
+const SV_CONTINUE = { name: /^Continuar con su (diezmo|ofrenda)$/ };
+
+for (const { change, act, resume, stored } of [
+  {
+    change: "the amount",
+    act: async (page: Page) => {
+      await page.getByRole("button", { name: /Atrás/ }).click();
+      await page.getByLabel("Monto").fill("250");
+    },
+    resume: async (page: Page) => page.getByRole("button", { name: "Continuar", exact: true }).click(),
+    stored: { amount: "250", giftType: "DIEZMO", donorDocumentType: "13" }
+  },
+  {
+    change: "the gift type",
+    act: async (page: Page) => {
+      await page.getByRole("button", { name: /Atrás/ }).click();
+      await page.getByRole("radio", { name: "Ofrenda" }).check();
+    },
+    resume: async (page: Page) => page.getByRole("button", { name: "Continuar", exact: true }).click(),
+    stored: { amount: "100", giftType: "OFRENDA", donorDocumentType: "13" }
+  },
+  {
+    change: "the document, without leaving Paso 2",
+    act: async (page: Page) => {
+      await page.getByLabel("Tipo de documento").selectOption("03");
+      await page.getByLabel("Número de documento").fill("A1234567");
+    },
+    resume: async () => {},
+    stored: { amount: "100", giftType: "DIEZMO", donorDocumentType: "03", donorDocument: "A1234567" }
+  }
+]) {
+  test(`a late answer never opens Paso 3 once the donor has changed ${change}`, async ({ page }) => {
+    const intents = await stubIntents(page, { hold: 1 });
+    await enterWompiHandoff(page, "100");
+    await expect.poll(() => intents.sent.length).toBe(1);
+    await act(page);
+    await landLateAnswer(page, "**/api/donations/intent", intents.release);
+    await expect(page.locator("iframe.donar-embed")).toHaveCount(0);
+    await expect(page.getByText("Paso 3 de 3")).toHaveCount(0);
+
+    // What is on screen is what the next entrega carries.
+    await resume(page);
+    await page.getByRole("button", SV_CONTINUE).click();
+    await expect(wompiFormOf(page, 2)).toBeVisible();
+    expect(intents.sent).toHaveLength(2);
+    expect(intents.sent[1]).toMatchObject(stored);
+  });
+}
+
+test("a late answer from the El Salvador door leaves the EE. UU. door alone", async ({ page }) => {
+  const intents = await stubIntents(page, { hold: 1 });
+  await enterWompiHandoff(page, "100");
+  await expect.poll(() => intents.sent.length).toBe(1);
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: /Cambiar opción/ }).click();
+  await page.locator(".donar-door").nth(1).click();
+  await landLateAnswer(page, "**/api/donations/intent", intents.release);
+  await expect(page.getByText("Paso 1 de 2")).toBeVisible();
+  await expect(page.getByLabel("Monto")).toHaveValue("100");
+});
+
+test("a changed gift can be sent while the first answer is still on its way", async ({ page }) => {
+  const intents = await stubIntents(page, { hold: 1 });
+  await enterWompiHandoff(page, "100");
+  await expect.poll(() => intents.sent.length).toBe(1);
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByLabel("Monto").fill("250");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByRole("button", SV_CONTINUE).click();
+  await expect(wompiFormOf(page, 2)).toBeVisible();
+  await landLateAnswer(page, "**/api/donations/intent", intents.release);
+  await expect(wompiFormOf(page, 2)).toBeVisible();
+  await expect(page.locator(".donar-summary-line")).toContainText("$250.00");
+});
+
+test("a donor who looks back and returns with nothing changed still gets the first answer", async ({ page }) => {
+  const intents = await stubIntents(page, { hold: 1 });
+  await enterWompiHandoff(page, "100");
+  await expect.poll(() => intents.sent.length).toBe(1);
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Preparando su entrega…" })).toBeDisabled();
+  intents.release();
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  expect(intents.sent).toHaveLength(1);
+});
+
+for (const way of ["Atrás", "Editar"]) {
+  test(`${way} from Paso 3 leads to a new entrega for the amount on screen`, async ({ page }) => {
+    const intents = await stubIntents(page);
+    await enterWompiHandoff(page, "100");
+    await expect(wompiFormOf(page, 1)).toBeVisible();
+    await page.getByRole("button", { name: new RegExp(way) }).click();
+    if (way === "Atrás") {
+      // One step at a time: the data first, with everything typed still there.
+      await expect(page.getByLabel("Número de documento")).toHaveValue(DONOR.dui);
+      await page.getByRole("button", { name: /Atrás/ }).click();
+    }
+    await expect(page.locator("iframe.donar-embed")).toHaveCount(0);
+    await page.getByLabel("Monto").fill("250");
+    await page.getByRole("button", { name: "Continuar", exact: true }).click();
+    await page.getByRole("button", SV_CONTINUE).click();
+    await expect(wompiFormOf(page, 2)).toBeVisible();
+    expect(intents.sent[1]).toMatchObject({ amount: "250" });
+    await expect(page.locator(".donar-summary-line")).toContainText("$250.00");
+  });
+}
+
+for (const answer of ["link", "failure"] as const) {
+  test(`a late n1co ${answer} stays with the gift it was asked for`, async ({ page }) => {
+    await stubIntents(page);
+    await page.route("https://pay-sandbox.n1co.shop/**", (route) => route.fulfill({
+      contentType: "text/html",
+      body: "<html><body>mock n1co hosted flow</body></html>"
+    }));
+    const path = "**/api/donations/intent/di_e2e_1/n1co";
+    const message = "No se pudo preparar su entrega con n1co. Puede continuar con Wompi.";
+    const switched = await delayRoute(page, path, {
+      status: answer === "link" ? 200 : 502,
+      contentType: "application/json",
+      body: JSON.stringify(answer === "link"
+        ? { paymentLinkUrl: "https://pay-sandbox.n1co.shop/first" }
+        : { error: "n1co_link_failed", message })
+    });
+    await enterWompiHandoff(page, "100");
+    await page.getByRole("button", { name: /^Diezmar con n1co/ }).click();
+    await switched.held;
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await page.getByLabel("Monto").fill("250");
+    await page.getByRole("button", { name: "Continuar", exact: true }).click();
+    await page.getByRole("button", SV_CONTINUE).click();
+    await expect(wompiFormOf(page, 2)).toBeVisible();
+    // The new gift can choose n1co itself without waiting for the old answer.
+    await expect(page.getByRole("button", { name: /^Diezmar con n1co/ })).toBeEnabled();
+    await landLateAnswer(page, path, switched.release);
+    await expect(wompiFormOf(page, 2)).toBeVisible();
+    await expect(page.locator('iframe[title="Entrega segura con n1co"]')).toHaveCount(0);
+    await expect(page.getByText(message)).toHaveCount(0);
+  });
+}
+
+test("a late confirmation of the gift left behind never thanks the donor for the new one", async ({ page }) => {
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  // Every read of the first gift's status from here on is slow, and says it was received.
+  const path = "**/api/donations/intent/di_e2e_1/status";
+  const confirmed = await delayRoute(page, path, {
+    contentType: "application/json",
+    body: JSON.stringify({ status: "COMPLETED", paid: true })
+  });
+  await page.evaluate(() => {
+    window.dispatchEvent(new MessageEvent("message", {
+      origin: "https://pagos.wompi.sv",
+      data: JSON.stringify({ message: "close" })
+    }));
+  });
+  await confirmed.held;
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByLabel("Monto").fill("250");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByRole("button", SV_CONTINUE).click();
+  await expect(wompiFormOf(page, 2)).toBeVisible();
+  await landLateAnswer(page, path, confirmed.release);
+  await expect(wompiFormOf(page, 2)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dios le bendiga. Su aportación fue recibida." })).toHaveCount(0);
+});
+
 test("Paso 2 reports every invalid field at once and clears each error as it is fixed", async ({ page }) => {
   await page.goto("/donar?ruta=sv");
   await page.getByLabel("Monto").fill(DONOR.amount);
@@ -1346,6 +1556,12 @@ for (const givebutter of [true, false]) {
       await page.getByRole("button", { name: /^Continuar con su diezmo/ }).click();
       if (givebutter) {
         await expectGivebutterOnly(page, { amount, frequency: "monthly" });
+        // On a phone the form reaches down to the dock, which holds the support line alone.
+        await page.setViewportSize({ width: 393, height: 852 });
+        const shell = await mobileProviderShellMetrics(page.locator(".donar-givebutter-frame-area"));
+        expect(shell.dockTop - shell.providerBottom).toBeGreaterThanOrEqual(0);
+        expect(shell.dockTop - shell.providerBottom).toBeLessThanOrEqual(24);
+        await page.setViewportSize({ width: 1280, height: 720 });
         await page.getByRole("button", { name: "Editar" }).click();
       } else {
         await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $25,000.00.");

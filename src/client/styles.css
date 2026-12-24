@@ -5072,6 +5072,11 @@ pre {
     padding-bottom: calc(112px + env(safe-area-inset-bottom));
   }
 
+  /* No switch button above Stripe's maximum: the dock holds the support line alone. */
+  .donar-dock-support-only {
+    padding-bottom: calc(51px + env(safe-area-inset-bottom));
+  }
+
   /* Wompi is the primary form on the SV door, so its n1co dock stays in flow as
      one compact row under the Wompi escape hatch instead of a fixed bar. */
   .donar-wompi-has-provider-dock .donar-provider-dock {
