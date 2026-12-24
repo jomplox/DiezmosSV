@@ -422,6 +422,7 @@ describe("remote provisioning documentation", () => {
       expect(document).toContain("VITE_GIVEBUTTER_CAMPAIGN");
       expect(document).toContain("VITE_GIVEBUTTER_TITHE_FUND_ID");
       expect(document).toContain("VITE_GIVEBUTTER_OFFERING_FUND_ID");
+      expect(document).toContain("VITE_GIVEBUTTER_ABOUT_URL");
     }
   );
 

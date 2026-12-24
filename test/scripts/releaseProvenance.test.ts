@@ -109,6 +109,7 @@ function deployConfig(target: "staging" | "production") {
     githubRepository: "jomplox/DiezmosSV",
     campaign: "campaign-fixture",
     givebutterFunds: null,
+    givebutterAboutUrl: null,
     googleAdsDonationSendTo: null,
     origin: `https://${target}.example.invalid`,
     resourceManifest: {

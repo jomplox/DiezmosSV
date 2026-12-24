@@ -375,6 +375,8 @@ VITE_GIVEBUTTER_CAMPAIGN=example-campaign
 # Optional: replace both values with distinct real numeric Fund IDs, or omit both.
 # VITE_GIVEBUTTER_TITHE_FUND_ID=<real-tithe-fund-id>
 # VITE_GIVEBUTTER_OFFERING_FUND_ID=<real-offering-fund-id>
+# Optional: the https page the U.S. organization's name links to, or omit it.
+# VITE_GIVEBUTTER_ABOUT_URL=https://<campaign-page-address>
 # Optional: the Google Ads conversion a confirmed gift reports, or omit it.
 # VITE_GOOGLE_ADS_DONATION_SEND_TO=AW-<conversion-id>/<conversion-label>
 DIEZMOSSV_APP_ORIGIN=https://staging.example.invalid
@@ -395,6 +397,11 @@ while keeping Stripe available, or set both to distinct real numeric IDs: Diezmo
 `VITE_GIVEBUTTER_TITHE_FUND_ID` and Ofrenda maps to `VITE_GIVEBUTTER_OFFERING_FUND_ID`. The private build
 rejects an incomplete, blank, nonnumeric, placeholder-like, or duplicate pair. These are public routing
 identifiers compiled into the browser only after validation; never guess them from the campaign name.
+
+The campaign page address is optional and separate from the Fund IDs. Set `VITE_GIVEBUTTER_ABOUT_URL` to the
+https address of the page that presents the U.S. organization, and its name in the U.S. giving step links
+there in a new tab. Omit the key and the same sentence shows the name as plain text. The private build
+rejects a blank value or anything that is not an https address.
 
 The Google Ads donation conversion is optional too. Set `VITE_GOOGLE_ADS_DONATION_SEND_TO` to the
 `AW-<conversion ID>/<label>` target of a Google Ads conversion action, and the browser reports each gift
@@ -636,8 +643,9 @@ selected private config and are duplicated per Wrangler environment:
 
 **Build-time boundary.** The target-bound `npm run build:private -- --env staging|production`
 wrapper validates the external release/branding file and injects only public values: the
-`VITE_GIVEBUTTER_CAMPAIGN` slug used by the donor-selected alternative, its optional Fund IDs, and the
-optional `VITE_GOOGLE_ADS_DONATION_SEND_TO` conversion target.
+`VITE_GIVEBUTTER_CAMPAIGN` slug used by the donor-selected alternative, its optional Fund IDs, the
+optional `VITE_GIVEBUTTER_ABOUT_URL` campaign page, and the optional `VITE_GOOGLE_ADS_DONATION_SEND_TO`
+conversion target.
 Stripe keys, configuration IDs, legal identity, and BNPL policy are Worker runtime configuration.
 Only the publishable key is returned to the browser, together with a created Embedded Checkout Session; the
 restricted key and webhook secret never leave the Worker. Putting any of them in a `VITE_*` value is

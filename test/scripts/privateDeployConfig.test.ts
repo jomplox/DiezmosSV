@@ -45,6 +45,7 @@ describe("private deployment configuration", () => {
       githubRepository: "jomplox/DiezmosSV",
       campaign: "campaign-fixture",
       givebutterFunds: null,
+      givebutterAboutUrl: null,
       googleAdsDonationSendTo: null,
       origin: "https://staging.example.invalid",
       resourceManifest: {
@@ -85,6 +86,40 @@ describe("private deployment configuration", () => {
     const givebutterFunds: { tithe: string; offering: string } | null = config.givebutterFunds;
 
     expect(givebutterFunds).toEqual({ tithe: "731902", offering: "842013" });
+  });
+
+  it("loads an optional Givebutter campaign page address", () => {
+    const fixture = deploymentFixture();
+    writeFileSync(
+      fixture.configPath,
+      `${fixture.configContents}VITE_GIVEBUTTER_ABOUT_URL=https://campaign.example.org/about\n`,
+      { mode: 0o600 }
+    );
+
+    expect(
+      loadPrivateDeployConfig({
+        target: "staging",
+        env: { DIEZMOSSV_DEPLOY_CONFIG: fixture.configPath },
+        repositoryRoot: fixture.repositoryRoot
+      }).givebutterAboutUrl
+    ).toBe("https://campaign.example.org/about");
+  });
+
+  it.each([
+    ["an empty value", ""],
+    ["an http address", "http://campaign.example.org/about"],
+    ["text that is not an address", "campaign-about"]
+  ])("rejects a Givebutter campaign page address with %s without disclosing it", (_case, value) => {
+    const fixture = deploymentFixture();
+    writeFileSync(fixture.configPath, `${fixture.configContents}VITE_GIVEBUTTER_ABOUT_URL=${value}\n`, { mode: 0o600 });
+
+    expect(() =>
+      loadPrivateDeployConfig({
+        target: "staging",
+        env: { DIEZMOSSV_DEPLOY_CONFIG: fixture.configPath },
+        repositoryRoot: fixture.repositoryRoot
+      })
+    ).toThrow(/^The private deploy config setting VITE_GIVEBUTTER_ABOUT_URL must be an https address or be omitted$/);
   });
 
   it("loads an optional Google Ads donation conversion target", () => {
