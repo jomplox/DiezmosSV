@@ -2,8 +2,10 @@ import type Stripe from "stripe";
 import { isValidEmail } from "../../shared/email";
 import type { Repository, StripeCheckoutRecord } from "../storage/repository";
 import type { Env } from "../types";
+import { reconcileStripeCheckout } from "./stripeCheckoutAttempt";
 import {
   assertEventMode,
+  epochIso,
   nonNegativeInteger,
   optionalRecord,
   optionalStripeId,
@@ -66,25 +68,12 @@ async function processCheckoutSessionEvent(
   const session = record(event.data.object);
   requireObjectType(session, "checkout.session");
   const sessionId = stripeId(session.id, "cs_");
-  let checkout = await repo.getStripeCheckoutBySessionId(sessionId);
-  if (!checkout) {
-    const reservationId = reconciledCheckoutId(session);
-    const reservation = await repo.getStripeCheckoutById(reservationId);
-    if (!reservation) throw new StripeWebhookEventError("checkout_not_found");
-    assertEventMode(reservation, event.livemode);
-    assertCheckoutIdentity(session, reservation);
-    const expiresAt = epochIso(session.expires_at);
-    if (!expiresAt) throw new StripeWebhookEventError("checkout_identity_mismatch");
-    checkout = await repo.attachStripeCheckoutSession({
-      id: reservation.id,
-      stripeSessionId: sessionId,
-      expiresAt,
-      now
-    });
-    if (!checkout) throw new StripeWebhookEventError("checkout_identity_mismatch");
-  }
-  assertEventMode(checkout, event.livemode);
-  assertCheckoutIdentity(session, checkout);
+  const checkout = await reconcileStripeCheckout(repo, {
+    sessionId,
+    session,
+    livemode: event.livemode,
+    now
+  });
 
   const customerId = optionalStripeId(session.customer, "cus_");
   const subscriptionId = optionalStripeId(session.subscription, "sub_");
@@ -349,28 +338,6 @@ async function processChargeSucceededEvent(
   await settleStripeGift({ env, repo, now }, { kind: "CHARGE_SUCCEEDED", event, charge });
 }
 
-function assertCheckoutIdentity(
-  session: Record<string, unknown>,
-  checkout: StripeCheckoutRecord
-): void {
-  const metadata = optionalRecord(session.metadata);
-  const expectedFrequency = checkout.frequency === "MONTHLY" ? "monthly" : "once";
-  const expectedGiftType = checkout.gift_type === "TITHE" ? "tithe" : "offering";
-  const expectedMode = checkout.frequency === "MONTHLY" ? "subscription" : "payment";
-  if (
-    session.client_reference_id !== checkout.id
-    || metadata?.checkout_id !== checkout.id
-    || metadata.frequency !== expectedFrequency
-    || metadata.gift_type !== expectedGiftType
-    || metadata.lane !== "eeuu_501c3"
-    || session.mode !== expectedMode
-    || session.currency !== "usd"
-    || session.amount_total !== checkout.amount_cents
-  ) {
-    throw new StripeWebhookEventError("checkout_identity_mismatch");
-  }
-}
-
 function isForeignEvent(event: Stripe.Event): boolean {
   const object = optionalRecord(event.data.object);
   if (!object) return false;
@@ -395,20 +362,6 @@ function isForeignEvent(event: Stripe.Event): boolean {
 function carriesLaneMetadata(value: unknown): boolean {
   const metadata = optionalRecord(value);
   return metadata?.lane !== undefined || metadata?.checkout_id !== undefined;
-}
-
-function reconciledCheckoutId(session: Record<string, unknown>): string {
-  const clientReferenceId = typeof session.client_reference_id === "string"
-    ? session.client_reference_id
-    : "";
-  const metadataCheckoutId = optionalRecord(session.metadata)?.checkout_id;
-  if (
-    !/^stripe_checkout_[A-Za-z0-9_-]{4,200}$/.test(clientReferenceId)
-    || metadataCheckoutId !== clientReferenceId
-  ) {
-    throw new StripeWebhookEventError("checkout_identity_mismatch");
-  }
-  return clientReferenceId;
 }
 
 function invoiceSubscriptionContext(invoice: Record<string, unknown>): {
@@ -452,12 +405,6 @@ function providerEventCreated(event: Stripe.Event): number {
     throw new StripeWebhookEventError("event_created_invalid");
   }
   return event.created;
-}
-
-function epochIso(value: unknown): string | null {
-  if (!Number.isInteger(value) || Number(value) <= 0) return null;
-  const date = new Date(Number(value) * 1000);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function donorText(value: unknown, maxLength: number): string | null {

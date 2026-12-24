@@ -227,3 +227,14 @@ function isExpectedMhEndpoint(value: string, expected: string): boolean {
     return false;
   }
 }
+
+// Canonical public origin for links emailed to users (password reset). Built from the
+// configured APP_ORIGIN so a poisoned Host header cannot redirect reset tokens to an
+// attacker; falls back to the request origin only when APP_ORIGIN is unset (local dev).
+export function resolveAppOrigin(env: Env, url: URL): string {
+  const configured = env.APP_ORIGIN?.trim();
+  if (configured) {
+    return new URL(configured).origin;
+  }
+  return url.origin;
+}

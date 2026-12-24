@@ -30,10 +30,9 @@ describe("Stripe donation repository", () => {
 
   afterEach(() => database.close());
 
-  it("reserves one Checkout identity and detects a conflicting client replay", async () => {
+  it("reserves one Checkout for a request and returns it to every later one", async () => {
     const first = await reserveStripeCheckout(db, checkoutInput());
-    expect(first.kind).toBe("CREATED");
-    expect(first.record).toMatchObject({
+    expect(first).toMatchObject({
       id: "stripe_checkout_one",
       request_id: "0c2e2165-edb7-4e4b-bc50-95a7fa3cdfe5",
       request_fingerprint: "once:tithe:5000",
@@ -41,19 +40,18 @@ describe("Stripe donation repository", () => {
       status: "CREATING"
     });
 
-    expect(await reserveStripeCheckout(db, checkoutInput({ id: "unused_second_id" })))
-      .toMatchObject({ kind: "EXISTING", record: { id: "stripe_checkout_one" } });
+    expect(await reserveStripeCheckout(db, checkoutInput({ id: "unused_second_id" }))).toEqual(first);
     expect(await reserveStripeCheckout(db, checkoutInput({
-      id: "unused_conflict_id",
+      id: "unused_other_gift_id",
       requestFingerprint: "monthly:5000",
       frequency: "MONTHLY"
-    }))).toMatchObject({ kind: "CONFLICT", record: { id: "stripe_checkout_one" } });
+    }))).toEqual(first);
   });
 
   it("idempotently attaches one durable Checkout Session without regressing provider state", async () => {
     const triggerCountingDb = withInflatedChanges(db);
     expect(await reserveStripeCheckout(triggerCountingDb, checkoutInput()))
-      .toMatchObject({ kind: "CREATED", record: { id: "stripe_checkout_one" } });
+      .toMatchObject({ id: "stripe_checkout_one" });
 
     expect(await attachStripeCheckoutSession(triggerCountingDb, {
       id: "stripe_checkout_one",

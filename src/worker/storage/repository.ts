@@ -110,7 +110,6 @@ import {
   hasValidStripePortalCapability as hasValidStripePortalCapabilityRepository,
   issueStripePortalEmailLink as issueStripePortalEmailLinkRepository,
   getStripeCheckoutByPortalEmailLink as getStripeCheckoutByPortalEmailLinkRepository,
-  revokeStripePortalCapability as revokeStripePortalCapabilityRepository,
   rotateStripePortalCapability as rotateStripePortalCapabilityRepository,
   reserveStripeCheckout as reserveStripeCheckoutRepository,
   saveStripeAcknowledgmentSnapshot as saveStripeAcknowledgmentSnapshotRepository,
@@ -410,12 +409,6 @@ export class Repository {
     input: Parameters<typeof hasValidStripePortalCapabilityRepository>[1]
   ): Promise<boolean> {
     return hasValidStripePortalCapabilityRepository(this.db, input);
-  }
-
-  async revokeStripePortalCapability(
-    input: Parameters<typeof revokeStripePortalCapabilityRepository>[1]
-  ): Promise<boolean> {
-    return revokeStripePortalCapabilityRepository(this.db, input);
   }
 
   async issueStripePortalEmailLink(
