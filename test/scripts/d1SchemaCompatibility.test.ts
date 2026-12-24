@@ -1416,6 +1416,53 @@ describe("legacy Wompi issuance migration compatibility", () => {
     database.close();
   });
 
+  it("restores the reservation trigger that matches the recorded side of 0053", async () => {
+    const { migrateSchemaCompatibility } = await loadCompatibility();
+    const reservationTrigger = (database: DatabaseSync) => (database.prepare(
+      "SELECT sql FROM sqlite_schema WHERE name = 'reserve_wompi_document_identifiers'"
+    ).get() as { sql: string } | undefined)?.sql;
+    const before = databaseThrough("0052");
+    const after = databaseThrough("0053");
+    const oldTrigger = reservationTrigger(before)!;
+    const newTrigger = reservationTrigger(after)!;
+    expect(newTrigger).not.toBe(oldTrigger);
+
+    after.exec("DROP TRIGGER reserve_wompi_document_identifiers");
+    await runCompatibility(after, migrateSchemaCompatibility);
+    expect(reservationTrigger(after)).toBe(newTrigger);
+
+    after.exec("DROP TRIGGER reserve_wompi_document_identifiers");
+    after.exec(oldTrigger);
+    await expect(runCompatibility(after, migrateSchemaCompatibility))
+      .rejects.toThrow("D1 schema compatibility mismatch");
+
+    before.exec("DROP TRIGGER reserve_wompi_document_identifiers");
+    before.exec(newTrigger);
+    await expect(runCompatibility(before, migrateSchemaCompatibility))
+      .rejects.toThrow("D1 schema compatibility mismatch");
+    before.close();
+    after.close();
+  });
+
+  it.each([
+    ["trg_control_series_skip_used", "TRIGGER"],
+    ["uq_dte_documents_control_year", "INDEX"]
+  ])("refuses a database at 0053 whose %s is missing or altered", async (name, kind) => {
+    const { migrateSchemaCompatibility } = await loadCompatibility();
+    const database = databaseThrough("0053");
+    const { sql } = database.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").get(name) as { sql: string };
+    await runCompatibility(database, migrateSchemaCompatibility);
+
+    database.exec(`DROP ${kind} ${name}`);
+    await expect(runCompatibility(database, migrateSchemaCompatibility))
+      .rejects.toThrow("D1 schema compatibility mismatch");
+
+    database.exec(sql.replace("'$.identificacion.fecEmi'", "'$.identificacion.horEmi'"));
+    await expect(runCompatibility(database, migrateSchemaCompatibility))
+      .rejects.toThrow("D1 schema compatibility mismatch");
+    database.close();
+  });
+
   it("rejects duplicate reservation keys rather than choosing or rewriting a row", async () => {
     const { migrateSchemaCompatibility } = await loadCompatibility();
     const database = databaseThrough("0022");
