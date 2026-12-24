@@ -14,7 +14,7 @@ import {
 } from "../../src/worker/services/stripeLegacyAdoption";
 import { Repository } from "../../src/worker/storage/repository";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -35,8 +35,7 @@ describe("legacy Stripe subscription adoption", () => {
     const db = sqliteD1(database);
     repo = new Repository(db);
     workerEnv = {
-      ...env(new InMemoryD1()),
-      DB: db,
+      ...env(db),
       APP_ENV: "local",
       APP_ORIGIN: origin,
       STRIPE_MOCK_MODE: "1"
