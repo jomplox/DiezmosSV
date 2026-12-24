@@ -257,6 +257,20 @@ describe("Worker observability", () => {
     expect(directCalls).toEqual([]);
   });
 
+  it("logs every event the Worker reports under its own name", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const events = workerSourceFiles(workerDirectory)
+      .filter((path) => !path.endsWith("/services/observability.ts"))
+      .flatMap((path) => [...readFileSync(path, "utf8").matchAll(/logWorkerError\(\s*[^,()]+,\s*([^,]+),/g)])
+      // A name that is not a plain string would escape this check, so it fails it.
+      .map(([, name]) => /^"([^"]+)"$/.exec(name.trim())?.[1] ?? `not a plain string: ${name}`);
+
+    for (const event of events) logWorkerError({ APP_ENV: "staging" } as Env, event, new Error());
+
+    expect(events.length).toBeGreaterThan(50);
+    expect(events.filter((event, index) => spy.mock.calls[index][0].event !== event)).toEqual([]);
+  });
+
   it("keeps custom logs enabled while disabling invocation logs and traces in every environment", () => {
     const wrangler = readFileSync(resolve(process.cwd(), "wrangler.toml"), "utf8");
     const tables = parsedTomlScalars(wrangler);
