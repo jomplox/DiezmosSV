@@ -8,12 +8,53 @@ import {
   reserveStripeAnnualStatementDelivery
 } from "../../src/worker/storage/repository/stripeAnnualStatements";
 import { migratedDatabase } from "./support/migratedDatabase";
-import { sqliteD1 } from "./support/sqliteD1";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 
 const RANGE_2025_NEW_YORK = {
   startIso: "2025-01-01T05:00:00.000Z",
   endIso: "2026-01-01T05:00:00.000Z"
 };
+
+interface ExpectedStatement {
+  key: string;
+  name: string;
+  email: string | null;
+  gifts: Array<{ id: string; settledAt: string; giftType: "TITHE" | "OFFERING"; gross: number; refunded: number; net: number }>;
+}
+
+// What seedPopulation's donors are owed for 2025. Preview, search, dossier read and
+// dispatch fence are each held to this one list.
+const STATEMENTS: ExpectedStatement[] = [
+  {
+    key: "ana@example.org",
+    name: "Mismo Nombre",
+    email: "ana@example.org",
+    gifts: [
+      { id: "first_instant", settledAt: "2025-01-01T05:00:00.000Z", giftType: "TITHE", gross: 40_000, refunded: 0, net: 40_000 },
+      { id: "partly_refunded", settledAt: "2025-03-01T12:00:00.000Z", giftType: "OFFERING", gross: 20_000, refunded: 3_000, net: 17_000 },
+      { id: "refunded", settledAt: "2025-07-01T12:00:00.000Z", giftType: "TITHE", gross: 30_000, refunded: 30_000, net: 0 },
+      { id: "last_instant", settledAt: "2026-01-01T04:59:59.999Z", giftType: "TITHE", gross: 10_000, refunded: 0, net: 10_000 }
+    ]
+  },
+  {
+    key: "ana2@example.org",
+    name: "Mismo Nombre",
+    email: "ana2@example.org",
+    gifts: [{ id: "other_donor", settledAt: "2025-06-01T12:00:00.000Z", giftType: "TITHE", gross: 1_000, refunded: 0, net: 1_000 }]
+  },
+  {
+    key: "gift:no_email",
+    name: "Mismo Nombre",
+    email: null,
+    gifts: [{ id: "no_email", settledAt: "2025-06-01T12:00:00.000Z", giftType: "TITHE", gross: 1_000, refunded: 0, net: 1_000 }]
+  },
+  {
+    key: "gift:blank_email",
+    name: "Mismo Nombre",
+    email: null,
+    gifts: [{ id: "blank_email", settledAt: "2025-06-01T12:00:00.000Z", giftType: "TITHE", gross: 1_000, refunded: 0, net: 1_000 }]
+  }
+];
 
 describe("Stripe annual statement repository", () => {
   let database: ReturnType<typeof migratedDatabase>;
@@ -26,77 +67,91 @@ describe("Stripe annual statement repository", () => {
 
   afterEach(() => database.close());
 
-  it("groups normalized email, isolates livemode and year, and never merges missing-email names", async () => {
-    seedGift(database, { id: "before", donorEmail: "ana@example.org", settledAt: "2025-01-01T04:59:59.999Z" });
-    seedGift(database, { id: "ana_1", donorEmail: " Ana@Example.ORG ", donorName: "Ana Primera", amountCents: 10_000, settledAt: RANGE_2025_NEW_YORK.startIso });
-    seedGift(database, { id: "ana_2", donorEmail: "ana@example.org", donorName: "Ana Segunda", amountCents: 5_000, refundedAmountCents: 3_000, status: "PARTIALLY_REFUNDED", settledAt: "2025-07-01T12:00:00.000Z" });
-    seedGift(database, { id: "no_email_1", donorEmail: null, donorName: "Mismo Nombre", settledAt: "2025-03-01T12:00:00.000Z" });
-    seedGift(database, { id: "no_email_2", donorEmail: null, donorName: "Mismo Nombre", settledAt: "2025-04-01T12:00:00.000Z" });
-    seedGift(database, { id: "live", donorEmail: "live@example.org", livemode: true, settledAt: "2025-05-01T12:00:00.000Z" });
-    seedGift(database, { id: "after", donorEmail: "ana@example.org", settledAt: RANGE_2025_NEW_YORK.endIso });
+  describe("statement population", () => {
+    beforeEach(() => seedPopulation(database));
 
-    const targets = await listStripeAnnualStatementDonorTargets(db, RANGE_2025_NEW_YORK, {
-      livemode: false,
-      afterDonorKey: null,
-      limit: 50
+    it.each([
+      ["preview", null],
+      ["search", "mismo nombre"]
+    ])("groups exactly the statement gifts under each donor key in the %s", async (_read, query) => {
+      expect(await listStripeAnnualStatementDonorTargets(db, RANGE_2025_NEW_YORK, {
+        livemode: false,
+        afterDonorKey: null,
+        limit: 50,
+        query
+      })).toEqual([
+        { donorKey: "ana2@example.org", donorName: "Mismo Nombre", donorEmail: "ana2@example.org", count: 1, grossCents: 1_000, refundedCents: 0, netCents: 1_000 },
+        { donorKey: "ana@example.org", donorName: "Mismo Nombre", donorEmail: "ana@example.org", count: 4, grossCents: 100_000, refundedCents: 33_000, netCents: 67_000 },
+        { donorKey: "gift:blank_email", donorName: "Mismo Nombre", donorEmail: null, count: 1, grossCents: 1_000, refundedCents: 0, netCents: 1_000 },
+        { donorKey: "gift:no_email", donorName: "Mismo Nombre", donorEmail: null, count: 1, grossCents: 1_000, refundedCents: 0, netCents: 1_000 }
+      ]);
     });
 
-    expect(targets).toEqual([
-      {
-        donorKey: "ana@example.org",
-        donorName: "Ana Primera",
-        donorEmail: "ana@example.org",
-        count: 2,
-        grossCents: 15_000,
-        refundedCents: 3_000,
-        netCents: 12_000
-      },
-      expect.objectContaining({ donorKey: "gift:no_email_1", donorName: "Mismo Nombre", donorEmail: null, count: 1 }),
-      expect.objectContaining({ donorKey: "gift:no_email_2", donorName: "Mismo Nombre", donorEmail: null, count: 1 })
-    ]);
+    it.each(STATEMENTS)("reads the same gifts for the dossier of $key", async ({ key, gifts }) => {
+      const rows = await listStripeAnnualStatementDonorGifts(db, RANGE_2025_NEW_YORK, false, key);
+      expect(rows.map((row) => ({
+        id: row.id,
+        settledAt: row.settled_at,
+        giftType: row.gift_type,
+        gross: row.amount_cents,
+        refunded: row.refunded_amount_cents,
+        net: row.net_amount_cents
+      }))).toEqual(gifts);
+    });
 
-    const gifts = await listStripeAnnualStatementDonorGifts(
-      db,
-      RANGE_2025_NEW_YORK,
-      false,
-      "ana@example.org"
+    it.each(STATEMENTS)("authorizes dispatch for a snapshot of those gifts of $key", async (statement) => {
+      expect(await authorizeDispatch(db, statement)).toBe(true);
+    });
+
+    it("keeps live gifts in their own population", async () => {
+      database.prepare("UPDATE stripe_gifts SET refunded_amount_cents = 0 WHERE id = 'live'").run();
+
+      expect(await listStripeAnnualStatementDonorTargets(db, RANGE_2025_NEW_YORK, {
+        livemode: true,
+        afterDonorKey: null,
+        limit: 50
+      })).toEqual([expect.objectContaining({ donorKey: "ana@example.org", count: 1, grossCents: 1_000 })]);
+    });
+
+    it.each(STATEMENTS[0].gifts)(
+      "rejects a negative net on $id even when the donor's other gifts offset it",
+      async ({ id, gross }) => {
+        ignoringCheckConstraints(database, () => database.prepare(
+          "UPDATE stripe_gifts SET refunded_amount_cents = ? WHERE id = ?"
+        ).run(gross + 1, id));
+
+        for (const query of [null, "mismo nombre"]) {
+          await expect(listStripeAnnualStatementDonorTargets(db, RANGE_2025_NEW_YORK, {
+            livemode: false,
+            afterDonorKey: null,
+            limit: 50,
+            query
+          })).rejects.toThrow(/negative net amount/i);
+        }
+        await expect(listStripeAnnualStatementDonorGifts(db, RANGE_2025_NEW_YORK, false, "ana@example.org"))
+          .rejects.toThrow(/negative net amount/i);
+      }
     );
-    expect(gifts.map((gift) => ({
-      id: gift.id,
-      giftType: gift.gift_type,
-      gross: gift.amount_cents,
-      refunded: gift.refunded_amount_cents,
-      net: gift.net_amount_cents
-    }))).toEqual([
-      { id: "ana_1", giftType: "TITHE", gross: 10_000, refunded: 0, net: 10_000 },
-      { id: "ana_2", giftType: "TITHE", gross: 5_000, refunded: 3_000, net: 2_000 }
-    ]);
-  });
 
-  it("rejects an impossible negative-net gift even when another gift offsets the donor aggregate", async () => {
-    seedGift(database, {
-      id: "negative_net",
-      donorEmail: "corrupt@example.org",
-      amountCents: 100,
-      settledAt: "2025-04-01T12:00:00.000Z"
-    });
-    seedGift(database, {
-      id: "positive_offset",
-      donorEmail: "corrupt@example.org",
-      amountCents: 1_000,
-      settledAt: "2025-05-01T12:00:00.000Z"
-    });
-    database.exec("PRAGMA ignore_check_constraints = ON");
-    database.prepare(
-      "UPDATE stripe_gifts SET refunded_amount_cents = 200, status = 'REFUNDED' WHERE id = 'negative_net'"
-    ).run();
-    database.exec("PRAGMA ignore_check_constraints = OFF");
+    it.each([
+      ["another gift of the donor arrives", () => seedGift(database, {
+        id: "late_arrival", donorEmail: "ANA@example.org", settledAt: "2025-09-01T12:00:00.000Z"
+      }), 5],
+      ["a gift is corrected to another donor's email", () => database.prepare(
+        "UPDATE stripe_gifts SET donor_email = 'ana2@example.org' WHERE id = 'refunded'"
+      ).run(), 3]
+    ] as const)("refuses the previewed snapshot once %s", async (_change, change, countAfter) => {
+      change();
 
-    await expect(listStripeAnnualStatementDonorTargets(db, RANGE_2025_NEW_YORK, {
-      livemode: false,
-      afterDonorKey: null,
-      limit: 50
-    })).rejects.toThrow(/negative net amount/i);
+      const [target] = await listStripeAnnualStatementDonorTargets(db, RANGE_2025_NEW_YORK, {
+        livemode: false,
+        afterDonorKey: null,
+        limit: 1,
+        donorKey: "ana@example.org"
+      });
+      expect(target.count).toBe(countAfter);
+      expect(await authorizeDispatch(db, STATEMENTS[0])).toBe(false);
+    });
   });
 
   it("uses a stable bounded keyset cursor and a single-donor exact read", async () => {
@@ -655,7 +710,7 @@ describe("Stripe annual statement repository", () => {
     })).rejects.toThrow(/active delivery/i);
   });
 
-  it("uses an indexed year-range access path instead of scanning all Stripe gifts", () => {
+  it("uses an indexed year-range access path instead of scanning all Stripe gifts", async () => {
     for (let index = 0; index < 250; index += 1) {
       seedGift(database, {
         id: `historic_${index}`,
@@ -669,19 +724,19 @@ describe("Stripe annual statement repository", () => {
       settledAt: "2025-06-01T12:00:00.000Z"
     });
     database.exec("ANALYZE");
-    const plan = database.prepare(
-      `EXPLAIN QUERY PLAN
-       SELECT gift.id
-         FROM stripe_gifts AS gift
-         JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
-        WHERE gift.settled_at >= ? AND gift.settled_at < ?
-          AND checkout.livemode = 0
-          AND gift.status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED')
-        ORDER BY gift.settled_at, gift.id
-        LIMIT 51`
-    ).all(RANGE_2025_NEW_YORK.startIso, RANGE_2025_NEW_YORK.endIso) as Array<{ detail: string }>;
-    expect(plan.map((row) => row.detail).join("\n"))
-      .toMatch(/SEARCH gift USING INDEX idx_stripe_gifts_annual_range/i);
+    const recording = new SqliteD1(database);
+    const options = { livemode: false, afterDonorKey: null, limit: 50 };
+    await listStripeAnnualStatementDonorTargets(recording.database, RANGE_2025_NEW_YORK, options);
+    await listStripeAnnualStatementDonorTargets(recording.database, RANGE_2025_NEW_YORK, { ...options, query: "indexed" });
+    await listStripeAnnualStatementDonorGifts(recording.database, RANGE_2025_NEW_YORK, false, "indexed@example.org");
+
+    expect(recording.statements).not.toHaveLength(0);
+    for (const statement of recording.statements) {
+      const plan = database.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`)
+        .all(...statement.args) as Array<{ detail: string }>;
+      expect(plan.map((row) => row.detail).join("\n"))
+        .toMatch(/SEARCH gift USING INDEX idx_stripe_gifts_annual_range/i);
+    }
   });
 });
 
@@ -700,9 +755,18 @@ function reservation(overrides: { id: string; snapshotHash: string; snapshotJson
 }
 
 function repositorySnapshotJson(giftId: string): string {
+  return statementSnapshotJson({
+    key: "ana@example.org",
+    name: "Ana",
+    email: "ana@example.org",
+    gifts: [{ id: giftId, settledAt: "2025-06-01T12:00:00.000Z", giftType: "TITHE", gross: 1_000, refunded: 0, net: 1_000 }]
+  });
+}
+
+function statementSnapshotJson(statement: ExpectedStatement): string {
   return JSON.stringify({
     version: 2,
-    donor: { key: "ana@example.org", name: "Ana", email: "ana@example.org" },
+    donor: { key: statement.key, name: statement.name, email: statement.email },
     document: {
       settings: {
         brandingDisplayName: null,
@@ -714,15 +778,71 @@ function repositorySnapshotJson(giftId: string): string {
         emailReplyTo: null
       }
     },
-    items: [{
-      sourceId: `pi_${giftId}`,
-      settledAt: "2025-06-01T12:00:00.000Z",
-      giftType: "TITHE",
+    items: statement.gifts.map((gift) => ({
+      sourceId: `pi_${gift.id}`,
+      settledAt: gift.settledAt,
+      giftType: gift.giftType,
       frequency: "ONCE",
-      grossAmountCents: 1_000,
-      refundedAmountCents: 0,
-      netAmountCents: 1_000
-    }]
+      grossAmountCents: gift.gross,
+      refundedAmountCents: gift.refunded,
+      netAmountCents: gift.net
+    }))
+  });
+}
+
+// Runs the real reservation and claim, then asks the dispatch fence whether the live
+// gifts still are the snapshot's gifts.
+async function authorizeDispatch(db: D1Database, statement: ExpectedStatement): Promise<boolean> {
+  const row = await reserveStripeAnnualStatementDelivery(db, {
+    ...reservation({
+      id: "delivery_population",
+      snapshotHash: "7".repeat(64),
+      snapshotJson: statementSnapshotJson(statement)
+    }),
+    donorKey: statement.key,
+    donorName: statement.name,
+    donorEmail: statement.email
+  });
+  expect(await claimStripeAnnualStatementDelivery(db, {
+    id: row.id,
+    claimId: "claim_population",
+    emailContentJson: repositoryEmailContentJson(),
+    now: "2026-01-10T12:00:00.000Z"
+  })).not.toBeNull();
+  return markStripeAnnualStatementDispatchStarted(
+    db,
+    dispatchAuthorization(row, "claim_population", "2026-01-10T12:00:01.000Z")
+  );
+}
+
+function ignoringCheckConstraints(database: ReturnType<typeof migratedDatabase>, write: () => void): void {
+  database.exec("PRAGMA ignore_check_constraints = ON");
+  write();
+  database.exec("PRAGMA ignore_check_constraints = OFF");
+}
+
+// The gifts of STATEMENTS plus one gift for each way of falling outside the population.
+// Every outsider belongs to the first donor by email, so letting one in changes that
+// donor's statement, and has a negative net, so letting one in also trips the net check.
+// The first donor gave under another name after the first gift, which is the one that names them.
+function seedPopulation(database: ReturnType<typeof migratedDatabase>): void {
+  const donorName = " Mismo Nombre ";
+  const ana = { donorEmail: "ana@example.org", donorName };
+  seedGift(database, { ...ana, id: "first_instant", donorEmail: " Ana@Example.ORG ", amountCents: 40_000, settledAt: "2025-01-01T05:00:00.000Z" });
+  seedGift(database, { ...ana, id: "partly_refunded", donorName: "Nombre Posterior", giftType: "OFFERING", amountCents: 20_000, refundedAmountCents: 3_000, status: "PARTIALLY_REFUNDED", settledAt: "2025-03-01T12:00:00.000Z" });
+  seedGift(database, { ...ana, id: "refunded", donorName: "Nombre Posterior", amountCents: 30_000, refundedAmountCents: 30_000, status: "REFUNDED", settledAt: "2025-07-01T12:00:00.000Z" });
+  seedGift(database, { ...ana, id: "last_instant", donorName: "Nombre Posterior", amountCents: 10_000, settledAt: "2026-01-01T04:59:59.999Z" });
+  seedGift(database, { id: "other_donor", donorEmail: "ana2@example.org", donorName, settledAt: "2025-06-01T12:00:00.000Z" });
+  seedGift(database, { id: "no_email", donorEmail: null, donorName, settledAt: "2025-06-01T12:00:00.000Z" });
+  seedGift(database, { id: "blank_email", donorEmail: "  ", donorName, settledAt: "2025-06-01T12:00:00.000Z" });
+
+  const outsider = { ...ana, amountCents: 1_000, refundedAmountCents: 1_001 };
+  ignoringCheckConstraints(database, () => {
+    seedGift(database, { ...outsider, id: "before_window", settledAt: "2025-01-01T04:59:59.999Z" });
+    seedGift(database, { ...outsider, id: "after_window", settledAt: "2026-01-01T05:00:00.000Z" });
+    seedGift(database, { ...outsider, id: "live", livemode: true, settledAt: "2025-06-01T12:00:00.000Z" });
+    // The schema admits only the three statement statuses today; this one stands for a later addition.
+    seedGift(database, { ...outsider, id: "other_status", status: "DISPUTED", settledAt: "2025-06-01T12:00:00.000Z" });
   });
 }
 
@@ -805,9 +925,10 @@ function seedGift(
     donorEmail: string | null;
     donorName?: string;
     livemode?: boolean;
+    giftType?: "TITHE" | "OFFERING";
     amountCents?: number;
     refundedAmountCents?: number;
-    status?: "PAID" | "PARTIALLY_REFUNDED" | "REFUNDED";
+    status?: "PAID" | "PARTIALLY_REFUNDED" | "REFUNDED" | "DISPUTED";
     settledAt: string;
   }
 ): void {
@@ -816,19 +937,20 @@ function seedGift(
     `INSERT INTO stripe_checkout_sessions (
        id, request_id, request_fingerprint, frequency, gift_type, amount_cents,
        livemode, status, payment_status
-     ) VALUES (?, ?, ?, 'ONCE', 'TITHE', ?, ?, 'COMPLETE', 'PAID')`
-  ).run(checkoutId, `request_${input.id}`, `fingerprint_${input.id}`, input.amountCents ?? 1_000, input.livemode ? 1 : 0);
+     ) VALUES (?, ?, ?, 'ONCE', ?, ?, ?, 'COMPLETE', 'PAID')`
+  ).run(checkoutId, `request_${input.id}`, `fingerprint_${input.id}`, input.giftType ?? "TITHE", input.amountCents ?? 1_000, input.livemode ? 1 : 0);
   database.prepare(
     `INSERT INTO stripe_gifts (
        id, source_type, source_id, checkout_id, stripe_payment_intent_id,
        frequency, gift_type, amount_cents, donor_name, donor_email, settled_at,
        status, refunded_amount_cents
-     ) VALUES (?, 'PAYMENT_INTENT', ?, ?, ?, 'ONCE', 'TITHE', ?, ?, ?, ?, ?, ?)`
+     ) VALUES (?, 'PAYMENT_INTENT', ?, ?, ?, 'ONCE', ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     input.id,
     `pi_${input.id}`,
     checkoutId,
     `pi_${input.id}`,
+    input.giftType ?? "TITHE",
     input.amountCents ?? 1_000,
     input.donorName ?? "Donante",
     input.donorEmail,
