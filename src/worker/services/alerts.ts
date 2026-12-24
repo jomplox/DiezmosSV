@@ -64,6 +64,8 @@ export async function sendOperationalAlert(env: Env, repo: Repository, alert: Op
         email: new EmailService(env, undefined, branding)
       };
     })();
+    // Each target awaits it, but not one whose claim already failed.
+    emailContext.catch(() => undefined);
     for (const recipient of recipients) {
       targets.push(dispatchTarget(
         repo,
@@ -126,6 +128,17 @@ async function dispatchTarget(
     return { channel, executed: false, status: "UNRESOLVED" };
   }
 
+  // Tries the write twice, because a claim left PENDING after its dispatch is never sent again.
+  const record = async (outcome: Parameters<Repository["finalizeOperationalAlertDelivery"]>[2]) => {
+    const write = () => repo.finalizeOperationalAlertDelivery(claim.id, claim.claimToken, outcome);
+    try {
+      await write().catch(write);
+    } catch {
+      // A post-dispatch PENDING claim is intentionally fail-closed. Its durable
+      // dispatch marker prevents a duplicate alert if finalization also failed.
+    }
+  };
+
   let providerDispatchStarted = false;
   try {
     await dispatchWithinLimit(dispatch, async () => {
@@ -138,25 +151,19 @@ async function dispatchTarget(
       }
       providerDispatchStarted = true;
     });
-    await repo.finalizeOperationalAlertDelivery(claim.id, claim.claimToken, {
-      status: "SENT"
-    });
-    return { channel, executed: true, status: "SENT" };
   } catch (error) {
     const failure = classifyEmailDispatchError(error, providerDispatchStarted);
-    try {
-      await repo.finalizeOperationalAlertDelivery(claim.id, claim.claimToken, {
-        status: "FAILED",
-        outcomeClass: failure.outcomeClass,
-        failureCode: failure.code,
-        retrySafe: failure.retrySafe
-      });
-    } catch {
-      // A post-dispatch PENDING claim is intentionally fail-closed. Its durable
-      // dispatch marker prevents a duplicate alert if finalization also failed.
-    }
+    await record({
+      status: "FAILED",
+      outcomeClass: failure.outcomeClass,
+      failureCode: failure.code,
+      retrySafe: failure.retrySafe
+    });
     return { channel, executed: true, status: "FAILED" };
   }
+  // Outside the try: once the provider accepted the alert, nothing may record it as failed.
+  await record({ status: "SENT" });
+  return { channel, executed: true, status: "SENT" };
 }
 
 // Counts from the moment the dispatch is marked, so an alert that is given up on always has an
