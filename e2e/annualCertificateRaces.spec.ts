@@ -1017,6 +1017,41 @@ laneTest("claims a recipient synchronously so two native clicks dispatch one sin
   await expect(page.getByText("Single claim donor")).toBeVisible();
 });
 
+test("says what became of a U.S. single send that did not go out", async ({ page }) => {
+  const outcomes = [
+    {
+      answer: { sent: 0, review: 1 },
+      says: "Constancia de EE. UU. 2026 de Outcome donor en revisión: no se pudo confirmar el envío. " +
+        "No se volverá a enviar hasta que una persona lo resuelva."
+    },
+    {
+      answer: { sent: 0, skipped: 1 },
+      says: "Constancia de EE. UU. 2026 de Outcome donor omitida: ya enviada, con otro envío en curso " +
+        "o con un fallo anterior sin reintento."
+    },
+    { answer: { sent: 0, failed: 1 }, says: "No se pudo enviar la constancia a Outcome donor." }
+  ];
+  let sends = 0;
+  await installAdminApp(page, async (route, url) => {
+    const request = route.request();
+    if (url.pathname === UNITED_STATES.sendPath && request.method() === "POST") {
+      await fulfillJson(route, { ...UNITED_STATES.sendResult(2026), mode: "single", ...outcomes[sends++].answer });
+      return true;
+    }
+    if (url.pathname === UNITED_STATES.previewPath && request.method() === "GET") {
+      await fulfillJson(route, UNITED_STATES.preview(2026, ["Outcome donor"]));
+      return true;
+    }
+    return false;
+  });
+
+  const send = page.getByRole("row", { name: /Outcome donor/ }).getByRole("button", { name: "Enviar" });
+  for (const { says } of outcomes) {
+    await send.click();
+    await expect(page.getByRole("status")).toHaveText(says);
+  }
+});
+
 laneTest("keeps bulk traversal independent from search and explicitly starts over without the old cursor", async (page, lane) => {
   const bodies: unknown[] = [];
 

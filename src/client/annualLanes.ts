@@ -68,7 +68,14 @@ export const UNITED_STATES_LANE: AnnualLane<StripeAnnualStatementPreviewDonor> =
   donorSent: (result, donorName) =>
     result.sent > 0
       ? `Constancia de EE. UU. ${result.year} enviada a ${donorName}.`
-      : `No se pudo enviar la constancia a ${donorName}.`,
+      : result.review > 0
+        ? `Constancia de EE. UU. ${result.year} de ${donorName} en revisión: no se pudo confirmar el envío. ` +
+          "No se volverá a enviar hasta que una persona lo resuelva."
+        : result.skipped > 0
+          // The Worker does not say which of the three it was.
+          ? `Constancia de EE. UU. ${result.year} de ${donorName} omitida: ya enviada, con otro envío en curso ` +
+            "o con un fallo anterior sin reintento."
+          : `No se pudo enviar la constancia a ${donorName}.`,
   batchesOver: "El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.",
   batchesRestarted: "Recorrido de constancias de EE. UU. reiniciado."
 };
