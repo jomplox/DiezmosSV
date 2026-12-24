@@ -88,11 +88,15 @@ describe("private deployment configuration", () => {
     expect(givebutterFunds).toEqual({ tithe: "731902", offering: "842013" });
   });
 
-  it("loads an optional Givebutter campaign page address", () => {
+  it.each([
+    "https://campaign.example.org/about",
+    "https:/campaign.example.org/about",
+    "https:campaign.example.org/about"
+  ])("loads the optional Givebutter campaign page address %s as a complete address", (value) => {
     const fixture = deploymentFixture();
     writeFileSync(
       fixture.configPath,
-      `${fixture.configContents}VITE_GIVEBUTTER_ABOUT_URL=https://campaign.example.org/about\n`,
+      `${fixture.configContents}VITE_GIVEBUTTER_ABOUT_URL=${value}\n`,
       { mode: 0o600 }
     );
 
@@ -108,6 +112,7 @@ describe("private deployment configuration", () => {
   it.each([
     ["an empty value", ""],
     ["an http address", "http://campaign.example.org/about"],
+    ["an address without a host", "https://"],
     ["text that is not an address", "campaign-about"]
   ])("rejects a Givebutter campaign page address with %s without disclosing it", (_case, value) => {
     const fixture = deploymentFixture();

@@ -178,6 +178,35 @@ describe("private release builds", () => {
     expect(calls[0].options.env.VITE_GOOGLE_ADS_DONATION_SEND_TO).toBe("");
   });
 
+  it.each([
+    ["missing", ""],
+    ["misspelt", "VITE_GIVEBUTER_ABOUT_URL=https://campaign.example.org/about\n"]
+  ])("builds and says the campaign link will not be shown when its key is %s", async (_case, setting) => {
+    const fixture = deploymentFixture("staging");
+    const config = readFileSync(fixture.configPath, "utf8").replace(/^VITE_GIVEBUTTER_ABOUT_URL=.*\n/gm, setting);
+    writeFileSync(fixture.configPath, config, { mode: 0o600 });
+    const { calls, spawnImpl } = recordingSpawn(0);
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+
+    try {
+      await expect(
+        runPrivateBuild({
+          target: "staging",
+          env: { DIEZMOSSV_DEPLOY_CONFIG: fixture.configPath },
+          repositoryRoot: fixture.repositoryRoot,
+          spawnImpl,
+          platform: "linux"
+        })
+      ).resolves.toBe(0);
+      expect(stderrWrite.mock.calls).toEqual([[
+        "VITE_GIVEBUTTER_ABOUT_URL is not set in the private staging deploy config: the campaign link will not be shown.\n"
+      ]]);
+    } finally {
+      stderrWrite.mockRestore();
+    }
+    expect(calls).toHaveLength(1);
+  });
+
   it("uses an explicit Windows command interpreter with constant npm arguments", async () => {
     const fixture = deploymentFixture("staging");
     const { calls, spawnImpl } = recordingSpawn(0);
