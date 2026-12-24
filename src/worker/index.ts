@@ -5984,6 +5984,12 @@ async function handleDocumentRoute(
     if (document.status !== "ACCEPTED" || !document.sello_recibido || !document.accepted_at) {
       return jsonResponse({ error: "document_not_accepted" }, { status: 409 });
     }
+    if (!document.post_accept_finalized_at) {
+      return jsonResponse(
+        { error: "document_finalization_pending", message: "El comprobante aceptado aún está completando su registro y envío definitivo." },
+        { status: 409 }
+      );
+    }
     const deadline = cdeInvalidationDeadline(document.accepted_at);
     if (!isWithinDeadline(deadline)) {
       return jsonResponse({ error: "outside_legal_window", deadline }, { status: 409 });
