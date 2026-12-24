@@ -516,6 +516,8 @@ export function invalidationNoticeReview(documentIdSql: string): string {
 // alert does too. The jobs after this one wait for all of them.
 const INVALIDATION_NOTICES_PER_RUN = 5;
 const ALERT_RETRY_INTERVAL_MS = 60 * 60 * 1000;
+// Once a notice has waited this long, also the interval for an alert that may have arrived.
+const UNCONFIRMED_ALERT_INTERVAL_MS = 24 * ALERT_RETRY_INTERVAL_MS;
 
 export interface OwedInvalidationNotice {
   id: string;
@@ -535,13 +537,16 @@ export interface OwedInvalidationNotice {
  * started, proven not sent, or started with no result recorded; and with `alerts`, those that
  * wait for a person nobody has been told about. An alert counts as told once it is on record as
  * sent, or once the provider was called and the answer was never recorded; any other is due
- * again after an hour. A notice without a claim token is older than the job and is not its
+ * again after an hour, or after a day when it may have arrived and the notice has waited for
+ * longer than that. A notice without a claim token is older than the job and is not its
  * business; one that is on record as sent, by anyone, is done.
  */
 export async function listOwedInvalidationNotices(
   db: D1Database,
   { alerts }: { alerts: boolean }
 ): Promise<OwedInvalidationNotice[]> {
+  const ago = (milliseconds: number) => new Date(Date.now() - milliseconds).toISOString();
+  const dayAgo = ago(UNCONFIRMED_ALERT_INTERVAL_MS);
   // The first alert's incident is the delivery's id; a later one adds a suffix to it.
   const alertsOfNotice = `operational_alert_deliveries AS alert
              WHERE alert.kind = 'EMAIL_FAILED' AND alert.entity_type = 'dte_document'
@@ -564,6 +569,10 @@ export async function listOwedInvalidationNotices(
                    alert.status = 'SENT'
                    OR (alert.status = 'PENDING' AND alert.provider_dispatch_started_at IS NOT NULL)
                    OR alert.claim_attempted_at > ?
+                   OR (
+                     alert.status = 'FAILED' AND alert.retry_safe = 0
+                     AND alert.claim_attempted_at > ? AND owed.claim_attempted_at < ?
+                   )
                  )
             ))
           )
@@ -578,11 +587,7 @@ export async function listOwedInvalidationNotices(
                  ), id
         LIMIT ${INVALIDATION_NOTICES_PER_RUN}`
     )
-    .bind(
-      new Date(Date.now() - EMAIL_DELIVERY_CLAIM_LEASE_MS).toISOString(),
-      alerts ? 1 : 0,
-      new Date(Date.now() - ALERT_RETRY_INTERVAL_MS).toISOString()
-    )
+    .bind(ago(EMAIL_DELIVERY_CLAIM_LEASE_MS), alerts ? 1 : 0, ago(ALERT_RETRY_INTERVAL_MS), dayAgo, dayAgo)
     .all<OwedInvalidationNotice>();
   return rows.results ?? [];
 }

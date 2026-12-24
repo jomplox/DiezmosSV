@@ -365,7 +365,7 @@ describe("the alert that a notice waits for a person", () => {
     await rig.invalidate();
 
     const attempts = [rig.alertAttempts()];
-    for (const wait of [HOUR, HOUR, 23 * HOUR, 2 * HOUR, 23 * HOUR]) {
+    for (const wait of [HOUR, HOUR, 24 * HOUR, 2 * HOUR, 23 * HOUR]) {
       await rig.later(wait + MINUTE);
       attempts.push(rig.alertAttempts());
     }
