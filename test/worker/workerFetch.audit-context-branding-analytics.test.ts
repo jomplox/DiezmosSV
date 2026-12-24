@@ -857,6 +857,9 @@ describe("branding", () => {
 });
 
 const ANALYTICS_MAX_BYTES = 8 * 1024 * 1024;
+// The tests that fill the 10,000-row budget make the Worker read 323 pages. They take under
+// 2 seconds in CI and up to 7 on an overloaded machine, over the default limit of 5.
+const ROW_BUDGET_TIMEOUT_MS = 10_000;
 const ANALYTICS_CAPACITY_RESPONSE = {
   error: "analytics_range_too_large",
   message: "El rango solicitado contiene demasiados datos. Reduzca las fechas."
@@ -1067,7 +1070,7 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
-  });
+  }, ROW_BUDGET_TIMEOUT_MS);
 
   it("returns 422 when serialized analytics rows exceed eight MiB", async () => {
     const db = migratedDatabase();
@@ -1115,7 +1118,7 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
-  });
+  }, ROW_BUDGET_TIMEOUT_MS);
 
   it("accepts exactly ten thousand analytics rows", async () => {
     const db = migratedDatabase();
@@ -1137,7 +1140,7 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.find(({ sql }) => sql.includes("FROM donation_intents i"))?.args.at(-1)
     ).toBe(1);
-  });
+  }, ROW_BUDGET_TIMEOUT_MS);
 
   it("bounds document query pages for realistically amended donor emails", async () => {
     const db = migratedDatabase();

@@ -18,7 +18,6 @@ import type {
 } from "./types";
 import { openNativeDatePicker } from "./datePicker";
 import { formatCount, formatUsdAmount } from "../shared/money";
-import { encodePreviewCursor, PREVIEW_CURSOR_HEADER } from "../shared/previewCursor";
 import { environmentLabel } from "./displayText";
 import {
   addMonths,
@@ -350,28 +349,6 @@ export function contactsPeriodRange(period: ContactsPeriod, from: string, to: st
     return { from, to };
   }
   return null;
-}
-
-type PreviewRequest = [path: string, options: { headers?: Record<string, string> }];
-
-function previewSearchParam(search: string): string {
-  const trimmed = search.trim();
-  return trimmed ? `&q=${encodeURIComponent(trimmed)}` : "";
-}
-
-// The continuation is a donor key, usually an e-mail, so it rides a header instead of the URL.
-function previewCursorOptions(after?: string | null): PreviewRequest[1] {
-  return after ? { headers: { [PREVIEW_CURSOR_HEADER]: encodePreviewCursor(after) } } : {};
-}
-
-// Preview request for a bounded recipient page. Search and continuation are independent
-// inputs; changing the search starts again without a continuation.
-export function certificatePreviewRequest(year: string, search: string, after?: string | null): PreviewRequest {
-  return [`/api/certificates/annual?year=${year}${previewSearchParam(search)}`, previewCursorOptions(after)];
-}
-
-export function stripeStatementPreviewRequest(year: string, search: string, after?: string | null): PreviewRequest {
-  return [`/api/statements/stripe/annual?year=${year}${previewSearchParam(search)}`, previewCursorOptions(after)];
 }
 
 export function StripeAnnualStatementPanel({
