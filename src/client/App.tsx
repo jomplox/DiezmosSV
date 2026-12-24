@@ -2154,7 +2154,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           setBulkTraversalStarted(true);
           setBulkHasMore(result.hasMore);
           setToast(
-            `Constancias ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas.` +
+            `Constancias ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión.` +
               (result.hasMore ? " Quedan donantes por procesar." : " Recorrido completado.")
           );
         });
@@ -2267,7 +2267,9 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           setToast(
             result.sent > 0
               ? `Constancia ${result.year} enviada a ${donor.donorName}.`
-              : `No se pudo enviar la constancia a ${donor.donorName}.`
+              : result.review > 0
+                ? `Constancia ${result.year} de ${donor.donorName} en revisión: no se pudo confirmar el envío.`
+                : `No se pudo enviar la constancia a ${donor.donorName}.`
           );
           activePreviewRequest = beginCertificatePreviewReplacement(
             previewRequest.year,
@@ -5201,6 +5203,7 @@ interface AnnualCertificateSendResult {
   sent: number;
   skipped: number;
   failed: number;
+  review: number;
   hasMore: boolean;
   nextCursor: string | null;
 }

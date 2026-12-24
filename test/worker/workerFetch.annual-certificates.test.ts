@@ -262,6 +262,7 @@ describe("annual donor certificates", () => {
       sent: 1,
       skipped: 0,
       failed: 0,
+      review: 0,
       hasMore: false,
       nextCursor: null
     });
@@ -322,6 +323,7 @@ describe("annual donor certificates", () => {
       sent: 0,
       skipped: 0,
       failed: 0,
+      review: 0,
       hasMore: false,
       nextCursor: null
     });
@@ -386,6 +388,7 @@ describe("annual donor certificates", () => {
       sent: 1,
       skipped: 0,
       failed: 0,
+      review: 0,
       hasMore: false,
       nextCursor: null
     });
@@ -612,6 +615,7 @@ describe("annual donor certificates", () => {
       sent: 1,
       skipped: 0,
       failed: 0,
+      review: 0,
       hasMore: false,
       nextCursor: null
     });
