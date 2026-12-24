@@ -30,7 +30,7 @@ import {
   Users
 } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import type { AuditRow, BackupMonth, BackupsGrid, BackupVerifyResult, DocumentListPage, DonationLedgerPage, DteDocument, EmissionEnvironmentState, FiscalCorrectionData, FiscalCorrectionProtectedContext, FiscalReconciliationState, ReceiptEmailDeliveryState, StripeAnnualStatementPreview, StripeAnnualStatementPreviewDonor, StripeAnnualStatementSendResult, User, WompiIssuanceFailureItem } from "./types";
+import type { AuditRow, BackupMonth, BackupsGrid, BackupVerifyResult, DocumentListPage, DonationLedgerPage, DteDocument, EmissionEnvironmentState, FiscalCorrectionData, FiscalCorrectionProtectedContext, FiscalReconciliationState, ReceiptEmailDeliveryState, User, WompiIssuanceFailureItem } from "./types";
 import {
   resolveAuthBootstrapStatus,
   shouldShowBootstrapMode,
@@ -49,6 +49,7 @@ import { StripeManagePage } from "./stripeManagePage";
 import { StripeResultPage } from "./stripeResultPage";
 import type { CredentialSettingsSectionId } from "./credentialSettings";
 import { AnalyticsSection } from "./analyticsSection";
+import { useAnnualRuns, type LandPreview } from "./annualRun";
 import { AuditSection } from "./auditSection";
 import { CredentialsSection } from "./credentialsSection";
 import { DonorsView } from "./donorsView";
@@ -103,14 +104,12 @@ import {
   AnnualCertificatePanel,
   BackupsPanel,
   CONTACT_EXPORT_COLUMNS,
-  certificatePreviewRequest,
   certificateYearOptions,
   ContactsExportPanel,
   type ContactsPeriod,
   contactsPeriodRange,
   ExportPanel,
-  StripeAnnualStatementPanel,
-  stripeStatementPreviewRequest
+  StripeAnnualStatementPanel
 } from "./exportsPanel";
 import {
   DetailPanel,
@@ -133,31 +132,6 @@ const TOAST_DISMISS_MS = 6000;
 
 // The requests made before anyone has signed in.
 const signedOutRequest = createAdminRequest("");
-
-interface CertificatePreviewRequest {
-  generation: number;
-  year: string;
-  search: string;
-  cursor: string | null;
-}
-
-interface CertificateBulkRequest {
-  generation: number;
-  year: string;
-  cursor: string | null;
-}
-
-interface CertificateBulkTraversal extends CertificateBulkRequest {
-  started: boolean;
-  hasMore: boolean;
-}
-
-interface StripeStatementPreviewRequest extends CertificatePreviewRequest {}
-interface StripeStatementBulkRequest extends CertificateBulkRequest {}
-interface StripeStatementBulkTraversal extends StripeStatementBulkRequest {
-  started: boolean;
-  hasMore: boolean;
-}
 
 interface RunActionControl {
   isOwner: () => boolean;
@@ -394,42 +368,12 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [exportsLoaded, setExportsLoaded] = useState(false);
   // Exportar's last load failed: an empty panel says so instead of "Cargando…".
   const [exportsLoadFailed, setExportsLoadFailed] = useState(false);
-  const [certificateYear, setCertificateYear] = useState(() => String(new Date().getFullYear()));
-  const [certificateSearch, setCertificateSearch] = useState("");
-  const [debouncedCertificateSearch, setDebouncedCertificateSearch] = useState("");
-  const [settledCertificateSearchRevision, setSettledCertificateSearchRevision] = useState(0);
-  const [certificatePreview, setCertificatePreview] = useState<AnnualCertificatePreview | null>(null);
-  const [certificatePreviewCursor, setCertificatePreviewCursor] = useState<string | null>(null);
-  const [bulkHasMore, setBulkHasMore] = useState(false);
-  const [bulkTraversalStarted, setBulkTraversalStarted] = useState(false);
-  const certificatePreviewRequestRef = useRef<CertificatePreviewRequest>({
-    generation: 0,
-    year: certificateYear,
-    search: debouncedCertificateSearch,
-    cursor: null
+  const annualRuns = useAnnualRuns({
+    request: accountApi,
+    runAction,
+    confirm: (question) => window.confirm(question),
+    notify: setToast
   });
-  const certificateBulkTraversalRef = useRef<CertificateBulkTraversal>({
-    generation: 0,
-    year: certificateYear,
-    cursor: null,
-    started: false,
-    hasMore: false
-  });
-  const certificateOperationClaimsRef = useRef(new Map<string, symbol>());
-  const certificateSearchInputGenerationRef = useRef(0);
-  const [stripeStatementYear, setStripeStatementYear] = useState(() => String(new Date().getFullYear()));
-  const [stripeStatementSearch, setStripeStatementSearch] = useState("");
-  const [debouncedStripeStatementSearch, setDebouncedStripeStatementSearch] = useState("");
-  const [settledStripeStatementSearchRevision, setSettledStripeStatementSearchRevision] = useState(0);
-  const [stripeStatementPreview, setStripeStatementPreview] = useState<StripeAnnualStatementPreview | null>(null);
-  const [stripeStatementPreviewCursor, setStripeStatementPreviewCursor] = useState<string | null>(null);
-  const [stripeStatementBulkHasMore, setStripeStatementBulkHasMore] = useState(false);
-  const [stripeStatementBulkTraversalStarted, setStripeStatementBulkTraversalStarted] = useState(false);
-  const stripeStatementPreviewRequestRef = useRef<StripeStatementPreviewRequest>({ generation: 0, year: stripeStatementYear, search: debouncedStripeStatementSearch, cursor: null });
-  const stripeStatementBulkTraversalRef = useRef<StripeStatementBulkTraversal>({ generation: 0, year: stripeStatementYear, cursor: null, started: false, hasMore: false });
-  const stripeStatementOperationClaimsRef = useRef(new Map<string, symbol>());
-  const stripeStatementSearchInputGenerationRef = useRef(0);
-  const annualReportOperationClaimsRef = useRef(new Map<string, symbol>());
   const automaticRefreshFlightRef = useRef<AutomaticRefreshFlight | null>(null);
   // CRM contacts export customization: period preset (with optional custom range), a
   // gift-type filter, and the selected CSV columns (all on by default).
@@ -480,29 +424,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }, []);
 
   useEffect(() => () => {
-    const previewRequest = certificatePreviewRequestRef.current;
-    certificatePreviewRequestRef.current = {
-      ...previewRequest,
-      generation: previewRequest.generation + 1,
-      cursor: null
-    };
-    const bulkTraversal = certificateBulkTraversalRef.current;
-    certificateBulkTraversalRef.current = {
-      ...bulkTraversal,
-      generation: bulkTraversal.generation + 1,
-      cursor: null,
-      started: false,
-      hasMore: false
-    };
-    certificateOperationClaimsRef.current.clear();
-    certificateSearchInputGenerationRef.current += 1;
-    const stripePreviewRequest = stripeStatementPreviewRequestRef.current;
-    stripeStatementPreviewRequestRef.current = { ...stripePreviewRequest, generation: stripePreviewRequest.generation + 1, cursor: null };
-    const stripeBulkTraversal = stripeStatementBulkTraversalRef.current;
-    stripeStatementBulkTraversalRef.current = { ...stripeBulkTraversal, generation: stripeBulkTraversal.generation + 1, cursor: null, started: false, hasMore: false };
-    stripeStatementOperationClaimsRef.current.clear();
-    stripeStatementSearchInputGenerationRef.current += 1;
-    annualReportOperationClaimsRef.current.clear();
     automaticRefreshFlightRef.current = null;
     runActionOwnersRef.current.clear();
     runActionBusyNamesRef.current.clear();
@@ -551,47 +472,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }, [view]);
 
   useEffect(() => {
-    const nextSearch = certificateSearch.trim();
-    const inputGeneration = certificateSearchInputGenerationRef.current;
-    const handle = window.setTimeout(() => {
-      if (certificateSearchInputGenerationRef.current !== inputGeneration) {
-        return;
-      }
-      const current = certificatePreviewRequestRef.current;
-      if (current.search !== nextSearch) {
-        certificatePreviewRequestRef.current = {
-          generation: current.generation + 1,
-          year: current.year,
-          search: nextSearch,
-          cursor: null
-        };
-        setCertificatePreview(null);
-        setCertificatePreviewCursor(null);
-      }
-      setDebouncedCertificateSearch(nextSearch);
-      setSettledCertificateSearchRevision(inputGeneration);
-    }, DOCUMENT_SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(handle);
-  }, [certificateSearch]);
-
-  useEffect(() => {
-    const nextSearch = stripeStatementSearch.trim();
-    const inputGeneration = stripeStatementSearchInputGenerationRef.current;
-    const handle = window.setTimeout(() => {
-      if (stripeStatementSearchInputGenerationRef.current !== inputGeneration) return;
-      const current = stripeStatementPreviewRequestRef.current;
-      if (current.search !== nextSearch) {
-        stripeStatementPreviewRequestRef.current = { generation: current.generation + 1, year: current.year, search: nextSearch, cursor: null };
-        setStripeStatementPreview(null);
-        setStripeStatementPreviewCursor(null);
-      }
-      setDebouncedStripeStatementSearch(nextSearch);
-      setSettledStripeStatementSearchRevision(inputGeneration);
-    }, DOCUMENT_SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(handle);
-  }, [stripeStatementSearch]);
-
-  useEffect(() => {
     document.querySelector(".sidebar nav button.active")?.scrollIntoView?.({ block: "nearest", inline: "center" });
   }, [view]);
 
@@ -606,12 +486,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       view,
       exportStartDate,
       exportEndDate,
-      certificateYear,
-      debouncedCertificateSearch,
-      certificateSearchInputGenerationRef.current,
-      stripeStatementYear,
-      debouncedStripeStatementSearch,
-      stripeStatementSearchInputGenerationRef.current
+      annualRuns.reloadKey()
     ]);
     const currentFlight = automaticRefreshFlightRef.current;
     if (currentFlight?.key === refreshKey) {
@@ -624,7 +499,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       return;
     }
     dispatchAutomaticRefresh(refreshKey, false);
-  }, [token, status, debouncedQuery, view, exportStartDate, exportEndDate, certificateYear, debouncedCertificateSearch, settledCertificateSearchRevision, stripeStatementYear, debouncedStripeStatementSearch, settledStripeStatementSearchRevision]);
+  }, [token, status, debouncedQuery, view, exportStartDate, exportEndDate, annualRuns.view.settled]);
 
   // The header badge names the active emission environment on every view, so it loads
   // once per session. Best-effort: on failure the badge is simply not shown.
@@ -863,98 +738,36 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         return;
       }
       const params = exportParams(exportStartDate, exportEndDate);
-      const currentCertificateInput = certificatePreviewRequestRef.current;
-      const certificateInputMatches = currentCertificateInput.year === certificateYear
-        && currentCertificateInput.search === debouncedCertificateSearch;
-      const certificateRequest = !certificateInputMatches
-        ? null
-        : certificatePreview === null
-          ? { ...currentCertificateInput }
-          : certificateOperationClaimsRef.current.size === 0
-            ? beginCertificatePreviewReplacement(certificateYear, debouncedCertificateSearch)
-            : null;
-      const certificateResultPromise = certificateRequest
-        ? accountApi<AnnualCertificatePreview>(...certificatePreviewRequest(
-            certificateRequest.year,
-            certificateRequest.search,
-            certificateRequest.cursor
-          )).then(
-            (value) => ({ status: "fulfilled" as const, value }),
-            (reason: unknown) => ({ status: "rejected" as const, reason })
-          )
-        : Promise.resolve(null);
-      const currentStripeStatementInput = stripeStatementPreviewRequestRef.current;
-      const stripeStatementInputMatches = currentStripeStatementInput.year === stripeStatementYear
-        && currentStripeStatementInput.search === debouncedStripeStatementSearch;
-      const stripeStatementRequest = !stripeStatementInputMatches
-        ? null
-        : stripeStatementPreview === null
-          ? { ...currentStripeStatementInput }
-          : stripeStatementOperationClaimsRef.current.size === 0
-            ? beginStripeStatementPreviewReplacement(stripeStatementYear, debouncedStripeStatementSearch)
-            : null;
-      const stripeStatementResultPromise = stripeStatementRequest
-        ? accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(
-            stripeStatementRequest.year,
-            stripeStatementRequest.search,
-            stripeStatementRequest.cursor
-          )).then(
-            (value) => ({ status: "fulfilled" as const, value }),
-            (reason: unknown) => ({ status: "rejected" as const, reason })
-          )
-        : Promise.resolve(null);
       commitRefreshState(control, () => setExportsLoadFailed(false));
       const [
         f960Preview,
-        certificateResult,
-        stripeStatementResult,
+        landSalvadoran,
+        landUnitedStates,
         backupsResult,
         environmentResult
       ] = await Promise.all([
         accountApi<F960Preview>(`/api/exports/f960?${params}`),
-        certificateResultPromise,
-        stripeStatementResultPromise,
+        annualRuns.salvadoran.reload(),
+        annualRuns.unitedStates.reload(),
         accountApi<BackupsGrid>("/api/admin/backups"),
         accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment")
       ]).catch((error: unknown) => {
         commitRefreshState(control, () => setExportsLoadFailed(true));
         throw error;
       });
-      const certificatePreviewFailure = (
-        certificateRequest
-        && certificateResult?.status === "rejected"
-        && isCurrentCertificatePreviewRequest(certificateRequest)
-        && (!control || control.isOwner())
-      );
-      const stripeStatementPreviewFailure = (
-        stripeStatementRequest
-        && stripeStatementResult?.status === "rejected"
-        && isCurrentStripeStatementPreviewRequest(stripeStatementRequest)
-        && (!control || control.isOwner())
-      );
-      const previewFailure = certificatePreviewFailure
-        ? certificateResult.reason
-        : stripeStatementPreviewFailure
-          ? stripeStatementResult.reason
-          : null;
+      let previewFailure = null as ReturnType<LandPreview>;
       commitRefreshState(control, () => {
         setExportPreview(f960Preview);
-        if (certificateRequest && certificateResult?.status === "fulfilled") {
-          commitCertificatePreview(certificateRequest, certificateResult.value, false);
-        }
-        if (stripeStatementRequest && stripeStatementResult?.status === "fulfilled") {
-          commitStripeStatementPreview(stripeStatementRequest, stripeStatementResult.value, false);
-        }
+        const salvadoranFailure = landSalvadoran();
+        const unitedStatesFailure = landUnitedStates();
+        previewFailure = salvadoranFailure ?? unitedStatesFailure;
         setBackups(backupsResult.months);
         setEmissionEnvironment(environmentResult.emissionEnvironment);
         setExportsLoaded(true);
-        setExportsLoadFailed(Boolean(certificatePreviewFailure || stripeStatementPreviewFailure));
+        setExportsLoadFailed(previewFailure !== null);
       });
       if (previewFailure) {
-        if (certificatePreviewFailure && certificateResult?.status === "rejected") {
-          throw certificateResult.reason;
-        }
-        throw previewFailure;
+        throw previewFailure.reason;
       }
     }
   }
@@ -1020,19 +833,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     accountStateGuardRef.current.advance();
     runActionOwnersRef.current.clear();
     runActionBusyNamesRef.current.clear();
-    certificateOperationClaimsRef.current.clear();
-    certificateSearchInputGenerationRef.current += 1;
-    stripeStatementOperationClaimsRef.current.clear();
-    stripeStatementSearchInputGenerationRef.current += 1;
-    annualReportOperationClaimsRef.current.clear();
     automaticRefreshFlightRef.current = null;
-    setSettledCertificateSearchRevision(certificateSearchInputGenerationRef.current);
-    setSettledStripeStatementSearchRevision(stripeStatementSearchInputGenerationRef.current);
-    const certificateResetYear = String(new Date().getFullYear());
-    invalidateCertificatePreview(certificateResetYear, "");
-    resetCertificateBulkTraversal(certificateResetYear);
-    invalidateStripeStatementPreview(certificateResetYear, "");
-    resetStripeStatementBulkTraversal(certificateResetYear);
+    annualRuns.reset();
     setView("documents");
     setDocuments([]);
     clearPreCdeFailures();
@@ -1060,12 +862,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setExportStartDate(currentMonthStartValue());
     setExportEndDate(todayDateValue());
     setExportPreview({ rows: [], rowCount: 0, amountTotal: "0.00" });
-    setCertificateYear(certificateResetYear);
-    setCertificateSearch("");
-    setDebouncedCertificateSearch("");
-    setStripeStatementYear(certificateResetYear);
-    setStripeStatementSearch("");
-    setDebouncedStripeStatementSearch("");
     setContactsPeriod("todo");
     setContactsFrom(currentMonthStartValue());
     setContactsTo(todayDateValue());
@@ -1592,469 +1388,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     });
   }
 
-  function claimCertificateOperation(key: string): symbol | null {
-    if (certificateOperationClaimsRef.current.has(key)) {
-      return null;
-    }
-    const token = claimAnnualReportOperation(`certificates:${key}`);
-    if (!token) return null;
-    certificateOperationClaimsRef.current.set(key, token);
-    return token;
-  }
-
-  function ownsCertificateOperation(key: string, token: symbol): boolean {
-    return certificateOperationClaimsRef.current.get(key) === token;
-  }
-
-  function releaseCertificateOperation(key: string, token: symbol): void {
-    if (ownsCertificateOperation(key, token)) {
-      certificateOperationClaimsRef.current.delete(key);
-      releaseAnnualReportOperation(`certificates:${key}`, token);
-    }
-  }
-
-  function claimAnnualReportOperation(key: string): symbol | null {
-    if (annualReportOperationClaimsRef.current.size > 0) return null;
-    const token = Symbol(key);
-    annualReportOperationClaimsRef.current.set(key, token);
-    return token;
-  }
-
-  function releaseAnnualReportOperation(key: string, token: symbol): void {
-    if (annualReportOperationClaimsRef.current.get(key) === token) {
-      annualReportOperationClaimsRef.current.delete(key);
-    }
-  }
-
-  function claimStripeStatementOperation(key: string): symbol | null {
-    if (stripeStatementOperationClaimsRef.current.has(key)) return null;
-    const token = claimAnnualReportOperation(`stripe-statements:${key}`);
-    if (!token) return null;
-    stripeStatementOperationClaimsRef.current.set(key, token);
-    return token;
-  }
-
-  function ownsStripeStatementOperation(key: string, token: symbol): boolean {
-    return stripeStatementOperationClaimsRef.current.get(key) === token;
-  }
-
-  function releaseStripeStatementOperation(key: string, token: symbol): void {
-    if (ownsStripeStatementOperation(key, token)) {
-      stripeStatementOperationClaimsRef.current.delete(key);
-      releaseAnnualReportOperation(`stripe-statements:${key}`, token);
-    }
-  }
-
-  function beginStripeStatementPreviewReplacement(year: string, search: string): StripeStatementPreviewRequest {
-    const request = { generation: stripeStatementPreviewRequestRef.current.generation + 1, year, search, cursor: null };
-    stripeStatementPreviewRequestRef.current = request;
-    setStripeStatementPreviewCursor(null);
-    return request;
-  }
-
-  function isCurrentStripeStatementPreviewRequest(request: StripeStatementPreviewRequest): boolean {
-    const current = stripeStatementPreviewRequestRef.current;
-    return current.generation === request.generation && current.year === request.year && current.search === request.search && current.cursor === request.cursor;
-  }
-
-  function commitStripeStatementPreview(request: StripeStatementPreviewRequest, page: StripeAnnualStatementPreview, append: boolean): boolean {
-    if (!isCurrentStripeStatementPreviewRequest(request)) return false;
-    stripeStatementPreviewRequestRef.current = { ...request, cursor: page.nextCursor };
-    setStripeStatementPreview((currentPreview) => {
-      if (!isCurrentStripeStatementPreviewRequest({ ...request, cursor: page.nextCursor })) return currentPreview;
-      return append && currentPreview?.year === page.year ? { ...page, donors: [...currentPreview.donors, ...page.donors] } : page;
-    });
-    setStripeStatementPreviewCursor((currentCursor) => isCurrentStripeStatementPreviewRequest({ ...request, cursor: page.nextCursor }) ? page.nextCursor : currentCursor);
-    return true;
-  }
-
-  function invalidateStripeStatementPreview(year: string, search: string): void {
-    const current = stripeStatementPreviewRequestRef.current;
-    stripeStatementPreviewRequestRef.current = { generation: current.generation + 1, year, search, cursor: null };
-    setStripeStatementPreview(null);
-    setStripeStatementPreviewCursor(null);
-  }
-
-  function resetStripeStatementBulkTraversal(year: string): void {
-    const current = stripeStatementBulkTraversalRef.current;
-    stripeStatementBulkTraversalRef.current = { generation: current.generation + 1, year, cursor: null, started: false, hasMore: false };
-    setStripeStatementBulkHasMore(false);
-    setStripeStatementBulkTraversalStarted(false);
-  }
-
-  function isCurrentStripeStatementBulkRequest(request: StripeStatementBulkRequest): boolean {
-    const current = stripeStatementBulkTraversalRef.current;
-    return current.generation === request.generation && current.year === request.year && (current.started ? current.cursor : null) === request.cursor;
-  }
-
-  async function sendStripeAnnualStatements() {
-    const traversal = stripeStatementBulkTraversalRef.current;
-    if (traversal.started && (!traversal.hasMore || !traversal.cursor)) {
-      setToast("El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.");
-      return;
-    }
-    const request: StripeStatementBulkRequest = { generation: traversal.generation, year: traversal.year, cursor: traversal.started ? traversal.cursor : null };
-    const claimKey = JSON.stringify(["bulk", request.generation, request.year, request.cursor]);
-    const claimToken = claimStripeStatementOperation(claimKey);
-    if (!claimToken) return;
-    if (!window.confirm("Se enviará una tanda de hasta 10 constancias de EE. UU. a donantes con correo. ¿Desea continuar?")) {
-      releaseStripeStatementOperation(claimKey, claimToken);
-      return;
-    }
-    try {
-      await runAction("stripe-statements-send", async (control) => {
-        const result = await accountApi<StripeAnnualStatementSendResult>(`/api/statements/stripe/annual/send?year=${request.year}`, { method: "POST", body: request.cursor ? { after: request.cursor } : {} });
-        if (!isCurrentStripeStatementBulkRequest(request) || !ownsStripeStatementOperation(claimKey, claimToken)) return;
-        control.commit(() => {
-          stripeStatementBulkTraversalRef.current = { generation: request.generation, year: request.year, cursor: result.nextCursor, started: true, hasMore: result.hasMore };
-          setStripeStatementBulkTraversalStarted(true);
-          setStripeStatementBulkHasMore(result.hasMore);
-          setToast(`Constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión.`);
-        });
-      }, () => isCurrentStripeStatementBulkRequest(request) && ownsStripeStatementOperation(claimKey, claimToken));
-    } finally {
-      releaseStripeStatementOperation(claimKey, claimToken);
-    }
-  }
-
-  async function loadMoreStripeStatementPreview() {
-    if (!stripeStatementPreview?.hasMore || !stripeStatementPreviewCursor) return;
-    const request = { ...stripeStatementPreviewRequestRef.current };
-    if (request.cursor !== stripeStatementPreviewCursor) return;
-    const claimKey = JSON.stringify(["preview-page", request.generation, request.year, request.search, request.cursor]);
-    const claimToken = claimStripeStatementOperation(claimKey);
-    if (!claimToken) return;
-    try {
-      await runAction("stripe-statements-preview-more", async (control) => {
-        const page = await accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(request.year, request.search, request.cursor));
-        if (ownsStripeStatementOperation(claimKey, claimToken)) control.commit(() => commitStripeStatementPreview(request, page, true));
-      }, () => isCurrentStripeStatementPreviewRequest(request) && ownsStripeStatementOperation(claimKey, claimToken));
-    } finally {
-      releaseStripeStatementOperation(claimKey, claimToken);
-    }
-  }
-
-  function startNewStripeStatementTraversal() {
-    resetStripeStatementBulkTraversal(stripeStatementYear);
-    setToast("Recorrido de constancias de EE. UU. reiniciado.");
-  }
-
-  function changeStripeStatementYear(year: string) {
-    invalidateStripeStatementPreview(year, stripeStatementPreviewRequestRef.current.search);
-    resetStripeStatementBulkTraversal(year);
-    setStripeStatementYear(year);
-  }
-
-  function changeStripeStatementSearch(value: string) {
-    stripeStatementSearchInputGenerationRef.current += 1;
-    invalidateStripeStatementPreview(stripeStatementPreviewRequestRef.current.year, value.trim());
-    setStripeStatementSearch(value);
-  }
-
-  async function sendStripeStatementDonor(donor: StripeAnnualStatementPreviewDonor) {
-    const preview = stripeStatementPreview;
-    if (!preview || !donor.hasEmail) return;
-    const previewRequest = { ...stripeStatementPreviewRequestRef.current };
-    if (previewRequest.year !== String(preview.year)) return;
-    const claimKey = JSON.stringify(["single", previewRequest.generation, previewRequest.year]);
-    const claimToken = claimStripeStatementOperation(claimKey);
-    if (!claimToken) return;
-    if (!window.confirm(`Se enviará la constancia de EE. UU. del año ${preview.year} a ${donor.donorName}. ¿Desea continuar?`)) {
-      releaseStripeStatementOperation(claimKey, claimToken);
-      return;
-    }
-    let activePreviewRequest = previewRequest;
-    try {
-      await runAction(`stripe-statements-send-${donor.donorKey}`, async (control) => {
-        const result = await accountApi<StripeAnnualStatementSendResult>(`/api/statements/stripe/annual/send?year=${preview.year}`, { method: "POST", body: { donor: donor.donorKey } });
-        if (!isCurrentStripeStatementPreviewRequest(activePreviewRequest) || !ownsStripeStatementOperation(claimKey, claimToken)) return;
-        if (!control.commit(() => {
-          setToast(result.sent > 0 ? `Constancia de EE. UU. ${result.year} enviada a ${donor.donorName}.` : `No se pudo enviar la constancia a ${donor.donorName}.`);
-          activePreviewRequest = beginStripeStatementPreviewReplacement(previewRequest.year, previewRequest.search);
-        })) return;
-        const refreshed = await accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(activePreviewRequest.year, activePreviewRequest.search, activePreviewRequest.cursor));
-        if (ownsStripeStatementOperation(claimKey, claimToken)) control.commit(() => commitStripeStatementPreview(activePreviewRequest, refreshed, false));
-      }, () => isCurrentStripeStatementPreviewRequest(activePreviewRequest) && ownsStripeStatementOperation(claimKey, claimToken));
-    } finally {
-      releaseStripeStatementOperation(claimKey, claimToken);
-    }
-  }
-
-  function beginCertificatePreviewReplacement(year: string, search: string): CertificatePreviewRequest {
-    const request = {
-      generation: certificatePreviewRequestRef.current.generation + 1,
-      year,
-      search,
-      cursor: null
-    };
-    certificatePreviewRequestRef.current = request;
-    setCertificatePreviewCursor(null);
-    return request;
-  }
-
-  function isCurrentCertificatePreviewRequest(request: CertificatePreviewRequest): boolean {
-    const current = certificatePreviewRequestRef.current;
-    return current.generation === request.generation
-      && current.year === request.year
-      && current.search === request.search
-      && current.cursor === request.cursor;
-  }
-
-  function commitCertificatePreview(
-    request: CertificatePreviewRequest,
-    page: AnnualCertificatePreview,
-    append: boolean
-  ): boolean {
-    if (!isCurrentCertificatePreviewRequest(request)) {
-      return false;
-    }
-    certificatePreviewRequestRef.current = { ...request, cursor: page.nextCursor };
-    setCertificatePreview((currentPreview) => {
-      const current = certificatePreviewRequestRef.current;
-      if (
-        current.generation !== request.generation
-        || current.year !== request.year
-        || current.search !== request.search
-        || current.cursor !== page.nextCursor
-      ) {
-        return currentPreview;
-      }
-      if (append && currentPreview?.year === page.year) {
-        return { ...page, donors: [...currentPreview.donors, ...page.donors] };
-      }
-      return page;
-    });
-    setCertificatePreviewCursor((currentCursor) => {
-      const current = certificatePreviewRequestRef.current;
-      return current.generation === request.generation
-        && current.year === request.year
-        && current.search === request.search
-        && current.cursor === page.nextCursor
-        ? page.nextCursor
-        : currentCursor;
-    });
-    return true;
-  }
-
-  function invalidateCertificatePreview(year: string, search: string): void {
-    const current = certificatePreviewRequestRef.current;
-    certificatePreviewRequestRef.current = {
-      generation: current.generation + 1,
-      year,
-      search,
-      cursor: null
-    };
-    setCertificatePreview(null);
-    setCertificatePreviewCursor(null);
-  }
-
-  function resetCertificateBulkTraversal(year: string): void {
-    const current = certificateBulkTraversalRef.current;
-    certificateBulkTraversalRef.current = {
-      generation: current.generation + 1,
-      year,
-      cursor: null,
-      started: false,
-      hasMore: false
-    };
-    setBulkHasMore(false);
-    setBulkTraversalStarted(false);
-  }
-
-  function isCurrentCertificateBulkRequest(request: CertificateBulkRequest): boolean {
-    const current = certificateBulkTraversalRef.current;
-    return current.generation === request.generation
-      && current.year === request.year
-      && (current.started ? current.cursor : null) === request.cursor;
-  }
-
-  async function sendAnnualCertificates() {
-    const traversal = certificateBulkTraversalRef.current;
-    if (traversal.started && (!traversal.hasMore || !traversal.cursor)) {
-      setToast("El recorrido actual ya terminó. Inicie uno nuevo para volver a revisar el año.");
-      return;
-    }
-    const request: CertificateBulkRequest = {
-      generation: traversal.generation,
-      year: traversal.year,
-      cursor: traversal.started ? traversal.cursor : null
-    };
-    const claimKey = JSON.stringify(["bulk", request.generation, request.year, request.cursor]);
-    const claimToken = claimCertificateOperation(claimKey);
-    if (!claimToken) {
-      return;
-    }
-    const confirmed = window.confirm(
-      "Se enviará una tanda de hasta 10 constancias a donantes con correo. Podrá continuar si quedan más. ¿Desea continuar?"
-    );
-    if (!confirmed) {
-      releaseCertificateOperation(claimKey, claimToken);
-      return;
-    }
-    try {
-      await runAction("certificates-send", async (control) => {
-        const result = await accountApi<AnnualCertificateSendResult>(`/api/certificates/annual/send?year=${request.year}`, {
-          method: "POST",
-          body: request.cursor ? { after: request.cursor } : {}
-        });
-        if (!isCurrentCertificateBulkRequest(request) || !ownsCertificateOperation(claimKey, claimToken)) {
-          return;
-        }
-        control.commit(() => {
-          certificateBulkTraversalRef.current = {
-            generation: request.generation,
-            year: request.year,
-            cursor: result.nextCursor,
-            started: true,
-            hasMore: result.hasMore
-          };
-          setBulkTraversalStarted(true);
-          setBulkHasMore(result.hasMore);
-          setToast(
-            `Constancias ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión.` +
-              (result.hasMore ? " Quedan donantes por procesar." : " Recorrido completado.")
-          );
-        });
-      }, () => isCurrentCertificateBulkRequest(request) && ownsCertificateOperation(claimKey, claimToken));
-    } finally {
-      releaseCertificateOperation(claimKey, claimToken);
-    }
-  }
-
-  async function loadMoreCertificatePreview() {
-    if (!certificatePreview?.hasMore || !certificatePreviewCursor) {
-      return;
-    }
-    const request = { ...certificatePreviewRequestRef.current };
-    if (request.cursor !== certificatePreviewCursor) {
-      return;
-    }
-    const claimKey = JSON.stringify([
-      "preview-page",
-      request.generation,
-      request.year,
-      request.search,
-      request.cursor
-    ]);
-    const claimToken = claimCertificateOperation(claimKey);
-    if (!claimToken) {
-      return;
-    }
-    try {
-      await runAction("certificates-preview-more", async (control) => {
-        const page = await accountApi<AnnualCertificatePreview>(
-          ...certificatePreviewRequest(request.year, request.search, request.cursor)
-        );
-        if (!ownsCertificateOperation(claimKey, claimToken)) {
-          return;
-        }
-        control.commit(() => commitCertificatePreview(request, page, true));
-      }, () => isCurrentCertificatePreviewRequest(request) && ownsCertificateOperation(claimKey, claimToken));
-    } finally {
-      releaseCertificateOperation(claimKey, claimToken);
-    }
-  }
-
-  function startNewCertificateTraversal() {
-    resetCertificateBulkTraversal(certificateYear);
-    setToast("Recorrido de constancias reiniciado.");
-  }
-
-  function changeCertificateYear(year: string) {
-    invalidateCertificatePreview(year, certificatePreviewRequestRef.current.search);
-    resetCertificateBulkTraversal(year);
-    setCertificateYear(year);
-  }
-
-  function changeCertificateSearch(value: string) {
-    certificateSearchInputGenerationRef.current += 1;
-    invalidateCertificatePreview(certificatePreviewRequestRef.current.year, value.trim());
-    setCertificateSearch(value);
-  }
-
-  // Single-donor send (also the resend path): the claim is recipient-independent so only
-  // one external send can run per preview generation; the busy key still marks its row.
-  async function sendDonorCertificate(donor: AnnualCertificatePreviewDonor) {
-    const preview = certificatePreview;
-    if (!preview) {
-      return;
-    }
-    if (!donor.hasEmail) {
-      setToast("Este donante no tiene correo registrado, por lo que no se le puede enviar la constancia.");
-      return;
-    }
-    if (donor.dossierTooLarge) {
-      setToast("Demasiados comprobantes para una sola constancia.");
-      return;
-    }
-    const previewRequest = { ...certificatePreviewRequestRef.current };
-    if (previewRequest.year !== String(preview.year)) {
-      return;
-    }
-    const claimKey = JSON.stringify([
-      "single",
-      previewRequest.generation,
-      previewRequest.year
-    ]);
-    const claimToken = claimCertificateOperation(claimKey);
-    if (!claimToken) {
-      return;
-    }
-    const confirmed = window.confirm(
-      `Se enviará la constancia del año ${preview.year} a ${donor.donorName}. ¿Desea continuar?`
-    );
-    if (!confirmed) {
-      releaseCertificateOperation(claimKey, claimToken);
-      return;
-    }
-    let activePreviewRequest = previewRequest;
-    try {
-      await runAction(`certificates-send-${donor.groupKey}`, async (control) => {
-        const result = await accountApi<AnnualCertificateSendResult>(`/api/certificates/annual/send?year=${preview.year}`, {
-          method: "POST",
-          body: { donor: donor.groupKey }
-        });
-        if (
-          !isCurrentCertificatePreviewRequest(activePreviewRequest)
-          || !ownsCertificateOperation(claimKey, claimToken)
-        ) {
-          return;
-        }
-        if (!control.commit(() => {
-          setToast(
-            result.sent > 0
-              ? `Constancia ${result.year} enviada a ${donor.donorName}.`
-              : result.review > 0
-                ? `Constancia ${result.year} de ${donor.donorName} en revisión: no se pudo confirmar el envío.`
-                : `No se pudo enviar la constancia a ${donor.donorName}.`
-          );
-          activePreviewRequest = beginCertificatePreviewReplacement(
-            previewRequest.year,
-            previewRequest.search
-          );
-        })) {
-          return;
-        }
-        const refreshed = await accountApi<AnnualCertificatePreview>(
-          ...certificatePreviewRequest(
-            activePreviewRequest.year,
-            activePreviewRequest.search,
-            activePreviewRequest.cursor
-          )
-        );
-        if (!ownsCertificateOperation(claimKey, claimToken)) {
-          return;
-        }
-        control.commit(() => commitCertificatePreview(activePreviewRequest, refreshed, false));
-      }, () => (
-        isCurrentCertificatePreviewRequest(activePreviewRequest)
-        && ownsCertificateOperation(claimKey, claimToken)
-      ));
-    } finally {
-      releaseCertificateOperation(claimKey, claimToken);
-    }
-  }
-
   async function createUser() {
     const name = newUser.name.trim();
     const email = newUser.email.trim().toLowerCase();
@@ -2536,38 +1869,30 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
               onDownload={downloadF960}
             />
             <AnnualCertificatePanel
-              year={certificateYear}
+              {...annualRuns.view.salvadoran}
               yearOptions={certificateYearOptions()}
-              preview={certificatePreview}
               loadFailed={exportsLoadFailed}
-              search={certificateSearch}
               busy={annualReportBusy}
               rowBusy={annualReportAction}
-              bulkTraversalStarted={bulkTraversalStarted}
-              bulkHasMore={bulkHasMore}
-              onYearChange={changeCertificateYear}
-              onSearchChange={changeCertificateSearch}
-              onSend={sendAnnualCertificates}
-              onSendDonor={sendDonorCertificate}
-              onLoadMore={loadMoreCertificatePreview}
-              onResetBulk={startNewCertificateTraversal}
+              onYearChange={annualRuns.salvadoran.changeYear}
+              onSearchChange={annualRuns.salvadoran.changeSearch}
+              onSend={annualRuns.salvadoran.sendBatch}
+              onSendDonor={annualRuns.salvadoran.sendDonor}
+              onLoadMore={annualRuns.salvadoran.loadMore}
+              onResetBulk={annualRuns.salvadoran.restartBatches}
             />
             <StripeAnnualStatementPanel
-              year={stripeStatementYear}
+              {...annualRuns.view.unitedStates}
               yearOptions={certificateYearOptions()}
-              preview={stripeStatementPreview}
               loadFailed={exportsLoadFailed}
-              search={stripeStatementSearch}
               busy={annualReportBusy}
               rowBusy={annualReportAction}
-              bulkTraversalStarted={stripeStatementBulkTraversalStarted}
-              bulkHasMore={stripeStatementBulkHasMore}
-              onYearChange={changeStripeStatementYear}
-              onSearchChange={changeStripeStatementSearch}
-              onSend={sendStripeAnnualStatements}
-              onSendDonor={sendStripeStatementDonor}
-              onLoadMore={loadMoreStripeStatementPreview}
-              onResetBulk={startNewStripeStatementTraversal}
+              onYearChange={annualRuns.unitedStates.changeYear}
+              onSearchChange={annualRuns.unitedStates.changeSearch}
+              onSend={annualRuns.unitedStates.sendBatch}
+              onSendDonor={annualRuns.unitedStates.sendDonor}
+              onLoadMore={annualRuns.unitedStates.loadMore}
+              onResetBulk={annualRuns.unitedStates.restartBatches}
             />
             <ContactsExportPanel
               environment={emissionEnvironment?.environment ?? null}
@@ -4308,18 +3633,6 @@ export interface AnnualCertificatePreviewDonor {
 export interface AnnualCertificatePreview {
   year: number;
   donors: AnnualCertificatePreviewDonor[];
-  hasMore: boolean;
-  nextCursor: string | null;
-}
-
-interface AnnualCertificateSendResult {
-  year: number;
-  mode: "bulk" | "single";
-  processed: number;
-  sent: number;
-  skipped: number;
-  failed: number;
-  review: number;
   hasMore: boolean;
   nextCursor: string | null;
 }
