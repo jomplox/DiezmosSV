@@ -15,8 +15,8 @@ import { campaignEmailTemplates } from "./giftPurpose";
 export type ReceiptDelivery =
   | { outcome: "sent"; evidence: ReturnType<typeof emailDeliveryAuditEvidence> }
   | { outcome: "failed"; failure: EmailDispatchError }
-  // The receipt no longer fits the CDE, which now has `status`. Nothing was sent, and the claim is gone.
-  | { outcome: "superseded"; status: string | undefined };
+  // The receipt no longer fits the CDE, which is now `current`. Nothing was sent, and the claim is gone.
+  | { outcome: "superseded"; current: DteDocumentRecord | null };
 
 /**
  * Sends a CDE's receipt under a delivery claim the caller has won, and settles that claim.
@@ -41,7 +41,7 @@ export async function deliverReceipt(
 ): Promise<ReceiptDelivery> {
   const emailType = notice ?? receiptEmailType(document);
   let stage: "preparing" | "checking" | "superseded" | "dispatched" = "preparing";
-  let currentStatus: string | undefined;
+  let current: DteDocumentRecord | null = null;
   let response: EmailDeliveryResult;
   try {
     let templates = parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
@@ -68,14 +68,13 @@ export async function deliverReceipt(
         // a finished CDE, which only a resend sends, once it is invalidated or MH is being asked.
         const finished = Boolean(document.post_accept_finalized_at);
         if (!notice && (emailType === "dteReceiptTransitorio" || finished)) {
-          const current = await repo.getDteDocument(document.id);
+          current = await repo.getDteDocument(document.id);
           if (
             !current ||
             receiptEmailType(current) !== emailType ||
             (finished && (current.status !== "ACCEPTED" || current.fiscal_operation_claim_id))
           ) {
             stage = "superseded";
-            currentStatus = current?.status;
             throw new Error("El comprobante ya no corresponde al estado del CDE");
           }
         }
@@ -90,7 +89,7 @@ export async function deliverReceipt(
     }
     if (reached === "superseded") {
       await repo.discardUnsentEmailDelivery(claim.id, claim.claimToken);
-      return { outcome: "superseded", status: currentStatus };
+      return { outcome: "superseded", current };
     }
     const failure = classifyEmailDispatchError(error, reached === "dispatched");
     await repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
