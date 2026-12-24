@@ -15,8 +15,8 @@ import { campaignEmailTemplates } from "./giftPurpose";
 export type ReceiptDelivery =
   | { outcome: "sent"; evidence: ReturnType<typeof emailDeliveryAuditEvidence> }
   | { outcome: "failed"; failure: EmailDispatchError }
-  // "En trámite" was no longer true. Nothing was sent, and the claim is gone.
-  | { outcome: "superseded" };
+  // "En trámite" was no longer true: the CDE now has `status`. Nothing was sent, and the claim is gone.
+  | { outcome: "superseded"; status: string | undefined };
 
 /**
  * Sends a CDE's receipt under a delivery claim the caller has won, and settles that claim.
@@ -39,6 +39,7 @@ export async function deliverReceipt(
 ): Promise<ReceiptDelivery> {
   const emailType = receiptEmailType(document);
   let stage: "preparing" | "checking" | "superseded" | "dispatched" = "preparing";
+  let currentStatus: string | undefined;
   let response: EmailDeliveryResult;
   try {
     const templates = campaignEmailTemplates(
@@ -65,6 +66,7 @@ export async function deliverReceipt(
           const current = await repo.getDteDocument(document.id);
           if (!current || receiptEmailType(current) !== emailType) {
             stage = "superseded";
+            currentStatus = current?.status;
             throw new Error("El comprobante en trámite ya no corresponde al estado del CDE");
           }
         }
@@ -79,7 +81,7 @@ export async function deliverReceipt(
     }
     if (reached === "superseded") {
       await repo.discardUnsentEmailDelivery(claim.id, claim.claimToken);
-      return { outcome: "superseded" };
+      return { outcome: "superseded", status: currentStatus };
     }
     const failure = classifyEmailDispatchError(error, reached === "dispatched");
     await repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {

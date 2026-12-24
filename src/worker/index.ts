@@ -5815,10 +5815,17 @@ async function handleDocumentRoute(
 
     const delivery = await deliverReceipt(env, repo, { document, toEmail, claim });
     if (delivery.outcome === "superseded") {
+      // Only an accepted CDE has the seal its final receipt speaks of.
+      let message = "El CDE cambió de estado mientras se preparaba el correo. El comprobante no se envió; revise el estado del CDE.";
+      if (delivery.status === "ACCEPTED") {
+        message = "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual.";
+      } else if (delivery.status === "REJECTED") {
+        message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
+      }
       return jsonResponse(
         {
           error: "receipt_superseded",
-          message: "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual."
+          message
         },
         { status: 409 }
       );
