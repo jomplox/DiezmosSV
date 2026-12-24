@@ -1008,7 +1008,7 @@ export class Repository {
     );
   }
 
-  async auditDeadLetter(entityType: string, entityId: string, attemptId: string): Promise<void> {
+  async auditDeadLetter(entityType: string, entityId: string, attemptId: string): Promise<boolean> {
     return auditDeadLetterRepository(this.db, entityType, entityId, attemptId);
   }
 

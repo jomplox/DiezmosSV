@@ -589,7 +589,7 @@ export default {
     } catch (error) {
       // retryAll applies only to messages without an earlier per-message ack/retry;
       // Cloudflare's first explicit disposition wins for already-processed messages.
-      batch.retryAll();
+      batch.retryAll(isDeadLetterQueue(batch) ? { delaySeconds: DEAD_LETTER_RETRY_SECONDS } : undefined);
       logWorkerError(env, "queue_handler_failed", error);
     }
   },
@@ -605,8 +605,10 @@ export default {
   }
 };
 
+const isDeadLetterQueue = (batch: MessageBatch<IssuanceMessage>) => batch.queue.endsWith("-dlq");
+
 async function handleQueueBatch(batch: MessageBatch<IssuanceMessage>, env: Env): Promise<void> {
-  if (batch.queue.endsWith("-dlq")) {
+  if (isDeadLetterQueue(batch)) {
     await handleDeadLetterBatch(batch, env);
     return;
   }
@@ -833,9 +835,10 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
   }
 }
 
-// Longer than the claim on an alert is held, so the next delivery can take over the claim of a
-// Worker that stopped before sending. The queue's own limit on deliveries still ends the retries.
-const UNSENT_ALERT_RETRY_SECONDS = EMAIL_DELIVERY_CLAIM_LEASE_MS / 1000 + 5 * 60;
+// Long enough for D1 or the mail provider to come back, since the queue's own limit on deliveries
+// ends the retries. Also longer than the claim on an alert is held, so the next delivery can take
+// over the claim of a Worker that stopped before sending.
+const DEAD_LETTER_RETRY_SECONDS = EMAIL_DELIVERY_CLAIM_LEASE_MS / 1000 + 5 * 60;
 
 async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: Env): Promise<void> {
   const repo = new Repository(env.DB);
@@ -865,8 +868,9 @@ async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: 
       }
       entityType = unfinished.entity_type;
       entityId = unfinished.entity_id;
-    } else {
-      await repo.auditDeadLetter(entityType, entityId, incidentId);
+    } else if (!(await repo.auditDeadLetter(entityType, entityId, incidentId))) {
+      message.ack();
+      continue;
     }
     const alertNotSent = await sendOperationalAlert(env, repo, {
       kind: "ISSUANCE_DEAD_LETTERED",
@@ -877,7 +881,7 @@ async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: 
       incidentId
     });
     if (alertNotSent) {
-      message.retry({ delaySeconds: UNSENT_ALERT_RETRY_SECONDS });
+      message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
     } else {
       message.ack();
     }

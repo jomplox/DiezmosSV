@@ -1034,14 +1034,18 @@ export async function markWompiIssuanceDeadLettered(
   return results[2].results[0] ?? null;
 }
 
-/** The audit of a dead letter that names no payment: one for each message, however often it is delivered. */
+/**
+ * Audits a dead letter that names no payment, once for each message however often it is delivered.
+ * False when its CDE needs no alert: it is finished, failed with its own alert, or is held by a
+ * claim or a deferral. A CDE that does not exist does need one.
+ */
 export async function auditDeadLetter(
   db: D1Database,
   entityType: string,
   entityId: string,
   attemptId: string
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const audit = db
     .prepare(
       `INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary, metadata_json)
          SELECT ?, 'SYSTEM', 'ISSUANCE_DEAD_LETTERED', ?, ?, ?, ?
@@ -1051,8 +1055,12 @@ export async function auditDeadLetter(
                AND json_extract(metadata_json, '$.attemptId') = ?
           )`
     )
-    .bind(newId("audit"), entityType, entityId, DEAD_LETTER_SUMMARY, JSON.stringify({ attemptId }), entityId, attemptId)
-    .run();
+    .bind(newId("audit"), entityType, entityId, DEAD_LETTER_SUMMARY, JSON.stringify({ attemptId }), entityId, attemptId);
+  const settled = db
+    .prepare(`SELECT id FROM dte_documents WHERE id = ? AND NOT (${UNDISPATCHED_CDE})`)
+    .bind(entityId);
+  const results = await db.batch([audit, settled]);
+  return results[1].results.length === 0;
 }
 
 export async function markWompiIssuanceIgnored(

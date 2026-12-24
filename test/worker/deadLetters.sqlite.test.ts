@@ -17,6 +17,7 @@ const MARK = "SET issuance_status = 'DEAD_LETTERED'";
 const ALERT = { to: OWNER, subject: "Mensaje de emisión agotó reintentos" };
 // Longer than the 15 minutes that a claim on an alert is held.
 const LATER = "retry in 1200 s";
+const ALL_LATER = "retryAll in 1200 s";
 
 describe("a dead letter of a payment without a CDE", () => {
   it.each([
@@ -27,7 +28,7 @@ describe("a dead letter of a payment without a CDE", () => {
     const [before] = storedRows(rig.database, "wompi_events");
     rig.d1.failOn(statement);
 
-    expect(await deliver(rig, "issuance-dlq")).toBe("retryAll");
+    expect(await deliver(rig, "issuance-dlq")).toBe(ALL_LATER);
     expect(storedRows(rig.database, "wompi_events")).toEqual([before]);
     expect(audited(rig)).toEqual([]);
     expect(alerts(rig)).toEqual([]);
@@ -62,6 +63,29 @@ describe("a dead letter of a payment without a CDE", () => {
   });
 });
 
+describe("while D1 is down", () => {
+  it("the issuance queue still tries again at once", async () => {
+    const rig = await paymentWithoutCde();
+    rig.d1.failOn("SET issuance_status = 'PROCESSING'");
+    rig.d1.failOn("SELECT * FROM dte_documents WHERE wompi_event_id = ?");
+    expect(await deliver(rig, "issuance")).toBe("retryAll");
+  });
+
+  it("a payment without a CDE that outlasts its dead letter is recovered by the scheduled job", async () => {
+    const rig = await paymentWithoutCde();
+    rig.d1.failOn(MARK, { times: 4 });
+    for (let delivery = 0; delivery < 4; delivery += 1) expect(await deliver(rig, "issuance-dlq")).toBe(ALL_LATER);
+    expect(alerts(rig)).toEqual([]);
+
+    const longAgo = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+    updateRow(rig.database, "wompi_events", "wompi_1", { received_at: longAgo, issuance_last_attempt_at: longAgo });
+    const send = vi.fn(async () => undefined);
+    rig.runtime.ISSUANCE_QUEUE = { send } as unknown as Queue;
+    await rig.run["scheduled job"]();
+    expect(send.mock.calls).toEqual([[{ wompiEventId: "wompi_1", issuanceAttemptId: expect.any(String) }]]);
+  });
+});
+
 describe("a dead letter of a payment whose CDE was left unfinished", () => {
   it("is audited, alerted once and listed in Fallos, and changes no CDE", async () => {
     const rig = await claimNeverTaken();
@@ -86,7 +110,7 @@ describe("a dead letter of a payment whose CDE was left unfinished", () => {
   it("is whole on the next delivery when its audit cannot be stored", async () => {
     const rig = await claimNeverTaken();
     rig.d1.failOn("INSERT INTO audit_logs");
-    expect(await deliver(rig, "issuance-dlq")).toBe("retryAll");
+    expect(await deliver(rig, "issuance-dlq")).toBe(ALL_LATER);
     expect(await deliver(rig, "issuance-dlq")).toBe("ack");
     expect(audited(rig)).toEqual(["dte_document doc_1"]);
     expect(alerts(rig)).toEqual([ALERT]);
@@ -206,6 +230,32 @@ describe("the alert of a dead letter", () => {
     expect(audited(rig)).toHaveLength(1);
   });
 
+  const settled: Array<[string, Partial<DteDocumentRecord>]> = [
+    ["accepted", { status: "ACCEPTED", accepted_at: "2026-06-01T12:00:00.000Z" }],
+    ["rejected", { status: "REJECTED" }],
+    ["failed, which has its own alert", { status: "FAILED" }],
+    ["claimed", { fiscal_operation_claim_id: "fiscal_1", fiscal_operation_claimed_at: new Date().toISOString(), fiscal_operation_kind: "TRANSMISSION" }],
+    ["deferred", { status: "SIGNED", transmission_deferred_at: "2026-06-01T12:00:00.000Z" }]
+  ];
+  it.each(settled.flatMap(([name, changes]) => [
+    { name, changes, caller: "queue, Wompi CDE" as const, body: MESSAGE },
+    { name, changes, caller: "queue, panel CDE" as const, body: PANEL }
+  ]))("is not sent later if the CDE is by then $name ($caller)", async ({ changes, caller, body }) => {
+    const rig = await alertedRig(caller);
+    cannot("INSERT INTO operational_alert_deliveries")(rig);
+    expect(await deliver(rig, "issuance-dlq", body)).toBe(LATER);
+    rig.change(changes);
+    expect(await deliver(rig, "issuance-dlq", body)).toBe("ack");
+    expect(alerts(rig)).toEqual([]);
+    expect(audited(rig)).toEqual(["dte_document doc_1"]);
+  });
+
+  it("is sent for a message whose CDE does not exist", async () => {
+    const rig = await alertedRig("queue, panel CDE");
+    expect(await deliver(rig, "issuance-dlq", { advancedDocumentId: "doc_unknown" })).toBe("ack");
+    expect(alerts(rig)).toEqual([ALERT]);
+  });
+
   it("is sent once the claim of a lost run is over", async () => {
     const rig = await paymentWithoutCde();
     rig.d1.failOn("SET provider_dispatch_started_at = ?");
@@ -315,7 +365,7 @@ async function deliver(rig: Rig, queue: string, body: IssuanceMessage = MESSAGE)
     {
       queue,
       messages: [{ id: "message_1", body, ack: () => calls.push("ack"), retry: (options?: QueueRetryOptions) => calls.push(options ? `retry in ${options.delaySeconds} s` : "retry") }],
-      retryAll: () => calls.push("retryAll")
+      retryAll: (options?: QueueRetryOptions) => calls.push(options ? `retryAll in ${options.delaySeconds} s` : "retryAll")
     } as unknown as MessageBatch<IssuanceMessage>,
     rig.runtime
   );
