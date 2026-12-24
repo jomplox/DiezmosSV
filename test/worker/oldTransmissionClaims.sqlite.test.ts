@@ -208,7 +208,8 @@ describe("the alert comes last in the scheduled job", () => {
 describe("more old claims than one run can name", () => {
   afterEach(() => vi.useRealTimers());
 
-  const MANY = 101;
+  const PER_RUN = 100;
+  const MANY = PER_RUN + 1;
 
   /**
    * One more than a run can name, five days old or less. The 50 minutes between them keep every claim
@@ -245,16 +246,18 @@ describe("more old claims than one run can name", () => {
   it("gives each its turn, the newest included, every day", async () => {
     const rig = await manyStuckRig();
     for (let day = 1; day <= 2; day += 1) {
-      for (let run = 1; run <= 2; run += 1) {
-        await tick(rig);
-        vi.advanceTimersByTime(15 * 60_000);
-      }
+      await tick(rig);
+      expect(alerts(rig)).toHaveLength((day - 1) * MANY + PER_RUN);
+      vi.advanceTimersByTime(15 * 60_000);
+      await tick(rig);
+      vi.advanceTimersByTime(15 * 60_000);
       const times = new Map<string, number>();
       for (const { subject } of alerts(rig)) times.set(subject, (times.get(subject) ?? 0) + 1);
       expect([...times.values()]).toEqual(Array(MANY).fill(day));
       vi.advanceTimersByTime(23.5 * 60 * 60_000);
     }
-  });
+    // It waits for nothing: it sends 202 e-mails, which takes a loaded machine seconds.
+  }, 30_000);
 
   it("finds them through the claims index", async () => {
     const rig = await stuckRig("operator retry", connectionDrops);

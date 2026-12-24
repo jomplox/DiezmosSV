@@ -67,13 +67,13 @@ async function send() {
     EMAIL_FROM: "sender@example.org",
     EMAIL: { send: providerSend } as unknown as SendEmail
   });
-  const { sent, skipped, failed, review } = await sendStripeAnnualStatements(
+  const { sent, skipped, held, failed, review } = await sendStripeAnnualStatements(
     workerEnv, new Repository(db), 2025, false, "user_operator", { donor: "ana@example.org", now: "2026-01-10T12:00:00.000Z" }
   );
-  return { sent, skipped, failed, review };
+  return { sent, skipped, held, failed, review };
 }
 
-const outcome = (name: "sent" | "skipped" | "failed" | "review") => ({ sent: 0, skipped: 0, failed: 0, review: 0, [name]: 1 });
+const outcome = (name: "sent" | "skipped" | "held" | "failed" | "review") => ({ sent: 0, skipped: 0, held: 0, failed: 0, review: 0, [name]: 1 });
 
 function commands(): string[] {
   const guide = readFileSync("docs/stripe-us-giving.md", "utf8");
@@ -138,6 +138,7 @@ it("finds a statement whose e-mail left and was never recorded, once its send is
   const [{ id }] = storedRows(database, TABLE);
 
   updateRow(database, TABLE, id, { lease_expires_at: "2999-01-01T00:00:00.000Z" });
+  expect(await send()).toEqual(outcome("held"));
   expect(stuck()).toEqual([]);
   for (const step of [ACCEPTED, NOT_ACCEPTED, ONE_MORE_SEND]) expect(resolve(step, id)).toEqual([]);
 

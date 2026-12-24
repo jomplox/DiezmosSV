@@ -267,12 +267,18 @@ describe("MH client", () => {
     });
 
     const credentials = { MH_USER_TEST: MH_SECRET_USER, MH_PASSWORD_TEST: MH_SECRET_PASSWORD };
+    const shortPassword = { ...credentials, MH_PASSWORD_TEST: 'Ab/12"cd' };
     it.each<[string, Partial<Env>, string]>([
       ["the user", credentials, `Usuario ${MH_SECRET_USER} incorrecto`],
       ["the user, encoded", credentials, `Usuario ${MH_SECRET_USER_FORM} incorrecto`],
       ["the password", credentials, `Clave ${MH_SECRET_PASSWORD} incorrecta`],
       ["the password in capitals", credentials, `CLAVE ${MH_SECRET_PASSWORD.toUpperCase()} INCORRECTA`],
-      ["the password, encoded, past the length kept", credentials, `${"NO ".repeat(100)}${MH_SECRET_PASSWORD_PERCENT}`]
+      ["the password, encoded, past the length kept", credentials, `${"NO ".repeat(100)}${MH_SECRET_PASSWORD_PERCENT}`],
+      ["a password saved with a line break at its end", { ...credentials, MH_PASSWORD_TEST: "a+1c\n" }, "Clave a+1c incorrecta"],
+      ["the password, encoded twice", shortPassword, "Clave Ab%252F12%2522cd incorrecta"],
+      ["the password, escaped for JSON", shortPassword, 'Clave Ab/12\\"cd incorrecta'],
+      ["the password, split by punctuation", shortPassword, "Clave A-b-1-2-c-d incorrecta"],
+      ["the password, in base64", shortPassword, "Clave QWIvMTIiY2Q= incorrecta"]
     ])("drops the whole message when it repeats %s", async (_name, overrides, message) => {
       const seen = await signInFails([refusal("103", message)], "00", overrides);
       expect(seen.message).toBe(`${NO_TOKEN} (pruebas respondió 103)`);
@@ -285,6 +291,46 @@ describe("MH client", () => {
       ]);
       expect(seen.message).toContain("(pruebas respondió 101 CONTACTAR SOPORTE [REDACTED] [REDACTED] CONTACTAR");
       expect(seen.message.length).toBeLessThan(320);
+    });
+
+    it("still says why when a credential is too short to tell from an ordinary word", async () => {
+      const seen = await signInFails([refusal("103", "CONTRASEÑA EXPIRADA")], "00", { ...credentials, MH_PASSWORD_TEST: "e-x-p" });
+      expect(seen.message).toBe(`${NO_TOKEN} (pruebas respondió 103 CONTRASEÑA EXPIRADA)`);
+    });
+
+    // The second address is production's, so only the code as Hacienda documents it, a text, opens it.
+    it("does not try the second address for a 106 sent as a number", async () => {
+      const seen = await signInFails([refusal(106, "CREDENCIALES INVÁLIDAS")]);
+      expect(seen.message).toBe(`${NO_TOKEN} (pruebas respondió 106 CREDENCIALES INVÁLIDAS)`);
+    });
+
+    it.each([[200, NO_TOKEN], [401, "Falló la autenticación con el Ministerio de Hacienda (HTTP 401)"]])(
+      "keeps the usual reason when the code of an HTTP %i answer cannot become text", async (status, reason) => {
+        const seen = await signInFails([refusal({ toString: null }, null, { status })]);
+        expect(seen.message).toBe(reason);
+      }
+    );
+
+    const HTTP_401 = "Falló la autenticación con el Ministerio de Hacienda (HTTP 401)";
+    it("keeps the usual reason when the body of a failed sign-in cannot be read", async () => {
+      const broken = new ReadableStream({ start: (body) => body.error(new Error("connection lost")) });
+      const seen = await signInFails([new Response(broken, { status: 401 })]);
+      expect(seen.message).toBe(HTTP_401);
+    });
+
+    it("waits three seconds at most for the body of a failed sign-in", async () => {
+      vi.useFakeTimers();
+      try {
+        const answered = vi.fn();
+        const failing = signInFails([new Response(new ReadableStream(), { status: 401 })]).finally(answered);
+        await vi.advanceTimersByTimeAsync(2_900);
+        expect(answered).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(answered).toHaveBeenCalled();
+        expect((await failing).message).toBe(HTTP_401);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("records only a code of three digits", async () => {

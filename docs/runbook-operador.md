@@ -131,7 +131,7 @@ En **Exportar**, el ADMIN verá dos carriles: **El Salvador — CDE** conserva l
 constancia se calcula sobre entregas Stripe liquidadas en el año de la organización, netas de reembolsos.
 No sustituye ni debe llamarse CDE. Una fila sin correo puede revisarse, pero no enviarse; una constancia
 corregida tras un reembolso conserva su propio historial. Si el sistema informa un resultado de envío
-desconocido (**en revisión** o **no se pudo confirmar el envío**), o dice **omitida** y el donante no la
+desconocido (**en revisión** o **no se pudo confirmar el envío**), o dice **omitida** o **con otro envío en curso o sin confirmar** y el donante no la
 tiene, el correo pudo haber llegado o no: no la envíe por su cuenta. Contacte a soporte para conciliar primero
 con el proveedor de correo; el procedimiento está en
 [«Constancia anual sin resultado conocido»](stripe-us-giving.md#constancia-anual-sin-resultado-conocido).

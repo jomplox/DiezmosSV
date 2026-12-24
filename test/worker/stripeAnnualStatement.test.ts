@@ -1283,7 +1283,7 @@ describe("Stripe U.S. annual statement preview and delivery", () => {
     expect(await sendStripeAnnualStatements(workerEnv, repo, 2025, false, "user_operator", {
       donor: "ana@example.org",
       now: "2026-01-10T12:00:00.000Z"
-    })).toMatchObject({ sent: 0, skipped: 1, failed: 0, review: 0 });
+    })).toMatchObject({ sent: 0, skipped: 0, held: 1, failed: 0, review: 0 });
 
     database.prepare(
       "UPDATE stripe_gifts SET refunded_amount_cents = 100, status = 'PARTIALLY_REFUNDED' WHERE id = 'gift_duplicate_pending'"
@@ -1291,7 +1291,7 @@ describe("Stripe U.S. annual statement preview and delivery", () => {
     expect(await sendStripeAnnualStatements(workerEnv, repo, 2025, false, "user_operator", {
       donor: "ana@example.org",
       now: "2026-01-10T12:01:00.000Z"
-    })).toMatchObject({ sent: 0, skipped: 1, failed: 0, review: 0 });
+    })).toMatchObject({ sent: 0, skipped: 1, held: 0, failed: 0, review: 0 });
     expect(emailSend).not.toHaveBeenCalled();
     expect(database.prepare(
       "SELECT id, status, attempt_count, failure_code FROM stripe_annual_statement_deliveries ORDER BY revision"

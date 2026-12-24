@@ -3202,13 +3202,14 @@ async function handleStripeAnnualStatementSend(ctx: ApiRouteContext): Promise<Re
     entityId: `${result.year}:${result.livemode ? "live" : "test"}`,
     summary: result.mode === "single"
       ? `Constancia de EE. UU. ${result.year} enviada individualmente: ${result.sent} enviada, ${result.review} en revisión`
-      : `Tanda de constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión`,
+      : `Tanda de constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.held} con otro envío en curso o sin confirmar, ${result.failed} fallidas, ${result.review} en revisión`,
     metadata: {
       mode: result.mode,
       livemode: result.livemode,
       processed: result.processed,
       sent: result.sent,
       skipped: result.skipped,
+      held: result.held,
       failed: result.failed,
       review: result.review,
       hasMore: result.hasMore
@@ -5275,7 +5276,9 @@ async function handleDocumentRoute(
         // MH is being asked, so another press would be refused.
         message = RESEND_REFUSAL_MESSAGES.fiscal_outcome_pending_reconciliation;
       } else if (delivery.current?.status === "ACCEPTED") {
-        message = "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual.";
+        message = delivery.current.post_accept_finalized_at
+          ? "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual."
+          : FINALIZATION_PENDING_MESSAGE;
       } else if (delivery.current?.status === "REJECTED") {
         message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
       }

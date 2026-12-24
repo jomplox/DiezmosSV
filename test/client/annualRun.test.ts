@@ -582,6 +582,20 @@ describe("what each lane says", () => {
     });
   });
 
+  it("counts a donor with an unfinished earlier send apart from the omitted ones", async () => {
+    const app = openRuns();
+    await app.show("unitedStates", ["Ana"]);
+    void app.run("unitedStates").sendBatch();
+    await app.calls.at(-1)!.answer(sent({ skipped: 2, held: 1 }));
+    await app.calls.at(-1)!.answer(page("unitedStates", ["Ana"]));
+    void app.run("unitedStates").sendDonor(donorOf.unitedStates("Ana"));
+    await app.calls.at(-1)!.answer(sent({ sent: 0, held: 1 }));
+    expect(app.notices).toEqual([
+      "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 1 con otro envío en curso o sin confirmar, 0 fallidas, 0 en revisión.",
+      expect.stringMatching(/^Constancia de EE\. UU\. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar/)
+    ]);
+  });
+
   it.each([
     ["salvadoran", { dossierTooLarge: true }, ["Demasiados comprobantes para una sola constancia."]],
     ["salvadoran", { hasEmail: false, dossierTooLarge: true }, ["Este donante no tiene correo registrado, por lo que no se le puede enviar la constancia."]],

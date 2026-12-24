@@ -179,10 +179,11 @@ describe("private release builds", () => {
   });
 
   it.each([
-    ["missing", ""],
-    ["misspelt", "VITE_GIVEBUTER_ABOUT_URL=https://campaign.example.org/about\n"]
-  ])("builds and says the campaign link will not be shown when its key is %s", async (_case, setting) => {
-    const fixture = deploymentFixture("staging");
+    ["staging", "missing", ""],
+    ["staging", "misspelt", "VITE_GIVEBUTER_ABOUT_URL=https://campaign.example.org/about\n"],
+    ["production", "missing", ""]
+  ] as const)("builds %s and says the campaign link will not be shown when its key is %s", async (target, _case, setting) => {
+    const fixture = deploymentFixture(target);
     const config = readFileSync(fixture.configPath, "utf8").replace(/^VITE_GIVEBUTTER_ABOUT_URL=.*\n/gm, setting);
     writeFileSync(fixture.configPath, config, { mode: 0o600 });
     const { calls, spawnImpl } = recordingSpawn(0);
@@ -191,7 +192,7 @@ describe("private release builds", () => {
     try {
       await expect(
         runPrivateBuild({
-          target: "staging",
+          target,
           env: { DIEZMOSSV_DEPLOY_CONFIG: fixture.configPath },
           repositoryRoot: fixture.repositoryRoot,
           spawnImpl,
@@ -199,7 +200,7 @@ describe("private release builds", () => {
         })
       ).resolves.toBe(0);
       expect(stderrWrite.mock.calls).toEqual([[
-        "VITE_GIVEBUTTER_ABOUT_URL is not set in the private staging deploy config: the campaign link will not be shown.\n"
+        `VITE_GIVEBUTTER_ABOUT_URL is not set in the private ${target} deploy config: the campaign link will not be shown.\n`
       ]]);
     } finally {
       stderrWrite.mockRestore();
