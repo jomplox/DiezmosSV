@@ -2350,14 +2350,18 @@ for (const { path, open, save, fields } of SETTINGS_SAVES) {
   }
 }
 
-test("does not let the owner save Wompi notices or alert addresses that never loaded", async ({ page }) => {
+test("says why settings that never loaded cannot be saved, until Actualizar loads them", async ({ page }) => {
   let failing = true;
+  let release = () => {};
+  let late = Promise.resolve();
   const saves: string[] = [];
   const stored = storedSettings();
   await installOwnerAdmin(page, async (route, url) => {
     if (route.request().method() !== "GET") saves.push(url.pathname);
     // Any one of the requests is enough to lose the whole load.
-    if (url.pathname === "/api/credentials" && failing) {
+    if (url.pathname === "/api/credentials") {
+      await late;
+      if (!failing) return false;
       await fulfillJson(route, { error: "Configuración no disponible" }, 503);
       return true;
     }
@@ -2365,23 +2369,59 @@ test("does not let the owner save Wompi notices or alert addresses that never lo
     await fulfillJson(route, stored.answer(url.pathname));
     return true;
   });
-  const saveWompi = page.getByRole("button", { name: "Guardar notificaciones de Wompi" });
-  const saveAlerts = page.getByRole("button", { name: "Guardar correos de alertas" });
-  await openView(page, "Configuración");
-  await expect(page.locator(".toast")).toContainText("Configuración no disponible");
-  await openSettings(page, /^Correo/);
-  await expect(saveAlerts).toBeDisabled();
-  await openSettings(page, /^Wompi/);
-  await page.getByLabel("Correos para notificaciones exitosas de Wompi").fill("wompi-nuevo@example.org");
-  await expect(saveWompi).toBeDisabled();
-  expect(saves).toEqual([]);
+  const failed = page.getByText("No se pudo cargar lo que está guardado, por eso no puede guardar cambios. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo.");
+  const loading = page.getByText("Cargando lo que está guardado. Podrá guardar cambios cuando termine.");
+  const templatesFailed = page.getByText("No se pudieron cargar las plantillas de correo. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo.");
+  const templatesLoading = page.getByText("Cargando plantillas de correo.");
+  const sections = [
+    { open: /^Wompi/, saves: ["Guardar notificaciones de Wompi"] },
+    { open: /^Correo/, saves: ["Guardar remitente", "Guardar correos de alertas"] }
+  ];
+  const expectOff = async (reason: Locator, other: Locator) => {
+    for (const { open, saves: names } of sections) {
+      await openSettings(page, open);
+      for (const name of names) await expect(page.getByRole("button", { name })).toBeDisabled();
+      await expect(reason).toHaveCount(names.length);
+      await expect(other).toHaveCount(0);
+    }
+  };
+  try {
+    await openView(page, "Configuración");
+    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    await expect(page.locator(".toast")).toHaveCount(0, { timeout: 10_000 });
+    await expectOff(failed, loading);
+    await openSettings(page, /^Plantillas/);
+    await expect(templatesFailed).toBeVisible();
+    await expect(templatesLoading).toHaveCount(0);
+    expect(saves).toEqual([]);
 
-  failing = false;
-  await page.getByTitle("Actualizar", { exact: true }).click();
-  await expect(page.getByLabel("Celulares para SMS exitosos de Wompi")).toHaveValue("70000001");
-  await expect(saveWompi).toBeEnabled();
-  await openSettings(page, /^Correo/);
-  await expect(saveAlerts).toBeEnabled();
+    failing = false;
+    late = new Promise<void>((resolve) => { release = resolve; });
+    await page.getByTitle("Actualizar", { exact: true }).click();
+    await expect(templatesLoading).toBeVisible();
+    await expect(templatesFailed).toHaveCount(0);
+    await expectOff(loading, failed);
+
+    release();
+    for (const { open, saves: names } of sections) {
+      await openSettings(page, open);
+      for (const name of names) await expect(page.getByRole("button", { name })).toBeEnabled();
+      await expect(loading).toHaveCount(0);
+    }
+    await openSettings(page, /^Plantillas/);
+    await expect(page.getByLabel("Asunto — Envío de comprobante")).toHaveValue("Asunto viejo");
+
+    // What did load can still be saved when a later load fails.
+    failing = true;
+    await page.getByTitle("Actualizar", { exact: true }).click();
+    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    await expect(page.getByLabel("Asunto — Envío de comprobante")).toHaveValue("Asunto viejo");
+    await openSettings(page, /^Wompi/);
+    await expect(page.getByRole("button", { name: "Guardar notificaciones de Wompi" })).toBeEnabled();
+    await expect(failed).toHaveCount(0);
+  } finally {
+    release();
+  }
 });
 
 test("keeps the newer settings when an older load answers after it", async ({ page }) => {
@@ -2658,6 +2698,144 @@ test("saves the sender, and reads it again after new credentials or a new organi
   // Saving the other secrets empties their fields, never the organization being edited.
   await openSettings(page, /^Stripe EE\. UU\./);
   await expect(legalName).toHaveValue("Nombre legal sin guardar");
+});
+
+// Both read the sender again once they are stored, because the sender falls back to them.
+const SENDER_REREADS = [
+  {
+    after: "a new organization name",
+    typed: ["Correo para recibir respuestas (Reply-To)"],
+    async act(page: Page) {
+      await openSettings(page, /^Marca/);
+      await page.getByLabel("Nombre de la organización", { exact: true }).fill("Organización renombrada");
+      await page.getByRole("button", { name: "Guardar cambios" }).click();
+    },
+    shown: (page: Page) => expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("Organización renombrada")
+  },
+  {
+    after: "new credentials",
+    typed: ["Nombre visible del remitente", "Correo para recibir respuestas (Reply-To)"],
+    async act(page: Page) {
+      await openSettings(page, /^Correo/);
+      await page.locator("label", { hasText: "Usado como remitente tanto en Cloudflare Email" }).getByRole("textbox").fill("nuevo@example.org");
+      await page.getByRole("button", { name: "Guardar secretos" }).click();
+    },
+    shown: (page: Page) => expect(page.getByText("Dirección activa: nuevo@example.org")).toBeVisible()
+  }
+];
+
+// Answers each read of the sender with what was stored when it was asked for. A read made while
+// `hold` is set waits for its turn in `held`.
+async function installSender(page: Page) {
+  let sender = { senderName: "Nombre inicial", senderAddress: "envios@example.org", replyToAddress: "viejo@example.org" };
+  const state = {
+    hold: false,
+    held: [] as Array<(failed?: boolean) => void>,
+    change(patch: Partial<typeof sender>) { sender = { ...sender, ...patch }; },
+    async answer(index: number, failed = false) {
+      const answered = page.waitForResponse("**/api/settings/email-sender");
+      state.held[index](failed);
+      await (await answered).finished();
+      await settleFrames(page);
+    }
+  };
+  await installOwnerAdmin(page, async (route, url) => {
+    const request = route.request();
+    if (request.method() === "GET") {
+      if (url.pathname !== "/api/settings/email-sender") return answerWritableSettings(route, url);
+      const answer = { emailSender: sender };
+      const failed = state.hold && await new Promise<boolean>((resolve) => {
+        state.held.push((fail = false) => resolve(fail));
+      });
+      await (failed ? fulfillJson(route, { error: "Remitente no disponible" }, 503) : fulfillJson(route, answer));
+      return true;
+    }
+    const body = request.postDataJSON() as Record<string, string>;
+    if (url.pathname === "/api/settings/email-sender") {
+      state.change(body);
+      await fulfillJson(route, { emailSender: sender });
+    } else if (url.pathname === "/api/credentials") {
+      state.change({ senderAddress: body.emailFrom });
+      await fulfillJson(route, { updated: ["EMAIL_FROM"], deleted: [] });
+    } else if (url.pathname === "/api/settings/branding") {
+      state.change({ senderName: body.displayName });
+      await fulfillJson(route, body);
+    } else {
+      return false;
+    }
+    return true;
+  });
+  await openView(page, "Configuración");
+  await openSettings(page, /^Correo/);
+  await expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("Nombre inicial");
+  return state;
+}
+
+for (const { after, typed, act, shown } of SENDER_REREADS) {
+  test(`keeps the sender saved while it was being read again after ${after}`, async ({ page }) => {
+    const sender = await installSender(page);
+    const replyTo = page.getByLabel("Correo para recibir respuestas (Reply-To)");
+    await replyTo.fill("nuevo-reply@example.org");
+    sender.hold = true;
+    await act(page);
+    await expect.poll(() => sender.held.length).toBe(1);
+    await openSettings(page, /^Correo/);
+    await page.getByRole("button", { name: "Guardar remitente" }).click();
+    await expect(page.locator(".toast")).toContainText("Configuración del remitente actualizada");
+    await sender.answer(0);
+    await expect(replyTo).toHaveValue("nuevo-reply@example.org");
+  });
+
+  test(`keeps the sender fields typed while the sender was being read again after ${after}`, async ({ page }) => {
+    const sender = await installSender(page);
+    sender.hold = true;
+    await act(page);
+    await expect.poll(() => sender.held.length).toBe(1);
+    await openSettings(page, /^Correo/);
+    for (const label of typed) await page.getByLabel(label).fill("sin-guardar@example.org");
+    await sender.answer(0);
+    await shown(page);
+    for (const label of typed) await expect(page.getByLabel(label)).toHaveValue("sin-guardar@example.org");
+  });
+}
+
+test("shows the sender from whichever read was asked for last, the section's or the one after a new name", async ({ page }) => {
+  const sender = await installSender(page);
+  const refresh = page.getByTitle("Actualizar", { exact: true });
+  const senderName = page.getByLabel("Nombre visible del remitente");
+  sender.hold = true;
+  await refresh.click();
+  await expect.poll(() => sender.held.length).toBe(1);
+  await SENDER_REREADS[0].act(page);
+  await expect.poll(() => sender.held.length).toBe(2);
+  await openSettings(page, /^Correo/);
+  await sender.answer(1);
+  await expect(senderName).toHaveValue("Organización renombrada");
+  await sender.answer(0);
+  await expect(senderName).toHaveValue("Organización renombrada");
+
+  await SENDER_REREADS[0].act(page);
+  await expect.poll(() => sender.held.length).toBe(3);
+  sender.change({ senderName: "Nombre ajeno" });
+  await openSettings(page, /^Correo/);
+  await refresh.click();
+  await expect.poll(() => sender.held.length).toBe(4);
+  await sender.answer(3);
+  await expect(senderName).toHaveValue("Nombre ajeno");
+  await sender.answer(2);
+  await expect(senderName).toHaveValue("Nombre ajeno");
+});
+
+test("reports a failed settings load when the sender was read again meanwhile", async ({ page }) => {
+  const sender = await installSender(page);
+  sender.hold = true;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect.poll(() => sender.held.length).toBe(1);
+  await SENDER_REREADS[0].act(page);
+  await expect.poll(() => sender.held.length).toBe(2);
+  await sender.answer(1);
+  await sender.answer(0, true);
+  await expect(page.locator(".toast")).toContainText("Remitente no disponible");
 });
 
 test("keeps the U.S. organization fields typed before the first Stripe answer", async ({ page }) => {

@@ -108,6 +108,7 @@ export function CredentialsPanel({
   stripeRotationStatusStale,
   stripeAcknowledgmentReconciliation,
   emissionEnvironment,
+  loadFailed,
   emailTemplates,
   emailTemplateDraft,
   emailSender,
@@ -155,6 +156,8 @@ export function CredentialsPanel({
   stripeRotationStatusStale: boolean;
   stripeAcknowledgmentReconciliation: StripeAcknowledgmentReconciliationItem[];
   emissionEnvironment: EmissionEnvironmentState | null;
+  // Of the settings below, those that are null have not loaded and cannot be saved.
+  loadFailed: boolean;
   emailTemplates: EmailTemplateSettings | null;
   emailTemplateDraft: Record<string, EmailTemplateValue>;
   emailSender: EmailSenderState | null;
@@ -344,6 +347,7 @@ export function CredentialsPanel({
             {activeSection === "plantillas" ? (
               <EmailTemplateEditor
                 settings={emailTemplates}
+                loadFailed={loadFailed}
                 draft={emailTemplateDraft}
                 busy={templateBusy}
                 onChange={onEmailTemplateChange}
@@ -559,6 +563,7 @@ export function CredentialsPanel({
                     >
                       {wompiNotificationsBusy ? "Guardando" : "Guardar notificaciones de Wompi"}
                     </button>
+                    {!wompiNotifications && <NotLoadedReason failed={loadFailed} />}
                   </div>
                 )}
 
@@ -831,6 +836,7 @@ export function CredentialsPanel({
                       >
                         {emailSenderBusy ? "Guardando" : "Guardar remitente"}
                       </button>
+                      {!emailSender && <NotLoadedReason failed={loadFailed} />}
                     </div>
                     <div className="credential-field-block span-2">
                       <div className="credential-section-title">
@@ -855,6 +861,7 @@ export function CredentialsPanel({
                       >
                         {alertEmailBusy ? "Guardando" : "Guardar correos de alertas"}
                       </button>
+                      {alertEmail === null && <NotLoadedReason failed={loadFailed} />}
                     </div>
                   </div>
                 )}
@@ -1507,14 +1514,27 @@ function EmailTemplateBodyEditor({
   );
 }
 
+// Saving settings that never loaded would replace the stored ones with the empty form.
+function NotLoadedReason({ failed }: { failed: boolean }) {
+  return failed ? (
+    <small className="field-error span-2">
+      No se pudo cargar lo que está guardado, por eso no puede guardar cambios. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo.
+    </small>
+  ) : (
+    <small className="span-2">Cargando lo que está guardado. Podrá guardar cambios cuando termine.</small>
+  );
+}
+
 function EmailTemplateEditor({
   settings,
+  loadFailed,
   draft,
   busy,
   onChange,
   onSubmit
 }: {
   settings: EmailTemplateSettings | null;
+  loadFailed: boolean;
   draft: Record<string, EmailTemplateValue>;
   busy: boolean;
   onChange: (type: string, patch: Partial<EmailTemplateValue>) => void;
@@ -1582,7 +1602,11 @@ function EmailTemplateEditor({
         <Mail size={20} />
       </div>
       {definitions.length === 0 ? (
-        <div className="empty-state">Cargando plantillas de correo.</div>
+        <div className="empty-state">
+          {loadFailed
+            ? "No se pudieron cargar las plantillas de correo. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo."
+            : "Cargando plantillas de correo."}
+        </div>
       ) : (
         <>
           <section className="email-template-country-group" aria-label="Plantillas de El Salvador — CDE">

@@ -93,6 +93,7 @@ export function CredentialsSection({
   const [alertEmail, setAlertEmail] = useState<string | null>(null);
   const [alertEmailDraft, setAlertEmailDraft] = useState("");
   const [credentialInput, setCredentialInput] = useState<CredentialFormInput>(emptyCredentialInput("test"));
+  const [loadFailed, setLoadFailed] = useState(false);
   const loadOrder = useRef(createLoadOrder());
   // Guardar la organización de Stripe publica una versión nueva del Worker, así que
   // durante la ventana de propagación un GET /api/settings/stripe puede atenderlo un
@@ -138,6 +139,7 @@ export function CredentialsSection({
 
   async function load() {
     const { land, fills, predatesSave, reportsFailure } = loadOrder.current.start();
+    setLoadFailed(false);
     try {
       const [credentialResult, stripeRefresh, acknowledgmentResult, environmentResult, emailTemplateResult, emailSenderResult, wompiNotificationResult, alertEmailResult] = await Promise.all([
         request.json<{ credentials: CredentialStatus }>("/api/credentials"),
@@ -191,7 +193,9 @@ export function CredentialsSection({
       if (!predatesSave("alertEmail")) setAlertEmail(alertEmailResult.alertEmail);
       if (fills("alertEmail")) setAlertEmailDraft(alertEmailResult.alertEmail);
     } catch (error) {
-      if (reportsFailure()) onError(error);
+      if (!reportsFailure()) return;
+      setLoadFailed(true);
+      onError(error);
     }
   }
 
@@ -223,9 +227,9 @@ export function CredentialsSection({
   async function updateCredentials() {
     await runAction("credentials", async () => {
       const result = await request.json<{ updated: string[]; deleted: string[] }>("/api/credentials", { method: "POST", body: credentialInput });
-      const [credentialResult, emailSenderResult] = await Promise.all([
+      const [credentialResult, showEmailSender] = await Promise.all([
         request.json<{ credentials: CredentialStatus }>("/api/credentials"),
-        request.json<{ emailSender: EmailSenderState }>("/api/settings/email-sender")
+        rereadEmailSender()
       ]);
       onNotice(`Secretos actualizados: ${result.updated.length}`);
       setCredentialInput((current) => ({
@@ -233,7 +237,7 @@ export function CredentialsSection({
         ...preservedStripeOrganizationInput(current)
       }));
       setCredentials(credentialResult.credentials);
-      applyEmailSender(emailSenderResult.emailSender);
+      showEmailSender();
     });
   }
 
@@ -434,12 +438,17 @@ export function CredentialsSection({
     });
   }
 
-  function applyEmailSender(sender: EmailSenderState) {
-    loadOrder.current.saved("senderName");
-    loadOrder.current.saved("replyToAddress");
-    setEmailSender(sender);
-    setEmailSenderDraft(sender.senderName);
-    setEmailReplyToDraft(sender.replyToAddress);
+  // The sender falls back to the stored secrets and the organization name, so a save of either
+  // asks for it again.
+  async function rereadEmailSender(): Promise<() => void> {
+    const { land, fills } = loadOrder.current.reread("senderName", "replyToAddress");
+    const { emailSender: sender } = await request.json<{ emailSender: EmailSenderState }>("/api/settings/email-sender");
+    return () => {
+      if (!land()) return;
+      setEmailSender(sender);
+      if (fills("senderName")) setEmailSenderDraft(sender.senderName);
+      if (fills("replyToAddress")) setEmailReplyToDraft(sender.replyToAddress);
+    };
   }
 
   async function updateAlertEmail() {
@@ -495,7 +504,11 @@ export function CredentialsSection({
           replyToAddress: emailReplyToDraft
         }
       });
-      applyEmailSender(result.emailSender);
+      loadOrder.current.saved("senderName");
+      loadOrder.current.saved("replyToAddress");
+      setEmailSender(result.emailSender);
+      setEmailSenderDraft(result.emailSender.senderName);
+      setEmailReplyToDraft(result.emailSender.replyToAddress);
       onNotice("Configuración del remitente actualizada");
     });
   }
@@ -530,12 +543,11 @@ export function CredentialsSection({
     return saved;
   }
 
-  // The sender falls back to the branding name, so a new name can change what it shows.
   async function saveBranding(next: Branding) {
     onBranding(next);
     try {
-      const result = await request.json<{ emailSender: EmailSenderState }>("/api/settings/email-sender");
-      applyEmailSender(result.emailSender);
+      const showEmailSender = await rereadEmailSender();
+      showEmailSender();
     } catch (error) {
       onError(error);
     }
@@ -549,6 +561,7 @@ export function CredentialsSection({
       stripeRotationStatusStale={stripeRotationStatusStale}
       stripeAcknowledgmentReconciliation={stripeAcknowledgmentReconciliation}
       emissionEnvironment={emissionEnvironment}
+      loadFailed={loadFailed}
       emailTemplates={emailTemplates}
       emailTemplateDraft={emailTemplateDraft}
       emailSender={emailSender}
