@@ -94,6 +94,16 @@ async function enterStripeHandoff(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
 }
 
+/** An element's box once the entry animations that move it (each step slides up as it appears) are over. */
+async function settledBox(locator: Locator): Promise<Awaited<ReturnType<Locator["boundingBox"]>>> {
+  await locator.evaluate(async (element) => {
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      await Promise.all(node.getAnimations().map((animation) => animation.finished));
+    }
+  });
+  return locator.boundingBox();
+}
+
 async function providerHeadRowSpread(page: Page): Promise<number> {
   const boxes = await Promise.all([
     page.locator(".donar-provider-head .donar-step-label").boundingBox(),
@@ -2053,10 +2063,8 @@ test("Stripe overlays one loader through a shell iframe until Checkout is render
   await expect(page.getByRole("status")).toHaveCount(1);
   expect(await isRememberedNode(loader, "stripe-loader")).toBe(true);
   const stripeFrame = page.getByTitle("Formulario seguro de Stripe");
-  const [loaderBox, loadingFrameBox] = await Promise.all([
-    loader.boundingBox(),
-    stripeFrame.boundingBox()
-  ]);
+  const loadingFrameBox = await settledBox(stripeFrame);
+  const loaderBox = await loader.boundingBox();
   expect(loaderBox).not.toBeNull();
   expect(loadingFrameBox).not.toBeNull();
   expect(loadingFrameBox!.y).toBeLessThan(loaderBox!.y + loaderBox!.height);
@@ -2113,7 +2121,7 @@ test("Stripe bounds the rendered frame and preserves native scrolling without an
   await expect(page.frameLocator('iframe[title="Formulario seguro de Stripe"]')
     .locator("#stripe-shell")).toHaveCount(1);
   await expect(loader).toBeVisible();
-  const loadingFrameBox = await stripeFrame.boundingBox();
+  const loadingFrameBox = await settledBox(stripeFrame);
   expect(loadingFrameBox).not.toBeNull();
 
   await page.evaluate(() => (
