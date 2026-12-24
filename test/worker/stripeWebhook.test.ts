@@ -1,33 +1,34 @@
-import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
-import { STRIPE_API_VERSION } from "../../src/worker/services/stripeDonations";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
-import { sqliteD1 } from "./support/sqliteD1";
+import { SqliteD1 } from "./support/sqliteD1";
+import {
+  checkoutRow,
+  checkoutSession,
+  createCheckout,
+  invoice,
+  invoicePaymentProof,
+  requestCheckout,
+  sendSignedWebhook,
+  stripeEvent,
+  stripeTestOrigin as origin,
+  succeededCharge
+} from "./support/stripeEvents";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 
 installWorkerFetchGlobals();
 
-const origin = "https://example.org";
-const webhookSecret = "whsec_mock";
-let nextStripeEventCreated = Math.floor(Date.now() / 1000);
-
 describe("Stripe signed webhooks", () => {
   let database: ReturnType<typeof migratedDatabase>;
+  let d1: SqliteD1;
   let workerEnv: Env;
 
   beforeEach(() => {
-    nextStripeEventCreated = Math.floor(Date.now() / 1000);
     database = migratedDatabase();
-    workerEnv = {
-      ...env(new InMemoryD1()),
-      DB: sqliteD1(database),
-      APP_ENV: "local",
-      APP_ORIGIN: origin,
-      STRIPE_MOCK_MODE: "1"
-    };
+    d1 = new SqliteD1(database);
+    workerEnv = env(d1.database, { APP_ENV: "local", APP_ORIGIN: origin, STRIPE_MOCK_MODE: "1" });
   });
 
   afterEach(() => {
@@ -152,29 +153,12 @@ describe("Stripe signed webhooks", () => {
       paymentIntentId: "pi_overlapping"
     }));
     // Checkout has read its row without a method; Charge then finds no gift to fill.
-    const db = workerEnv.DB;
-    let chargeStatus: number | null = null;
-    const overlappingDb = new Proxy(db, {
-      get(target, property) {
-        if (property !== "batch") {
-          const value = Reflect.get(target, property);
-          return typeof value === "function" ? value.bind(target) : value;
-        }
-        return async (statements: D1PreparedStatement[]) => {
-          const paid = database.prepare(
-            "SELECT payment_status FROM stripe_checkout_sessions WHERE id = ?"
-          ).get(row.id) as { payment_status: string };
-          if (chargeStatus === null && paid.payment_status === "PAID") {
-            chargeStatus = (await sendSignedWebhook(workerEnv, charge)).status;
-            expect(count(database, "stripe_gifts")).toBe(0);
-          }
-          return target.batch(statements);
-        };
-      }
+    d1.pauseBefore("INSERT OR IGNORE INTO stripe_gifts", async () => {
+      expect((await sendSignedWebhook(workerEnv, charge)).status).toBe(200);
+      expect(count(database, "stripe_gifts")).toBe(0);
     });
 
-    expect((await sendSignedWebhook({ ...workerEnv, DB: overlappingDb }, completed)).status).toBe(200);
-    expect(chargeStatus).toBe(200);
+    expect((await sendSignedWebhook(workerEnv, completed)).status).toBe(200);
     expect(database.prepare(
       `SELECT payment_method_type, payment_method_charge_id
          FROM stripe_gifts WHERE source_id = 'pi_overlapping'`
@@ -1207,50 +1191,6 @@ describe("Stripe signed webhooks", () => {
   });
 });
 
-async function createCheckout(
-  workerEnv: Env,
-  body: { requestId: string; amount: number; frequency: "once" | "monthly"; giftType?: "tithe" | "offering" }
-): Promise<{ sessionId: string }> {
-  const { response, body: responseBody } = await requestCheckout(workerEnv, body);
-  expect(response.status).toBe(201);
-  return responseBody as { sessionId: string };
-}
-
-async function requestCheckout(
-  workerEnv: Env,
-  body: { requestId: string; amount: number; frequency: "once" | "monthly"; giftType?: "tithe" | "offering" }
-): Promise<{ response: Response; body: Record<string, unknown> }> {
-  const response = await worker.fetch(new Request(`${origin}/api/donations/stripe/checkout`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Origin: origin,
-      "CF-Connecting-IP": "203.0.113.50"
-    },
-    body: JSON.stringify({ giftType: "tithe", ...body })
-  }), workerEnv);
-  return { response, body: await response.json() as Record<string, unknown> };
-}
-
-async function sendSignedWebhook(workerEnv: Env, body: string): Promise<Response> {
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signature = Stripe.webhooks.generateTestHeaderString({
-    payload: body,
-    secret: workerEnv.STRIPE_MOCK_MODE === "1"
-      ? webhookSecret
-      : String(workerEnv.STRIPE_WEBHOOK_SECRET),
-    timestamp
-  });
-  return worker.fetch(new Request(`${origin}/webhooks/stripe`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Stripe-Signature": signature
-    },
-    body
-  }), workerEnv);
-}
-
 function stripeProviderEnv(workerEnv: Env): Env {
   return {
     ...workerEnv,
@@ -1312,175 +1252,6 @@ function stripeCheckoutFetch(providerBodies: string[]): typeof fetch {
       headers: { "Content-Type": "application/json", "Request-Id": "req_terminal_fixture" }
     });
   });
-}
-
-function stripeEvent(
-  id: string,
-  type: string,
-  object: Record<string, unknown>,
-  livemode = false,
-  created = nextStripeEventCreated++
-): string {
-  return JSON.stringify({
-    id,
-    object: "event",
-    api_version: STRIPE_API_VERSION,
-    created,
-    data: { object },
-    livemode,
-    pending_webhooks: 1,
-    request: null,
-    type
-  });
-}
-
-function checkoutSession(input: {
-  id: string;
-  checkoutId: string;
-  amountCents: number;
-  frequency: "once" | "monthly";
-  paymentIntentId: string | null;
-  giftType?: "tithe" | "offering";
-  paid?: boolean;
-  status?: "complete" | "expired";
-}): Record<string, unknown> {
-  const paid = input.paid ?? true;
-  return {
-    id: input.id,
-    object: "checkout.session",
-    livemode: false,
-    status: input.status ?? "complete",
-    payment_status: paid ? "paid" : "unpaid",
-    mode: input.frequency === "monthly" ? "subscription" : "payment",
-    amount_total: input.amountCents,
-    currency: "usd",
-    client_reference_id: input.checkoutId,
-    customer: "cus_fixture",
-    subscription: input.frequency === "monthly" ? "sub_fixture" : null,
-    payment_intent: input.paymentIntentId,
-    customer_details: {
-      email: "donante@example.org",
-      name: "Donante Ejemplo",
-      phone: "+1 281 974 9002",
-      address: {
-        line1: "332 Tangle Birch Court",
-        line2: null,
-        city: "Montgomery",
-        state: "TX",
-        postal_code: "77316",
-        country: "US"
-      }
-    },
-    metadata: {
-      checkout_id: input.checkoutId,
-      frequency: input.frequency,
-      gift_type: input.giftType ?? "tithe",
-      lane: "eeuu_501c3"
-    },
-    expires_at: 1_786_370_400
-  };
-}
-
-function invoice(input: {
-  id: string;
-  checkoutId: string;
-  subscriptionId: string;
-  amountCents: number;
-  paid?: boolean;
-}): Record<string, unknown> {
-  const paid = input.paid ?? true;
-  return {
-    id: input.id,
-    object: "invoice",
-    livemode: false,
-    amount_paid: paid ? input.amountCents : 0,
-    amount_due: input.amountCents,
-    currency: "usd",
-    customer: "cus_fixture",
-    customer_email: "donante@example.org",
-    customer_name: "Donante Ejemplo",
-    parent: {
-      type: "subscription_details",
-      subscription_details: {
-        subscription: input.subscriptionId,
-        metadata: {
-          checkout_id: input.checkoutId,
-          frequency: "monthly",
-          gift_type: "tithe",
-          lane: "eeuu_501c3"
-        }
-      }
-    },
-    status_transitions: {
-      paid_at: paid ? Math.floor(Date.now() / 1000) : null
-    }
-  };
-}
-
-function invoicePaymentProof(input: {
-  id: string;
-  invoiceId: string;
-  amountCents: number;
-  paymentIntentId: string;
-}): Record<string, unknown> {
-  return {
-    id: input.id,
-    object: "invoice_payment",
-    invoice: input.invoiceId,
-    livemode: false,
-    amount_paid: input.amountCents,
-    currency: "usd",
-    payment: {
-      type: "payment_intent",
-      payment_intent: input.paymentIntentId
-    },
-    status: "paid"
-  };
-}
-
-function succeededCharge(input: {
-  id: string;
-  paymentIntentId: string;
-  amountCents: number;
-  checkoutId?: string;
-  methodType: string;
-  walletType?: string;
-}): Record<string, unknown> {
-  return {
-    id: input.id,
-    object: "charge",
-    livemode: false,
-    paid: true,
-    status: "succeeded",
-    amount: input.amountCents,
-    currency: "usd",
-    payment_intent: input.paymentIntentId,
-    metadata: input.checkoutId
-      ? {
-          checkout_id: input.checkoutId,
-          frequency: "once",
-          gift_type: "tithe",
-          lane: "eeuu_501c3"
-        }
-      : {},
-    payment_method_details: {
-      type: input.methodType,
-      ...(input.methodType === "card"
-        ? { card: { wallet: input.walletType ? { type: input.walletType } : null } }
-        : {})
-    }
-  };
-}
-
-function checkoutRow(
-  database: ReturnType<typeof migratedDatabase>,
-  sessionId: string
-): Record<string, any> {
-  const row = database.prepare(
-    "SELECT * FROM stripe_checkout_sessions WHERE stripe_session_id = ?"
-  ).get(sessionId);
-  expect(row).toBeTruthy();
-  return row as Record<string, any>;
 }
 
 function count(database: ReturnType<typeof migratedDatabase>, table: string): number {
