@@ -31,18 +31,18 @@ export function createLoadOrder() {
         reportsFailure: () => version === newestLoad
       };
     },
-    // Asks again for some fields only, after a save elsewhere that can change them. The answer
-    // obeys the same order, and the loads go on reporting their own failures.
-    reread(...fields: string[]) {
+    // Asks again for some fields only, after a save elsewhere that can change them. Each field
+    // obeys the same order by itself, and the loads go on reporting their own failures.
+    reread() {
       asked += 1;
       const version = asked;
       return {
-        land(): boolean {
-          if (version < landed || fields.some((field) => predates(field, version))) return false;
-          for (const field of fields) current.set(field, version);
+        lands(field: string): boolean {
+          if (version < landed || predates(field, version)) return false;
+          current.set(field, version);
           return true;
         },
-        fills: (field: string) => fills(field, version)
+        fills: (field: string) => version >= landed && fills(field, version)
       };
     },
     // A page added to the list on screen starts no load: it only stops reporting once one starts.

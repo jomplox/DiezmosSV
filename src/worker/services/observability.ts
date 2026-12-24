@@ -192,6 +192,22 @@ export function logOperationalAlert(env: Env, alertKind: string, entityType: str
   console.error(output);
 }
 
+export type MhSignInAddress = "test" | "central" | "production";
+
+/** MH's code only: its message is free text, and stays in the audit. */
+export function logMhSignInRefused(
+  env: Env,
+  { address, status, code }: { address: MhSignInAddress; status: number; code: string | null }
+): void {
+  console.error({
+    event: "mh_sign_in_refused",
+    app_env: allowlistedToken(safeProperty(env, "APP_ENV"), APP_ENVIRONMENTS),
+    sign_in_address: address,
+    mh_code: code ?? "unknown",
+    http_status: status
+  });
+}
+
 function allowlistedToken(value: unknown, allowed: ReadonlySet<string>): string {
   const normalized = normalizedToken(value);
   return allowed.has(normalized) ? normalized : "unknown";

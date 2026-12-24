@@ -5271,9 +5271,12 @@ async function handleDocumentRoute(
     if (delivery.outcome === "superseded") {
       // Only an accepted CDE has the seal its final receipt speaks of.
       let message = "El CDE cambió de estado mientras se preparaba el correo. El comprobante no se envió; revise el estado del CDE.";
-      if (delivery.status === "ACCEPTED") {
+      if (delivery.current?.fiscal_operation_claim_id) {
+        // MH is being asked, so another press would be refused.
+        message = RESEND_REFUSAL_MESSAGES.fiscal_outcome_pending_reconciliation;
+      } else if (delivery.current?.status === "ACCEPTED") {
         message = "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual.";
-      } else if (delivery.status === "REJECTED") {
+      } else if (delivery.current?.status === "REJECTED") {
         message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
       }
       return jsonResponse(
