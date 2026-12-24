@@ -178,9 +178,7 @@ export function CredentialsSection({
           }
         ])
       ));
-      if (!predatesSave("senderName")) setEmailSender(emailSenderResult.emailSender);
-      if (fills("senderName")) setEmailSenderDraft(emailSenderResult.emailSender.senderName);
-      if (fills("replyToAddress")) setEmailReplyToDraft(emailSenderResult.emailSender.replyToAddress);
+      showEmailSender(emailSenderResult.emailSender, (field) => !predatesSave(field), fills);
       const savedWompi = wompiNotificationResult.wompiNotifications;
       if (!predatesSave("emailsNotificacion")) setWompiNotifications(savedWompi);
       setWompiNotificationsDraft((current) => ({
@@ -227,7 +225,7 @@ export function CredentialsSection({
   async function updateCredentials() {
     await runAction("credentials", async () => {
       const result = await request.json<{ updated: string[]; deleted: string[] }>("/api/credentials", { method: "POST", body: credentialInput });
-      const [credentialResult, showEmailSender] = await Promise.all([
+      const [credentialResult, showReread] = await Promise.all([
         request.json<{ credentials: CredentialStatus }>("/api/credentials"),
         rereadEmailSender()
       ]);
@@ -237,7 +235,7 @@ export function CredentialsSection({
         ...preservedStripeOrganizationInput(current)
       }));
       setCredentials(credentialResult.credentials);
-      showEmailSender();
+      showReread();
     });
   }
 
@@ -438,17 +436,25 @@ export function CredentialsSection({
     });
   }
 
+  function showEmailSender(
+    sender: EmailSenderState,
+    lands: (field: keyof EmailSenderState) => boolean,
+    fills: (field: keyof EmailSenderState) => boolean
+  ) {
+    const older = (["senderName", "senderAddress", "replyToAddress"] as const).filter((field) => !lands(field));
+    setEmailSender((current) => current
+      ? { ...sender, ...Object.fromEntries(older.map((field) => [field, current[field]])) }
+      : sender);
+    if (fills("senderName")) setEmailSenderDraft(sender.senderName);
+    if (fills("replyToAddress")) setEmailReplyToDraft(sender.replyToAddress);
+  }
+
   // The sender falls back to the stored secrets and the organization name, so a save of either
   // asks for it again.
   async function rereadEmailSender(): Promise<() => void> {
-    const { land, fills } = loadOrder.current.reread("senderName", "replyToAddress");
+    const { lands, fills } = loadOrder.current.reread();
     const { emailSender: sender } = await request.json<{ emailSender: EmailSenderState }>("/api/settings/email-sender");
-    return () => {
-      if (!land()) return;
-      setEmailSender(sender);
-      if (fills("senderName")) setEmailSenderDraft(sender.senderName);
-      if (fills("replyToAddress")) setEmailReplyToDraft(sender.replyToAddress);
-    };
+    return () => showEmailSender(sender, lands, fills);
   }
 
   async function updateAlertEmail() {
@@ -497,6 +503,8 @@ export function CredentialsSection({
 
   async function updateEmailSender() {
     await runAction("email-sender", async () => {
+      // The address in the answer is not saved here: it is a read, as old as this request.
+      const { lands } = loadOrder.current.reread();
       const result = await request.json<{ emailSender: EmailSenderState }>("/api/settings/email-sender", {
         method: "PUT",
         body: {
@@ -506,9 +514,7 @@ export function CredentialsSection({
       });
       loadOrder.current.saved("senderName");
       loadOrder.current.saved("replyToAddress");
-      setEmailSender(result.emailSender);
-      setEmailSenderDraft(result.emailSender.senderName);
-      setEmailReplyToDraft(result.emailSender.replyToAddress);
+      showEmailSender(result.emailSender, (field) => field !== "senderAddress" || lands(field), () => true);
       onNotice("Configuración del remitente actualizada");
     });
   }
@@ -546,8 +552,8 @@ export function CredentialsSection({
   async function saveBranding(next: Branding) {
     onBranding(next);
     try {
-      const showEmailSender = await rereadEmailSender();
-      showEmailSender();
+      const showReread = await rereadEmailSender();
+      showReread();
     } catch (error) {
       onError(error);
     }

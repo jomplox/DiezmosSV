@@ -2376,6 +2376,15 @@ for (const { path, open, save, fields } of SETTINGS_SAVES) {
   }
 }
 
+// WCAG contrast of an opaque `rgb()` text colour on a white panel.
+function contrastOnWhite(color: string): number {
+  const [red, green, blue] = (color.match(/\d+/g) ?? []).map((channel) => {
+    const value = Number(channel) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 1.05 / (0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05);
+}
+
 test("says why settings that never loaded cannot be saved, until Actualizar loads them", async ({ page }) => {
   let failing = true;
   let release = () => {};
@@ -2395,27 +2404,40 @@ test("says why settings that never loaded cannot be saved, until Actualizar load
     await fulfillJson(route, stored.answer(url.pathname));
     return true;
   });
-  const failed = page.getByText("No se pudo cargar lo que está guardado, por eso no puede guardar cambios. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo.");
-  const loading = page.getByText("Cargando lo que está guardado. Podrá guardar cambios cuando termine.");
+  const failed = "No se pudo cargar lo que está guardado, por eso no puede guardar cambios. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo.";
+  const loading = "Cargando lo que está guardado. Podrá guardar cambios cuando termine.";
   const templatesFailed = page.getByText("No se pudieron cargar las plantillas de correo. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo.");
   const templatesLoading = page.getByText("Cargando plantillas de correo.");
   const sections = [
     { open: /^Wompi/, saves: ["Guardar notificaciones de Wompi"] },
     { open: /^Correo/, saves: ["Guardar remitente", "Guardar correos de alertas"] }
   ];
-  const expectOff = async (reason: Locator, other: Locator) => {
+  const expectOff = async (reason: string) => {
+    const styles = new Set<string>();
     for (const { open, saves: names } of sections) {
       await openSettings(page, open);
-      for (const name of names) await expect(page.getByRole("button", { name })).toBeDisabled();
-      await expect(reason).toHaveCount(names.length);
-      await expect(other).toHaveCount(0);
+      for (const name of names) {
+        await expect(page.getByRole("button", { name })).toBeDisabled();
+        await expect(page.getByRole("button", { name })).toHaveAccessibleDescription(reason);
+      }
+      await expect(page.getByText(reason)).toHaveCount(names.length);
+      for (const text of await page.getByText(reason).all()) {
+        const { color, size } = await text.evaluate((element) => {
+          const { color, fontSize } = getComputedStyle(element);
+          return { color, size: fontSize };
+        });
+        expect(contrastOnWhite(color)).toBeGreaterThanOrEqual(4.5);
+        styles.add(`${color} ${size}`);
+      }
     }
+    expect(styles.size).toBe(1);
   };
   try {
     await openView(page, "Configuración");
-    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    // The live region reads the failure out; the reason stays once that notice is gone.
+    await expect(page.getByRole("status")).toContainText("Configuración no disponible");
     await expect(page.locator(".toast")).toHaveCount(0, { timeout: 10_000 });
-    await expectOff(failed, loading);
+    await expectOff(failed);
     await openSettings(page, /^Plantillas/);
     await expect(templatesFailed).toBeVisible();
     await expect(templatesLoading).toHaveCount(0);
@@ -2426,13 +2448,16 @@ test("says why settings that never loaded cannot be saved, until Actualizar load
     await page.getByTitle("Actualizar", { exact: true }).click();
     await expect(templatesLoading).toBeVisible();
     await expect(templatesFailed).toHaveCount(0);
-    await expectOff(loading, failed);
+    await expectOff(loading);
 
     release();
     for (const { open, saves: names } of sections) {
       await openSettings(page, open);
-      for (const name of names) await expect(page.getByRole("button", { name })).toBeEnabled();
-      await expect(loading).toHaveCount(0);
+      for (const name of names) {
+        await expect(page.getByRole("button", { name })).toBeEnabled();
+        await expect(page.getByRole("button", { name })).toHaveAccessibleDescription("");
+      }
+      await expect(page.getByText(loading)).toHaveCount(0);
     }
     await openSettings(page, /^Plantillas/);
     await expect(page.getByLabel("Asunto — Envío de comprobante")).toHaveValue("Asunto viejo");
@@ -2444,7 +2469,7 @@ test("says why settings that never loaded cannot be saved, until Actualizar load
     await expect(page.getByLabel("Asunto — Envío de comprobante")).toHaveValue("Asunto viejo");
     await openSettings(page, /^Wompi/);
     await expect(page.getByRole("button", { name: "Guardar notificaciones de Wompi" })).toBeEnabled();
-    await expect(failed).toHaveCount(0);
+    await expect(page.getByText(failed)).toHaveCount(0);
   } finally {
     release();
   }
@@ -2701,8 +2726,11 @@ test("saves the sender, and reads it again after new credentials or a new organi
   await openSettings(page, /^Correo/);
   await senderName.fill("Tesorería");
   await page.getByLabel("Correo para recibir respuestas (Reply-To)").fill("respuestas@example.org");
+  // The answer also carries the active address, which someone else may have changed.
+  sender = { ...sender, senderAddress: "ajeno@example.org" };
   await page.getByRole("button", { name: "Guardar remitente" }).click();
   await expect(page.getByRole("status")).toContainText("Configuración del remitente actualizada");
+  await expect(page.getByText("Dirección activa: ajeno@example.org")).toBeVisible();
   expect(sent.at(-1)).toEqual({
     path: "/api/settings/email-sender",
     body: { senderName: "Tesorería", replyToAddress: "respuestas@example.org" }
@@ -2751,12 +2779,15 @@ const SENDER_REREADS = [
 ];
 
 // Answers each read of the sender with what was stored when it was asked for. A read made while
-// `hold` is set waits for its turn in `held`.
-async function installSender(page: Page) {
+// `hold` is set waits for its turn in `held`. While `holdSave` is set, a save of the sender is
+// stored at once and answered with `answerSave`.
+async function installSender(page: Page, firstLoad: "answered" | "held" = "answered") {
   let sender = { senderName: "Nombre inicial", senderAddress: "envios@example.org", replyToAddress: "viejo@example.org" };
   const state = {
-    hold: false,
+    hold: firstLoad === "held",
     held: [] as Array<(failed?: boolean) => void>,
+    holdSave: false,
+    answerSave: null as (() => void) | null,
     change(patch: Partial<typeof sender>) { sender = { ...sender, ...patch }; },
     async answer(index: number, failed = false) {
       const answered = page.waitForResponse("**/api/settings/email-sender");
@@ -2779,7 +2810,9 @@ async function installSender(page: Page) {
     const body = request.postDataJSON() as Record<string, string>;
     if (url.pathname === "/api/settings/email-sender") {
       state.change(body);
-      await fulfillJson(route, { emailSender: sender });
+      const answer = { emailSender: sender };
+      if (state.holdSave) await new Promise<void>((resolve) => { state.answerSave = resolve; });
+      await fulfillJson(route, answer);
     } else if (url.pathname === "/api/credentials") {
       state.change({ senderAddress: body.emailFrom });
       await fulfillJson(route, { updated: ["EMAIL_FROM"], deleted: [] });
@@ -2792,6 +2825,7 @@ async function installSender(page: Page) {
     return true;
   });
   await openView(page, "Configuración");
+  if (firstLoad === "held") return state;
   await openSettings(page, /^Correo/);
   await expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("Nombre inicial");
   return state;
@@ -2842,7 +2876,7 @@ test("shows the sender from whichever read was asked for last, the section's or 
 
   await SENDER_REREADS[0].act(page);
   await expect.poll(() => sender.held.length).toBe(3);
-  sender.change({ senderName: "Nombre ajeno" });
+  sender.change({ senderName: "Nombre ajeno", senderAddress: "ajeno@example.org" });
   await openSettings(page, /^Correo/);
   await refresh.click();
   await expect.poll(() => sender.held.length).toBe(4);
@@ -2850,6 +2884,46 @@ test("shows the sender from whichever read was asked for last, the section's or 
   await expect(senderName).toHaveValue("Nombre ajeno");
   await sender.answer(2);
   await expect(senderName).toHaveValue("Nombre ajeno");
+  await expect(page.getByText("Dirección activa: ajeno@example.org")).toBeVisible();
+});
+
+for (const first of ["the save", "the read"]) {
+  test(`shows the saved Reply-To and the new sender address when ${first} answers first`, async ({ page }) => {
+    const sender = await installSender(page);
+    const replyTo = page.getByLabel("Correo para recibir respuestas (Reply-To)");
+    const answerSave = async () => {
+      sender.answerSave?.();
+      await expect(page.locator(".toast")).toContainText("Configuración del remitente actualizada");
+    };
+    await replyTo.fill("nuevo-reply@example.org");
+    sender.holdSave = true;
+    await page.getByRole("button", { name: "Guardar remitente" }).click();
+    await expect.poll(() => sender.answerSave !== null).toBe(true);
+    sender.hold = true;
+    await SENDER_REREADS[1].act(page);
+    await expect.poll(() => sender.held.length).toBe(1);
+    if (first === "the save") await answerSave();
+    await sender.answer(0);
+    if (first === "the read") await answerSave();
+    await SENDER_REREADS[1].shown(page);
+    await expect(replyTo).toHaveValue("nuevo-reply@example.org");
+    await expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("Nombre inicial");
+  });
+}
+
+test("fills Configuración from its first load when the sender was read again before it answered", async ({ page }) => {
+  const sender = await installSender(page, "held");
+  await expect.poll(() => sender.held.length).toBe(1);
+  await SENDER_REREADS[0].act(page);
+  await expect.poll(() => sender.held.length).toBe(2);
+  await sender.answer(1);
+  await openSettings(page, /^Correo/);
+  await expect(page.getByRole("button", { name: "Guardar correos de alertas" })).toBeDisabled();
+  await sender.answer(0);
+  await expect(page.getByRole("button", { name: "Guardar correos de alertas" })).toBeEnabled();
+  await SENDER_REREADS[0].shown(page);
+  await openSettings(page, /^Wompi/);
+  await expect(page.getByRole("button", { name: "Guardar notificaciones de Wompi" })).toBeEnabled();
 });
 
 test("reports a failed settings load when the sender was read again meanwhile", async ({ page }) => {
