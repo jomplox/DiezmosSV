@@ -1,23 +1,27 @@
 import type Stripe from "stripe";
 import { isValidEmail } from "../../shared/email";
-import type { Repository, StripeCheckoutRecord, StripeGiftRecord } from "../storage/repository";
+import type { Repository, StripeCheckoutRecord } from "../storage/repository";
 import type { Env } from "../types";
-import { newId } from "../utils/ids";
-import { snapshotStripeAcknowledgmentEvidence } from "./stripeAcknowledgment";
-import { stripePaymentMethodEvidence } from "./stripePaymentMethod";
-
-export class StripeWebhookEventError extends Error {
-  constructor(readonly code: string) {
-    super(`Stripe webhook event rejected: ${code}`);
-    this.name = "StripeWebhookEventError";
-  }
-}
+import {
+  assertEventMode,
+  nonNegativeInteger,
+  optionalRecord,
+  optionalStripeId,
+  positiveInteger,
+  providerEventId,
+  record,
+  requiredCheckoutGiftType,
+  requireObjectType,
+  stripeId,
+  StripeWebhookEventError
+} from "./stripeEventFields";
+import { settleStripeGift } from "./stripeGiftSettlement";
 
 export async function processStripeWebhookEvent(
   repo: Repository,
   event: Stripe.Event,
   now: string,
-  env?: Env
+  env: Env
 ): Promise<void> {
   // The Stripe account is shared with other integrations (Payment Links, retired
   // donation sites). Their events carry none of this lane's markers; acknowledge
@@ -57,7 +61,7 @@ async function processCheckoutSessionEvent(
   repo: Repository,
   event: Stripe.Event,
   now: string,
-  env?: Env
+  env: Env
 ): Promise<void> {
   const session = record(event.data.object);
   requireObjectType(session, "checkout.session");
@@ -138,32 +142,12 @@ async function processCheckoutSessionEvent(
     && paymentStatus === "PAID"
   ) {
     if (!paymentIntentId) throw new StripeWebhookEventError("payment_intent_missing");
-    const recorded = await repo.recordStripeGiftAndAcknowledgment({
-      giftId: newId("stripe_gift"),
-      acknowledgmentId: newId("stripe_ack"),
-      sourceType: "PAYMENT_INTENT",
-      sourceId: paymentIntentId,
-      checkoutId: updated.id,
-      stripePaymentIntentId: paymentIntentId,
-      stripeInvoiceId: null,
-      stripeSubscriptionId: null,
-      frequency: "ONCE",
-      giftType: requiredCheckoutGiftType(updated),
-      amountCents: updated.amount_cents,
-      paymentMethodType: updated.payment_method_type,
-      paymentMethodWallet: updated.payment_method_wallet,
-      paymentMethodChargeId: updated.payment_method_charge_id,
-      paymentMethodEventId: updated.payment_method_event_id,
-      donorName: updated.donor_name,
-      donorEmail: updated.donor_email,
-      donorPhone: updated.donor_phone,
-      donorAddressJson: updated.donor_address_json,
-      settledAt: completedAt ?? eventTime(event),
-      now
+    await settleStripeGift({ env, repo, now }, {
+      kind: "CHECKOUT_PAID",
+      checkout: updated,
+      paymentIntentId,
+      settledAt: completedAt ?? eventTime(event)
     });
-    if (env && recorded.record.payment_method_type) {
-      await snapshotStripeAcknowledgmentEvidence(env, repo, recorded.acknowledgmentId, now);
-    }
   }
 }
 
@@ -171,7 +155,7 @@ async function processInvoicePaidEvent(
   repo: Repository,
   event: Stripe.Event,
   now: string,
-  env?: Env
+  env: Env
 ): Promise<void> {
   const invoice = record(event.data.object);
   requireObjectType(invoice, "invoice");
@@ -221,7 +205,7 @@ async function processInvoicePaidEvent(
     eventId: providerEventId(event),
     now
   });
-  await recordReadyInvoiceSettlement(repo, settlement, updated, now, env);
+  await settleStripeGift({ env, repo, now }, { kind: "INVOICE_PAID", settlement, checkout: updated });
 }
 
 async function processInvoiceFailedEvent(
@@ -261,7 +245,7 @@ async function processInvoicePaymentPaidEvent(
   repo: Repository,
   event: Stripe.Event,
   now: string,
-  env?: Env
+  env: Env
 ): Promise<void> {
   const invoicePayment = record(event.data.object);
   requireObjectType(invoicePayment, "invoice_payment");
@@ -277,7 +261,7 @@ async function processInvoicePaymentPaidEvent(
   if (invoicePayment.currency !== "usd") {
     throw new StripeWebhookEventError("invoice_payment_amount_mismatch");
   }
-  let settlement = await repo.stageStripeInvoicePayment({
+  const settlement = await repo.stageStripeInvoicePayment({
     invoiceId,
     invoicePaymentId,
     paymentIntentId,
@@ -286,113 +270,12 @@ async function processInvoicePaymentPaidEvent(
     eventId: providerEventId(event),
     now
   });
-  const methodEvidence = await repo.getStripeChargePaymentMethodByPaymentIntent(paymentIntentId);
-  if (methodEvidence) {
-    const attached = await repo.recordStripePaymentMethodForInvoiceByPaymentIntent({
-      paymentIntentId,
-      amountCents: methodEvidence.payment_method_amount_cents,
-      livemode: methodEvidence.livemode === 1,
-      methodType: methodEvidence.payment_method_type,
-      methodWallet: methodEvidence.payment_method_wallet,
-      chargeId: methodEvidence.payment_method_charge_id,
-      eventId: methodEvidence.event_id,
-      now
-    });
-    if (!attached) throw new StripeWebhookEventError("invoice_payment_method_missing");
-    settlement = attached.settlement;
-  }
-  if (!settlement.checkout_id) return;
-  const checkout = await repo.getStripeCheckoutById(settlement.checkout_id);
-  if (!checkout || checkout.frequency !== "MONTHLY") {
-    throw new StripeWebhookEventError("monthly_checkout_not_found");
-  }
-  assertEventMode(checkout, event.livemode);
-  await recordReadyInvoiceSettlement(repo, settlement, checkout, now, env);
-}
-
-async function recordReadyInvoiceSettlement(
-  repo: Repository,
-  settlement: Awaited<ReturnType<Repository["stageStripeInvoicePaid"]>>,
-  checkout: StripeCheckoutRecord,
-  now: string,
-  env?: Env
-): Promise<void> {
-  if (settlement.status === "RECORDED") return;
-  if (
-    !settlement.checkout_id
-    || !settlement.subscription_id
-    || settlement.amount_cents === null
-    || !settlement.settled_at
-    || settlement.invoice_livemode === null
-    || !settlement.invoice_payment_id
-    || !settlement.payment_intent_id
-    || settlement.payment_amount_cents === null
-    || settlement.payment_livemode === null
-  ) {
-    return;
-  }
-  if (
-    settlement.checkout_id !== checkout.id
-    || settlement.amount_cents !== settlement.payment_amount_cents
-    || settlement.currency !== settlement.payment_currency
-    || settlement.invoice_livemode !== settlement.payment_livemode
-    || settlement.invoice_livemode !== checkout.livemode
-  ) {
-    throw new StripeWebhookEventError("invoice_payment_amount_mismatch");
-  }
-  const requiredMethodEvidence = [
-    settlement.payment_method_type,
-    settlement.payment_method_event_id,
-    settlement.payment_method_payment_intent_id,
-    settlement.payment_method_amount_cents,
-    settlement.payment_method_livemode
-  ];
-  const hasAnyMethodEvidence = [
-    ...requiredMethodEvidence,
-    settlement.payment_method_charge_id
-  ].some((value) => value !== null);
-  const hasCompleteMethodEvidence = requiredMethodEvidence.every((value) => value !== null);
-  if (
-    hasAnyMethodEvidence !== hasCompleteMethodEvidence
-    || (hasCompleteMethodEvidence && (
-      settlement.payment_intent_id !== settlement.payment_method_payment_intent_id
-      || settlement.amount_cents !== settlement.payment_method_amount_cents
-      || settlement.invoice_livemode !== settlement.payment_method_livemode
-    ))
-  ) {
-    throw new StripeWebhookEventError("invoice_payment_method_mismatch");
-  }
-  const recorded = await repo.recordStripeGiftAndAcknowledgment({
-    giftId: settlement.gift_id ?? newId("stripe_gift"),
-    acknowledgmentId: newId("stripe_ack"),
-    sourceType: "INVOICE",
-    sourceId: settlement.invoice_id,
-    checkoutId: checkout.id,
-    stripePaymentIntentId: settlement.payment_intent_id,
-    stripeInvoiceId: settlement.invoice_id,
-    stripeSubscriptionId: settlement.subscription_id,
-    frequency: "MONTHLY",
-    giftType: requiredCheckoutGiftType(checkout),
-    amountCents: settlement.amount_cents,
-    paymentMethodType: settlement.payment_method_type,
-    paymentMethodWallet: settlement.payment_method_wallet,
-    paymentMethodChargeId: settlement.payment_method_charge_id,
-    paymentMethodEventId: settlement.payment_method_event_id,
-    donorName: settlement.donor_name,
-    donorEmail: settlement.donor_email,
-    donorPhone: settlement.donor_phone,
-    donorAddressJson: settlement.donor_address_json,
-    settledAt: settlement.settled_at,
-    now
+  await settleStripeGift({ env, repo, now }, {
+    kind: "INVOICE_PAYMENT_PAID",
+    settlement,
+    paymentIntentId,
+    livemode: event.livemode
   });
-  await repo.markStripeInvoiceSettlementRecorded({
-    invoiceId: settlement.invoice_id,
-    giftId: recorded.record.id,
-    now
-  });
-  if (env && recorded.record.payment_method_type) {
-    await snapshotStripeAcknowledgmentEvidence(env, repo, recorded.acknowledgmentId, now);
-  }
 }
 
 async function processSubscriptionDeletedEvent(
@@ -436,159 +319,34 @@ async function processChargeRefundedEvent(
   repo: Repository,
   event: Stripe.Event,
   now: string,
-  env?: Env
+  env: Env
 ): Promise<void> {
   const charge = record(event.data.object);
   requireObjectType(charge, "charge");
   const paymentIntentId = optionalStripeId(charge.payment_intent, "pi_");
   if (!paymentIntentId) throw new StripeWebhookEventError("refund_payment_intent_missing");
   const amountRefunded = nonNegativeInteger(charge.amount_refunded, "refund_amount_invalid");
-  let gift = await repo.applyStripeRefund({
+  const gift = await repo.applyStripeRefund({
     stripePaymentIntentId: paymentIntentId,
     refundedAmountCents: amountRefunded,
     now
   });
   if (!gift) throw new StripeWebhookEventError("refund_gift_not_found");
-  if (
-    optionalRecord(charge.payment_method_details)
-    && (!gift.payment_method_type || gift.payment_method_type === "legacy_stripe")
-  ) {
-    await applyStripeChargePaymentMethod(repo, event, charge, now, env);
-    gift = await repo.getStripeGiftBySourceId(gift.source_id) ?? gift;
-  }
-  if (env && gift.refunded_amount_cents > 0 && gift.payment_method_type && !gift.acknowledgment_suppressed) {
-    const correction = await repo.getStripeAcknowledgmentForGiftEvidence(
-      gift.id,
-      gift.refunded_amount_cents
-    );
-    if (!correction) throw new StripeWebhookEventError("refund_acknowledgment_missing");
-    await snapshotStripeAcknowledgmentEvidence(env, repo, correction.id, now);
-  }
+  await settleStripeGift({ env, repo, now }, { kind: "CHARGE_REFUNDED", event, charge, gift });
 }
 
 async function processChargeSucceededEvent(
   repo: Repository,
   event: Stripe.Event,
   now: string,
-  env?: Env
+  env: Env
 ): Promise<void> {
   const charge = record(event.data.object);
   requireObjectType(charge, "charge");
   if (charge.paid !== true || charge.status !== "succeeded") {
     throw new StripeWebhookEventError("charge_not_succeeded");
   }
-  await applyStripeChargePaymentMethod(repo, event, charge, now, env);
-}
-
-async function applyStripeChargePaymentMethod(
-  repo: Repository,
-  event: Stripe.Event,
-  charge: Record<string, unknown>,
-  now: string,
-  env?: Env
-): Promise<void> {
-  if (Boolean(charge.livemode) !== event.livemode) {
-    throw new StripeWebhookEventError("event_mode_mismatch");
-  }
-  if (charge.currency !== "usd") {
-    throw new StripeWebhookEventError("charge_amount_mismatch");
-  }
-  const amountCents = positiveInteger(charge.amount, "charge_amount_invalid");
-  const paymentIntentId = optionalStripeId(charge.payment_intent, "pi_");
-  if (!paymentIntentId) throw new StripeWebhookEventError("payment_intent_missing");
-  let method;
-  try {
-    method = stripePaymentMethodEvidence(charge, providerEventId(event));
-  } catch (error) {
-    const code = error instanceof Error ? error.message : "payment_method_invalid";
-    throw new StripeWebhookEventError(code);
-  }
-  try {
-    await repo.recordStripeWebhookPaymentMethodEvidence({
-      eventId: method.eventId,
-      paymentIntentId,
-      amountCents,
-      livemode: event.livemode,
-      methodType: method.type,
-      methodWallet: method.wallet,
-      chargeId: method.chargeId,
-      now
-    });
-  } catch {
-    throw new StripeWebhookEventError("payment_method_identity_conflict");
-  }
-  let gift: StripeGiftRecord | null = null;
-  const metadata = optionalRecord(charge.metadata);
-  if (metadata?.lane === "eeuu_501c3" && metadata.frequency === "once") {
-    if (metadata.gift_type !== "tithe" && metadata.gift_type !== "offering") {
-      throw new StripeWebhookEventError("charge_metadata_invalid");
-    }
-    const checkoutId = stripeId(metadata.checkout_id, "stripe_checkout_");
-    const checkout = await repo.getStripeCheckoutById(checkoutId);
-    if (!checkout || checkout.frequency !== "ONCE") {
-      throw new StripeWebhookEventError("checkout_not_found");
-    }
-    assertEventMode(checkout, event.livemode);
-    if (
-      checkout.amount_cents !== amountCents
-      || metadata.gift_type !== (requiredCheckoutGiftType(checkout) === "TITHE" ? "tithe" : "offering")
-    ) {
-      throw new StripeWebhookEventError("charge_amount_mismatch");
-    }
-    try {
-      ({ gift } = await repo.recordStripePaymentMethodForCheckout({
-        checkoutId,
-        paymentIntentId,
-        amountCents,
-        livemode: event.livemode,
-        methodType: method.type,
-        methodWallet: method.wallet,
-        chargeId: method.chargeId,
-        eventId: method.eventId,
-        now
-      }));
-    } catch {
-      throw new StripeWebhookEventError("payment_method_identity_conflict");
-    }
-  } else {
-    if (metadata?.lane === "eeuu_501c3" && metadata.frequency !== "monthly") {
-      throw new StripeWebhookEventError("charge_metadata_invalid");
-    }
-    let result: Awaited<ReturnType<Repository["recordStripePaymentMethodForInvoiceByPaymentIntent"]>>;
-    try {
-      result = await repo.recordStripePaymentMethodForInvoiceByPaymentIntent({
-        paymentIntentId,
-        amountCents,
-        livemode: event.livemode,
-        methodType: method.type,
-        methodWallet: method.wallet,
-        chargeId: method.chargeId,
-        eventId: method.eventId,
-        now
-      });
-    } catch {
-      throw new StripeWebhookEventError("payment_method_identity_conflict");
-    }
-    if (!result) return;
-    gift = result.gift;
-    if (!gift && result.settlement.checkout_id) {
-      const checkout = await repo.getStripeCheckoutById(result.settlement.checkout_id);
-      if (!checkout || checkout.frequency !== "MONTHLY") {
-        throw new StripeWebhookEventError("monthly_checkout_not_found");
-      }
-      assertEventMode(checkout, event.livemode);
-      await recordReadyInvoiceSettlement(repo, result.settlement, checkout, now, env);
-      gift = await repo.getStripeGiftBySourceId(result.settlement.invoice_id);
-    }
-  }
-  if (env && gift && !gift.acknowledgment_suppressed) {
-    const delivery = await repo.getStripeAcknowledgmentForGiftEvidence(
-      gift.id,
-      gift.refunded_amount_cents
-    );
-    if (!delivery) throw new StripeWebhookEventError("acknowledgment_missing");
-    await snapshotStripeAcknowledgmentEvidence(env, repo, delivery.id, now);
-  }
+  await settleStripeGift({ env, repo, now }, { kind: "CHARGE_SUCCEEDED", event, charge });
 }
 
 function assertCheckoutIdentity(
@@ -653,12 +411,6 @@ function reconciledCheckoutId(session: Record<string, unknown>): string {
   return clientReferenceId;
 }
 
-function assertEventMode(checkout: StripeCheckoutRecord, eventLivemode: boolean): void {
-  if (Boolean(checkout.livemode) !== eventLivemode) {
-    throw new StripeWebhookEventError("event_mode_mismatch");
-  }
-}
-
 function invoiceSubscriptionContext(invoice: Record<string, unknown>): {
   checkoutId: string;
   subscriptionId: string;
@@ -681,13 +433,6 @@ function invoiceSubscriptionContext(invoice: Record<string, unknown>): {
   };
 }
 
-function requiredCheckoutGiftType(checkout: StripeCheckoutRecord): "TITHE" | "OFFERING" {
-  if (checkout.gift_type === "TITHE" || checkout.gift_type === "OFFERING") {
-    return checkout.gift_type;
-  }
-  throw new StripeWebhookEventError("checkout_gift_type_invalid");
-}
-
 function assertMonthlyMetadata(
   context: { giftType: "tithe" | "offering" },
   checkout: StripeCheckoutRecord
@@ -707,10 +452,6 @@ function providerEventCreated(event: Stripe.Event): number {
     throw new StripeWebhookEventError("event_created_invalid");
   }
   return event.created;
-}
-
-function providerEventId(event: Stripe.Event): string {
-  return stripeId(event.id, "evt_");
 }
 
 function epochIso(value: unknown): string | null {
@@ -748,49 +489,4 @@ function donorAddressValue(value: unknown): string | null {
     country: donorText(address.country, 2)?.toUpperCase() ?? null
   };
   return Object.values(normalized).some(Boolean) ? JSON.stringify(normalized) : null;
-}
-
-function positiveInteger(value: unknown, code: string): number {
-  if (!Number.isInteger(value) || Number(value) <= 0) throw new StripeWebhookEventError(code);
-  return Number(value);
-}
-
-function nonNegativeInteger(value: unknown, code: string): number {
-  if (!Number.isInteger(value) || Number(value) < 0) throw new StripeWebhookEventError(code);
-  return Number(value);
-}
-
-function stripeId(value: unknown, prefix: string): string {
-  const id = externalId(value);
-  if (!id || !id.startsWith(prefix) || id.length > 255 || !/^[A-Za-z0-9_-]+$/.test(id)) {
-    throw new StripeWebhookEventError("stripe_identifier_invalid");
-  }
-  return id;
-}
-
-function optionalStripeId(value: unknown, prefix: string): string | null {
-  if (value == null) return null;
-  return stripeId(value, prefix);
-}
-
-function externalId(value: unknown): string | null {
-  if (typeof value === "string") return value;
-  const object = optionalRecord(value);
-  return typeof object?.id === "string" ? object.id : null;
-}
-
-function requireObjectType(value: Record<string, unknown>, expected: string): void {
-  if (value.object !== expected) throw new StripeWebhookEventError("event_object_invalid");
-}
-
-function record(value: unknown): Record<string, unknown> {
-  const result = optionalRecord(value);
-  if (!result) throw new StripeWebhookEventError("event_object_invalid");
-  return result;
-}
-
-function optionalRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
 }
