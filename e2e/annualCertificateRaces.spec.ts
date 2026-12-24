@@ -1079,7 +1079,7 @@ test("says after a U.S. batch that some e-mails may have arrived, and repeats a 
     if (url.pathname === UNITED_STATES.sendPath && request.method() === "POST") {
       bodies.push(request.postDataJSON());
       if (bodies.length === 2) await fulfillError(route, "internal_error");
-      else await fulfillJson(route, { ...UNITED_STATES.sendResult(2026, { hasMore: true, nextCursor: "second-batch" }), sent: 0, review: 1 });
+      else await fulfillJson(route, { ...UNITED_STATES.sendResult(2026, { hasMore: true, nextCursor: "second-batch" }), sent: 0, ...(bodies.length === 1 ? { review: 1 } : { held: 1 }) });
       return true;
     }
     if (url.pathname === UNITED_STATES.previewPath && request.method() === "GET") {
@@ -1093,7 +1093,7 @@ test("says after a U.S. batch that some e-mails may have arrived, and repeats a 
   await laneButton(page, UNITED_STATES, "Enviar primera tanda").click();
   await expect(notice).toHaveText(
     "Constancias de EE. UU. 2026: 0 enviadas, 0 omitidas, 0 fallidas, 1 en revisión. " +
-    "Los correos en revisión pudieron haber llegado: no los envíe por su cuenta; contacte a soporte."
+    "Los correos en revisión, en curso o sin confirmar pudieron haber llegado: no los envíe por su cuenta; contacte a soporte."
   );
   await laneButton(page, UNITED_STATES, "Enviar siguiente tanda").click();
   await expect(notice).toHaveText(
@@ -1101,7 +1101,11 @@ test("says after a U.S. batch that some e-mails may have arrived, and repeats a 
     "No los envíe por su cuenta. Repita la tanda: lo que ya salió no se vuelve a enviar."
   );
   await laneButton(page, UNITED_STATES, "Enviar siguiente tanda").click();
-  await expect.poll(() => bodies.length).toBe(3);
+  await expect(notice).toHaveText(
+    "Constancias de EE. UU. 2026: 0 enviadas, 0 omitidas, 1 con otro envío en curso o sin confirmar, 0 fallidas, 0 en revisión. " +
+    "Los correos en revisión, en curso o sin confirmar pudieron haber llegado: no los envíe por su cuenta; contacte a soporte."
+  );
+  expect(bodies).toHaveLength(3);
   expect(bodies[2]).toEqual(bodies[1]);
 });
 

@@ -580,7 +580,7 @@ describe("what each lane says", () => {
         "No se pudo enviar la constancia a Ana.",
         "Constancia de EE. UU. 2026 de Ana en revisión: no se pudo confirmar el envío y el correo pudo haber llegado. No la envíe por su cuenta; contacte a soporte.",
         "Constancia de EE. UU. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar, o con un fallo anterior sin reintento. El correo pudo haber llegado o no. No la envíe por su cuenta; si el donante no la tiene, contacte a soporte.",
-        "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión. Los correos en revisión pudieron haber llegado: no los envíe por su cuenta; contacte a soporte.",
+        "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión. Los correos en revisión, en curso o sin confirmar pudieron haber llegado: no los envíe por su cuenta; contacte a soporte.",
         "Constancias de EE. UU. 2026: 1 enviadas, 0 omitidas, 0 fallidas, 0 en revisión.",
         "El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.",
         "Recorrido de constancias de EE. UU. reiniciado."
@@ -597,7 +597,7 @@ describe("what each lane says", () => {
     void app.run("unitedStates").sendDonor(donorOf.unitedStates("Ana"));
     await app.calls.at(-1)!.answer(sent({ sent: 0, held: 1 }));
     expect(app.notices).toEqual([
-      "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 1 con otro envío en curso o sin confirmar, 0 fallidas, 0 en revisión.",
+      "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 1 con otro envío en curso o sin confirmar, 0 fallidas, 0 en revisión. Los correos en revisión, en curso o sin confirmar pudieron haber llegado: no los envíe por su cuenta; contacte a soporte.",
       expect.stringMatching(/^Constancia de EE\. UU\. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar/)
     ]);
   });
