@@ -322,12 +322,32 @@ describe("MH client", () => {
       vi.useFakeTimers();
       try {
         const answered = vi.fn();
-        const failing = signInFails([new Response(new ReadableStream(), { status: 401 })]).finally(answered);
+        const cancelled = vi.fn();
+        const failing = signInFails([new Response(new ReadableStream({ cancel: cancelled }), { status: 401 })]).finally(answered);
         await vi.advanceTimersByTimeAsync(2_900);
         expect(answered).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(200);
         expect(answered).toHaveBeenCalled();
         expect((await failing).message).toBe(HTTP_401);
+        expect(cancelled).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not put the three-second limit on a sign-in that gives a token", async () => {
+      vi.useFakeTimers();
+      try {
+        const token = JSON.stringify({ status: "OK", body: { token: "Bearer test-token" } });
+        const slow = new ReadableStream({
+          start: (body) => void setTimeout(() => { body.enqueue(new TextEncoder().encode(token)); body.close(); }, 10_000)
+        });
+        vi.stubGlobal("fetch", vi.fn()
+          .mockResolvedValueOnce(new Response(slow))
+          .mockResolvedValueOnce(jsonResponse({ estado: "PROCESADO", selloRecibido: "TESTSEAL" })));
+        const sent = transmitTestDte(new MhClient(testEnv())).catch((caught: unknown) => caught);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await sent).toMatchObject({ accepted: true });
       } finally {
         vi.useRealTimers();
       }
