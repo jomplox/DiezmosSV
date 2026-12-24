@@ -1176,6 +1176,29 @@ test("Paso 2 reports every invalid field at once and clears each error as it is 
   await expect(page.getByText("Seleccione un municipio.")).toBeVisible();
 });
 
+test("Paso 2 refuses a passport longer than the CDE can carry before anything is sent", async ({ page }) => {
+  let intentRequests = 0;
+  await page.route("**/api/donations/intent", async (route) => {
+    intentRequests += 1;
+    await route.abort();
+  });
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill(DONOR.amount);
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Tipo de documento").selectOption({ label: "Pasaporte" });
+  const documento = page.getByLabel("Número de documento");
+  await documento.fill("A".repeat(21));
+  await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+  await page.getByLabel("Municipio").selectOption({ index: 1 });
+  await page.getByLabel("Distrito").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+
+  await expect(documento).toHaveAttribute("aria-invalid", "true");
+  await expect(documento).toHaveAccessibleDescription("Ingrese su documento (entre 5 y 20 caracteres).");
+  await expect(documento).toBeFocused();
+  expect(intentRequests).toBe(0);
+});
+
 test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", async ({ page }) => {
   const checkoutBodies: Array<Record<string, unknown>> = [];
   const givebutterRequests: string[] = [];
@@ -1621,7 +1644,7 @@ test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", as
   expect(String(checkoutBodies[0].requestId)).toMatch(
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
   );
-  await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:8787\/(?:donar)?\?ruta=eeuu$/);
+  await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/(?:donar)?\?ruta=eeuu$/);
 });
 
 test("provider preconnects begin only after the U.S. lane is selected", async ({ page }) => {
