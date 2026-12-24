@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { elSalvadorDateParts } from "../shared/elSalvadorCalendar";
 import { encodePreviewCursor, PREVIEW_CURSOR_HEADER } from "../shared/previewCursor";
 import { StaleAccountStateError } from "./accountState";
 import { isApiError, type JsonRequestOptions } from "./adminRequest";
@@ -27,6 +28,8 @@ export interface AnnualRunContext {
   ): Promise<void>;
   confirm(question: string): boolean;
   notify(text: string): void;
+  // For what the operator must act on: it stays until dismissed.
+  notifyFailure(text: string): void;
 }
 
 export interface AnnualRunView<Preview> {
@@ -142,7 +145,7 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
   lock: ReturnType<typeof createLock>,
   changed: () => void
 ) {
-  const thisYear = () => String(new Date().getFullYear());
+  const thisYear = () => String(elSalvadorDateParts(new Date().toISOString()).year);
   const firstBatch = (year: string) => ({ year, cursor: null as string | null, started: false, hasMore: false });
 
   // `position` is where the preview on screen stands and `batch` where the batches do. Each is
@@ -202,7 +205,7 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
       batch = firstBatch(position.year);
     },
 
-    in({ request, runAction, confirm, notify }: AnnualRunContext): AnnualRun<Donor> {
+    in({ request, runAction, confirm, notify, notifyFailure }: AnnualRunContext): AnnualRun<Donor> {
       function load(asked: typeof position): Promise<Preview> {
         const query = asked.search ? `&q=${encodeURIComponent(asked.search)}` : "";
         // The cursor is a donor key, usually an e-mail, so it rides a header instead of the URL.
@@ -268,7 +271,7 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
         async sendBatch() {
           const asked = batch;
           if (asked.started && (!asked.hasMore || !asked.cursor)) {
-            notify(lane.batchesOver);
+            notifyFailure(lane.batchesOver);
             return;
           }
           await whileClaimed("send", lane.batchQuestion, () => batch === asked, async (commit) => {
@@ -276,7 +279,8 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
             commit(() => {
               batch = { year: asked.year, cursor: result.nextCursor, started: true, hasMore: result.hasMore };
               changed();
-              notify(lane.batchSent(result));
+              const show = result.failed + result.review > 0 ? notifyFailure : notify;
+              show(lane.batchSent(result));
             });
           });
         },
@@ -286,7 +290,7 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
           if (!preview) return;
           const refusal = lane.refusal(donor);
           if (refusal !== null) {
-            if (refusal) notify(refusal);
+            if (refusal) notifyFailure(refusal);
             return;
           }
           if (asked.year !== String(preview.year)) return;
@@ -295,7 +299,8 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
           await whileClaimed(`send-${key}`, question, () => position === asked, async (commit) => {
             const result = await send(asked.year, { donor: key }, lane.donorUnconfirmed?.(asked.year, donor.donorName));
             const sent = commit(() => {
-              notify(lane.donorSent(result, donor.donorName));
+              const show = result.sent > 0 ? notify : notifyFailure;
+              show(lane.donorSent(result, donor.donorName));
               asked = startOver();
             });
             if (!sent) return;

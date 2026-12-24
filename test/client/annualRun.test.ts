@@ -52,6 +52,8 @@ function openRuns() {
   const calls: Call[] = [];
   const questions: string[] = [];
   const notices: string[] = [];
+  // The notices that stay until the operator dismisses them, which are also in `notices`.
+  const staying: string[] = [];
   const errors: string[] = [];
   const actions: string[] = [];
   let onQuestion = () => true;
@@ -81,7 +83,8 @@ function openRuns() {
       questions.push(question);
       return onQuestion();
     },
-    notify: (text) => void notices.push(text)
+    notify: (text) => void notices.push(text),
+    notifyFailure: (text) => void (notices.push(text), staying.push(text))
   };
   const lanes = runs.in(context);
   const run = (lane: LaneName) => ({
@@ -96,6 +99,7 @@ function openRuns() {
     calls,
     questions,
     notices,
+    staying,
     errors,
     actions,
     answerQuestionsWith: (answer: () => boolean) => {
@@ -541,6 +545,8 @@ describe("what each lane says", () => {
     }
     await app.run(lane).sendBatch();
     app.run(lane).restartBatches();
+    // All but what went well: a constancia sent, a batch without failures or reviews, a restart.
+    expect(app.staying).toEqual(app.notices.filter((_, index) => ![0, 5, 7].includes(index)));
     return { questions: [...new Set(app.questions)], notices: app.notices };
   }
 
@@ -590,7 +596,7 @@ describe("what each lane says", () => {
     const app = openRuns();
     await app.show(lane, ["Ana"]);
     await app.run(lane).sendDonor(donorOf[lane]("Ana", extra));
-    expect(app.notices).toEqual(notices);
+    expect(app.staying).toEqual(notices);
     expect(app.questions).toEqual([]);
     expect(app.calls).toHaveLength(1);
   });

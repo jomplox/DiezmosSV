@@ -329,7 +329,7 @@ export function DetailPanel({
   busy,
   now,
   onAction,
-  canCorrect,
+  canAct,
   onCorrect,
   onInvalidateRequest,
   onDownload,
@@ -349,7 +349,8 @@ export function DetailPanel({
   busy: string;
   now: Date;
   onAction: (action: "resend" | "retry" | "invalidate") => void;
-  canCorrect: boolean;
+  // Whether the role may change a CDE. The Worker refuses it otherwise.
+  canAct: boolean;
   onCorrect: (target: FiscalCorrectionTarget) => void;
   onInvalidateRequest: (id: string) => void;
   onDownload: (format: "pdf" | "json") => void;
@@ -385,6 +386,7 @@ export function DetailPanel({
     : noticeUnconfirmed
       ? "Requiere revisión de soporte"
       : `Reenviar el ${invalidated ? "aviso de invalidación" : "comprobante"} al correo del donante`;
+  const roleReason = canAct ? undefined : "detail-role-reason";
   const LegalIcon = invalidationWindow.tone === "expired" || invalidationWindow.tone === "warning" ? AlertTriangle : CheckCircle2;
   return (
     <aside className="detail-panel">
@@ -486,13 +488,15 @@ export function DetailPanel({
               type="button"
               className="email-recovery-action"
               disabled={
+                !canAct ||
                 emailAttention.status !== "FAILED" ||
                 emailAttention.outcomeClass === null ||
                 emailAttention.outcomeClass === "UNKNOWN" ||
                 refusals.resend !== null ||
                 busy === "resend"
               }
-              title={refusals.resend ? REFUSAL_HINTS[refusals.resend] : undefined}
+              title={canAct && refusals.resend ? REFUSAL_HINTS[refusals.resend] : undefined}
+              aria-describedby={roleReason}
               onClick={() => onAction("resend")}
             >
               <Mail size={16} />
@@ -526,9 +530,11 @@ export function DetailPanel({
           ) : (
             <span className="editable-readonly">
               <span>{selected.donor_email ?? "Sin correo"}</span>
-              <button className="icon-button" onClick={() => onStartEmailEdit(selected)} title="Editar correo de envío">
-                <Pencil size={15} />
-              </button>
+              {canAct && (
+                <button className="icon-button" onClick={() => onStartEmailEdit(selected)} title="Editar correo de envío">
+                  <Pencil size={15} />
+                </button>
+              )}
             </span>
           )}
         </dd>
@@ -545,18 +551,19 @@ export function DetailPanel({
       </div>
       <div className="actions">
         {!emailAttention && (
-          <button disabled={refusals.resend !== null || noticeUnconfirmed || busy === "resend"} title={resendHint} onClick={() => onAction("resend")}><Mail size={16} />{invalidated ? "Reenviar aviso" : "Reenviar correo"}</button>
+          <button disabled={!canAct || refusals.resend !== null || noticeUnconfirmed || busy === "resend"} title={canAct ? resendHint : undefined} aria-describedby={roleReason} onClick={() => onAction("resend")}><Mail size={16} />{invalidated ? "Reenviar aviso" : "Reenviar correo"}</button>
         )}
         {selected.status === "REJECTED" ? (
           <button
             disabled={
-              !canCorrect
+              !canAct
               || Boolean(activeCorrectionStatus)
               || fiscalOutcomePending
               || busy === `fiscal-correction-load:DTE_DOCUMENT:${selected.id}`
             }
-            title={
-              activeCorrectionStatus
+            aria-describedby={roleReason}
+            title={!canAct ? undefined
+              : activeCorrectionStatus
                 ? fiscalCorrectionStatusLabel(activeCorrectionStatus)
                 : fiscalOutcomePending
                   ? "Corrección fiscal en curso"
@@ -572,11 +579,16 @@ export function DetailPanel({
                 : "Corregir y reintentar"}
           </button>
         ) : (
-          <button disabled={refusals.retry !== null || busy === "retry"} title={refusals.retry ? REFUSAL_HINTS[refusals.retry] : "Reintentar procesamiento"} onClick={() => onAction("retry")}><RotateCcw size={16} />Reintentar DTE</button>
+          <button disabled={!canAct || refusals.retry !== null || busy === "retry"} aria-describedby={roleReason} title={!canAct ? undefined : refusals.retry ? REFUSAL_HINTS[refusals.retry] : "Reintentar procesamiento"} onClick={() => onAction("retry")}><RotateCcw size={16} />Reintentar DTE</button>
         )}
-        <button className="danger" disabled={refusals.invalidate !== null || busy === "invalidate"} title={refusals.invalidate ? REFUSAL_HINTS[refusals.invalidate] : undefined} onClick={() => onInvalidateRequest(selected.id)}><AlertTriangle size={16} />Invalidar</button>
+        <button className="danger" disabled={!canAct || refusals.invalidate !== null || busy === "invalidate"} aria-describedby={roleReason} title={canAct && refusals.invalidate ? REFUSAL_HINTS[refusals.invalidate] : undefined} onClick={() => onInvalidateRequest(selected.id)}><AlertTriangle size={16} />Invalidar</button>
         <button disabled={busy === "download-pdf"} onClick={() => onDownload("pdf")}><Download size={16} />PDF</button>
         <button disabled={busy === "download-json"} onClick={() => onDownload("json")}><Download size={16} />JSON</button>
+        {!canAct && (
+          <small id={roleReason}>
+            Su rol (Consulta) solo permite ver y descargar los CDE. Para reenviarlos, corregirlos, reintentarlos o invalidarlos necesita el rol de Operador.
+          </small>
+        )}
       </div>
       {rejectionDetail && (
         <section className="rejection-detail" aria-label="Detalle del rechazo">

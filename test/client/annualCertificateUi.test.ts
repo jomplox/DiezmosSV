@@ -65,7 +65,7 @@ describe("annual certificate UI contract", () => {
 
     expect(dispatchSource).toContain("const token = Symbol(refreshKey)");
     expect(dispatchSource).toContain("const control = automaticRefreshControl(token)");
-    expect(dispatchSource).toContain("void refresh(control)");
+    expect(dispatchSource).toContain("void refresh(control, load)");
     expect(dispatchSource).toContain("currentFlight.token !== token");
     expect(dispatchSource).toContain('state: "completed"');
     expect(dispatchSource).toContain("currentFlight.followerQueued && !currentFlight.retryUsed");

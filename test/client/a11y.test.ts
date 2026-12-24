@@ -14,7 +14,7 @@ const fiscalCorrectionFocusSource = readFileSync(
 describe("keyboard accessibility contract", () => {
   it("gives the toast a polite status live region that stays mounted", () => {
     expect(appSource).toContain('<div className="toast-region" role="status" aria-live="polite">');
-    expect(appSource).toContain('<button className="toast" onClick={() => setToast("")}>');
+    expect(appSource).toContain('<button className="toast" onClick={() => setNotice(null)}>');
   });
 
   it("wires useDialogDismiss into the four dialogs", () => {

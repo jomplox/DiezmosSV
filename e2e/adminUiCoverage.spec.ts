@@ -235,6 +235,11 @@ async function installOwnerAdmin(page: Page, handleApi?: AdminUiHandler): Promis
   return harness;
 }
 
+// The mark of a notice that stays until it is dismissed. "keeps an error notice…" holds it to that.
+async function expectStays(page: Page): Promise<void> {
+  await expect(page.locator(".toast svg")).toHaveCount(1);
+}
+
 async function openView(page: Page, name: string): Promise<void> {
   await page.getByRole("button", { name, exact: true }).click();
   await expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible();
@@ -1136,7 +1141,7 @@ for (const section of ["Documentos", "Fallos"]) {
     await refresh.click();
     await expect(page.locator(".toast")).toContainText("Documentos no disponible");
 
-    // The notice lasts six seconds. A list that did load takes it down at once.
+    // The notice stays until it is dismissed. A list that did load takes it down.
     failure = 0;
     await refresh.click();
     await expect(page.locator(".toast")).toHaveCount(0, { timeout: 2000 });
@@ -1226,7 +1231,7 @@ for (const { name, act } of [
         release();
         expect((await failed).status()).toBe(503);
         await (await failed).finished();
-        // Long enough for a notice to appear, and well under the six seconds it stays.
+        // Long enough for a notice to appear.
         await page.waitForTimeout(300);
         await expect(page.locator(".toast")).toHaveCount(0, { timeout: 1000 });
       } finally {
@@ -1235,6 +1240,204 @@ for (const { name, act } of [
     });
   }
 }
+
+const actualizar = (page: Page) => page.getByTitle("Actualizar", { exact: true }).click();
+for (const { name, from, act, before } of [
+  { name: "the operator opened Fallos", from: "Documentos", act: (page: Page) => openView(page, "Fallos") },
+  { name: "the operator opened Documentos", from: "Fallos", act: (page: Page) => openView(page, "Documentos") },
+  { name: "the operator chose another state", from: "Documentos", act: (page: Page) => page.getByLabel("Estado del documento").selectOption("REJECTED") },
+  { name: "the operator searched", from: "Documentos", act: (page: Page) => page.getByLabel("Buscar código, donante o correo").fill("ficticia") },
+  { name: "the list was loaded again", from: "Documentos", act: actualizar },
+  { name: "an action loaded the list again", from: "Documentos", act: (page: Page) => page.getByRole("button", { name: "Reenviar correo" }).click() },
+  { name: "a load asked for before it has answered", from: "Documentos", act: async () => {}, before: actualizar }
+] as Array<{ name: string; from: string; act: (page: Page) => Promise<unknown>; before?: (page: Page) => Promise<unknown> }>) {
+  test(`keeps a late page of ${from} out of the list on screen once ${name}`, async ({ page }) => {
+    const held = { page: [] as Array<() => void>, list: [] as Array<() => void> };
+    let holdList = false;
+    let lists = 0;
+    const cursors: Array<string | null> = [];
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname.endsWith("/resend")) {
+        await fulfillJson(route, { ok: true });
+        return true;
+      }
+      if (url.pathname !== "/api/documents") return false;
+      const cursor = url.searchParams.get("cursor");
+      if (cursor) {
+        cursors.push(cursor);
+        if (cursors.length === 1) await new Promise<void>((resolve) => held.page.push(resolve));
+        await fulfillJson(route, { documents: [listedDocument(cursors.length === 1 ? 8 : 9)], hasMore: false, nextCursor: null, limit: 50 });
+        return true;
+      }
+      lists += 1;
+      const list = lists;
+      if (holdList) await new Promise<void>((resolve) => held.list.push(resolve));
+      await fulfillJson(route, { documents: [listedDocument(1)], hasMore: true, nextCursor: `after-list-${list}`, limit: 50 });
+      return true;
+    });
+    const rows = page.getByRole("table").locator("tbody tr");
+    const more = page.getByRole("button", { name: "Cargar más", exact: true });
+    try {
+      await openView(page, from);
+      await expect(more).toBeEnabled();
+      await settleFrames(page);
+      if (before) {
+        holdList = true;
+        await before(page);
+        await expect.poll(() => held.list.length).toBe(1);
+      }
+      const listsBefore = lists;
+      await more.click();
+      await expect.poll(() => held.page.length).toBe(1);
+
+      const loaded = page.waitForResponse((response) => response.url().includes("/api/documents?"));
+      await act(page);
+      held.list.forEach((release) => release());
+      await (await loaded).finished();
+      if (!before) expect(lists).toBe(listsBefore + 1);
+      await settleFrames(page);
+
+      const late = page.waitForResponse((response) => response.url().includes("cursor="));
+      held.page[0]();
+      await (await late).finished();
+      await page.waitForTimeout(200);
+      await expect(rows).toHaveCount(1);
+
+      // The list on screen goes on from its own first page.
+      await more.click();
+      await expect(rows).toHaveCount(2);
+      await expect(rows.nth(1)).toContainText("A1B2C3D4");
+      expect(cursors).toEqual([expect.any(String), `after-list-${lists}`]);
+      await expect(more).toHaveCount(0);
+    } finally {
+      held.list.forEach((release) => release());
+      held.page.forEach((release) => release());
+    }
+  });
+}
+
+test("offers the next page of a new list while a page of the previous one is still on its way", async ({ page }) => {
+  let release = () => {};
+  const late = new Promise<void>((resolve) => { release = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/documents") return false;
+    const cursor = url.searchParams.get("cursor");
+    if (cursor === "documents") await late;
+    const failures = url.searchParams.has("attention");
+    await fulfillJson(route, cursor
+      ? { documents: [listedDocument(failures ? 3 : 2)], hasMore: false, nextCursor: null, limit: 50 }
+      : { documents: [listedDocument(1)], hasMore: true, nextCursor: failures ? "failures" : "documents", limit: 50 });
+    return true;
+  });
+  try {
+    const more = page.getByRole("button", { name: "Cargar más", exact: true });
+    await more.click();
+    await expect(page.getByRole("button", { name: "Cargando", exact: true })).toBeDisabled();
+    await openView(page, "Fallos");
+    await more.click();
+    await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(2);
+  } finally {
+    release();
+  }
+});
+
+test("keeps the newer list when an older load of it answers last", async ({ page }) => {
+  let hold = false;
+  let release = () => {};
+  const late = new Promise<void>((resolve) => { release = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/documents") return false;
+    const failures = url.searchParams.has("attention");
+    if (hold && !failures) await late;
+    await fulfillJson(route, { documents: failures ? [] : [listedDocument(1)], hasMore: false, nextCursor: null, limit: 50 });
+    return true;
+  });
+  try {
+    await expect(page.getByText("Mostrando 1 CDE")).toBeVisible();
+    await settleFrames(page);
+    hold = true;
+    await actualizar(page);
+    await openView(page, "Fallos");
+    await expect(page.getByText("Sin fallos pendientes. Todo en orden.")).toBeVisible();
+    const answered = page.waitForResponse((response) => response.url().includes("/api/documents?"));
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(200);
+    await expect(page.getByText("Sin fallos pendientes. Todo en orden.")).toBeVisible();
+  } finally {
+    release();
+  }
+});
+
+test("loads the list on screen again when an action ends after the operator opened another", async ({ page }) => {
+  let release = () => {};
+  const late = new Promise<void>((resolve) => { release = resolve; });
+  const lists: string[] = [];
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname.endsWith("/resend")) {
+      await late;
+      await fulfillJson(route, { ok: true });
+      return true;
+    }
+    if (url.pathname !== "/api/documents") return false;
+    const failures = url.searchParams.has("attention");
+    lists.push(failures ? "Fallos" : "Documentos");
+    await fulfillJson(route, { documents: failures ? [] : [listedDocument(1)], hasMore: false, nextCursor: null, limit: 50 });
+    return true;
+  });
+  try {
+    await page.getByRole("button", { name: "Reenviar correo" }).click();
+    await openView(page, "Fallos");
+    await expect(page.getByText("Sin fallos pendientes. Todo en orden.")).toBeVisible();
+    lists.length = 0;
+    release();
+    await expect(page.locator(".toast")).toHaveText("Correo reenviado");
+    await expect.poll(() => lists).toEqual(["Fallos"]);
+    await page.waitForTimeout(200);
+    await expect(page.getByText("Sin fallos pendientes. Todo en orden.")).toBeVisible();
+  } finally {
+    release();
+  }
+});
+
+test("keeps an error notice until the operator dismisses it, and a success for six seconds", async ({ page }) => {
+  let failing = true;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/documents") {
+      await fulfillJson(route, { documents: [listedDocument(1)], hasMore: false, nextCursor: null, limit: 50 });
+      return true;
+    }
+    if (url.pathname.endsWith("/pdf") || url.pathname.endsWith("/resend")) {
+      if (failing) await fulfillJson(route, { error: "Servicio no disponible" }, 503);
+      else if (url.pathname.endsWith("/pdf")) await route.fulfill({ status: 200, contentType: "application/pdf", body: "%PDF-" });
+      else await fulfillJson(route, { ok: true });
+      return true;
+    }
+    return false;
+  });
+  const notice = page.locator(".toast");
+  const pdf = page.getByRole("button", { name: "PDF", exact: true });
+  await pdf.click();
+  await expect(notice).toHaveText("Servicio no disponible");
+  await page.waitForTimeout(7000);
+  await expect(notice).toHaveText("Servicio no disponible");
+  await notice.click();
+  await expect(notice).toHaveCount(0);
+
+  // The same action, done, takes down the failure it reported.
+  await pdf.click();
+  await expect(notice).toHaveText("Servicio no disponible");
+  failing = false;
+  await pdf.click();
+  await expect(notice).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Reenviar correo" }).click();
+  await expect(notice).toHaveText("Correo reenviado");
+  await expect(notice.locator("svg")).toHaveCount(0);
+  await page.waitForTimeout(4000);
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveCount(0, { timeout: 4000 });
+});
 
 test("shows a CDE's new state when it changed while its receipt was being resent", async ({ page }) => {
   const message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
@@ -1313,7 +1516,7 @@ for (const section of ["Documentos", "Fallos"]) {
     // What was on screen stays, and the page can be asked for again.
     await expect(page.getByText("Mostrando 1 CDE")).toBeVisible();
 
-    // The notice lasts six seconds. A page that did load takes it down at once.
+    // The notice stays until it is dismissed. A page that did load takes it down.
     failure = 0;
     await more.click();
     await expect(page.getByText("Mostrando 2 CDE")).toBeVisible();
@@ -1325,10 +1528,10 @@ for (const section of ["Documentos", "Fallos"]) {
   });
 }
 
-// The role is not part of the answer: a VIEWER sees the same buttons, and the Worker's routes
-// refuse the request.
+// What a Consulta user may not do is off, whatever the CDE's state. The Worker refuses it too:
+// `routeEntries.test.ts`.
 for (const role of ["OPERATOR", "VIEWER"]) {
-  test(`offers ${role} the actions each CDE's state allows`, async ({ page }) => {
+  test(`offers ${role} the actions the role and each CDE's state allow`, async ({ page }) => {
     const documents = DOCUMENT_ACTION_STATES.map((row, index) => ({
       ...listedDocument(1), ...row.document, id: `dte_${index}`, codigo_generacion: `state-${index}`,
       numero_control: `DTE-15-M001P004-${String(index).padStart(15, "0")}`
@@ -1350,7 +1553,12 @@ for (const role of ["OPERATOR", "VIEWER"]) {
     const rows = page.getByRole("table").locator("tbody tr");
     await expect(rows).toHaveCount(documents.length);
     const panel = page.locator(".detail-panel");
-    const offered = (name: string) => panel.getByRole("button", { name, exact: true }).isEnabled();
+    const mayAct = role === "OPERATOR";
+    const offered = async (name: string) => {
+      const button = panel.getByRole("button", { name, exact: true });
+      if (!mayAct) await expect(button).toHaveAccessibleDescription(/^Su rol \(Consulta\) solo permite/);
+      return button.isEnabled();
+    };
     for (const [index, { state, document, resend, retry, invalidate }] of DOCUMENT_ACTION_STATES.entries()) {
       await rows.nth(index).click();
       await expect(panel).toContainText(documents[index].numero_control);
@@ -1360,14 +1568,18 @@ for (const role of ["OPERATOR", "VIEWER"]) {
         invalidate: await offered("Invalidar")
       };
       expect(shown, state).toEqual({
-        resend: resend === "allowed",
-        retry: document.status === "REJECTED" ? "replaced by the correction" : retry === "allowed",
-        invalidate: invalidate === "allowed"
+        resend: mayAct && resend === "allowed",
+        retry: document.status === "REJECTED" ? "replaced by the correction" : mayAct && retry === "allowed",
+        invalidate: mayAct && invalidate === "allowed"
       });
       if (document.status === "REJECTED" && !document.fiscal_operation_claim_id) {
-        expect(await offered("Corregir y reintentar"), state).toBe(role === "OPERATOR");
+        expect(await offered("Corregir y reintentar"), state).toBe(mayAct);
       }
     }
+    await expect(panel.getByRole("button", { name: "Editar correo de envío" })).toHaveCount(mayAct ? 1 : 0);
+    await expect(panel.getByRole("button", { name: "PDF" })).toBeEnabled();
+    await expect(panel.getByRole("button", { name: "JSON" })).toBeEnabled();
+    await expect(panel.getByText("Su rol (Consulta)")).toHaveCount(mayAct ? 0 : 1);
   });
 }
 
@@ -1716,6 +1928,57 @@ test("labels the user creation fields and lines the button up with them", async 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
+test("keeps what an operator must act on after an invalidation and a check of a backup", async ({ page }) => {
+  let answer: Record<string, unknown> = { error: "Hacienda no respondió" };
+  let status = 503;
+  let intact = false;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/documents") {
+      await fulfillJson(route, { documents: [listedDocument(1)], hasMore: false, nextCursor: null, limit: 50 });
+    } else if (url.pathname.endsWith("/invalidate")) {
+      await fulfillJson(route, answer, status);
+    } else if (url.pathname === "/api/admin/backups") {
+      await fulfillJson(route, { months: [{ month: "2026-07", status: "archivado", exportedAt: "2026-08-01T07:00:00.000Z", totalRows: 1, tables: [] }] });
+    } else if (url.pathname.endsWith("/verify")) {
+      await fulfillJson(route, { month: "2026-07", ok: intact, files: [] });
+    } else return false;
+    return true;
+  });
+  const notice = page.locator(".toast");
+  const invalidate = async () => {
+    await page.getByRole("button", { name: "Invalidar", exact: true }).click();
+    await page.getByRole("dialog").locator("textarea").fill("Donación de prueba");
+    await page.getByRole("button", { name: "Confirmar invalidación" }).click();
+  };
+  await invalidate();
+  // The dialog stays open to try again, and does not cover why it failed.
+  await expect(notice).toHaveText("Hacienda no respondió");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await notice.click({ timeout: 3000 });
+  await expect(notice).toHaveCount(0);
+  await page.getByRole("button", { name: "Cancelar" }).click();
+
+  status = 200;
+  answer = { accepted: true, emailSent: false, emailError: "buzón lleno" };
+  await invalidate();
+  await expect(notice).toContainText("falló el correo: buzón lleno");
+  await expectStays(page);
+  answer = { accepted: true, emailSent: true };
+  await invalidate();
+  await expect(notice).toContainText("Aviso enviado por correo");
+  await expect(notice.locator("svg")).toHaveCount(0);
+
+  await openView(page, "Exportar");
+  const verify = page.getByRole("button", { name: "Verificar", exact: true });
+  await verify.click();
+  await expect(notice).toContainText("se detectaron discrepancias");
+  await expectStays(page);
+  intact = true;
+  await verify.click();
+  await expect(notice).toContainText("íntegro");
+  await expect(notice.locator("svg")).toHaveCount(0);
+});
+
 test("does not dispatch user creation until name and a valid email are present", async ({ page }) => {
   const harness = await installOwnerAdmin(page);
   await openView(page, "Usuarios");
@@ -1723,12 +1986,14 @@ test("does not dispatch user creation until name and a valid email are present",
   await page.getByLabel("Contraseña inicial").fill("Fresh#Pass2026");
   await page.getByRole("button", { name: "Crear usuario" }).click();
   await expect(page.getByRole("status")).toContainText("Ingrese nombre y correo del usuario");
+  await expectStays(page);
   expect(harness.createdUsers).toHaveLength(0);
 
   await page.getByLabel("Nombre").fill("Fresh User");
   await page.getByLabel("Correo").fill("not-an-email");
   await page.getByRole("button", { name: "Crear usuario" }).click();
   await expect(page.getByRole("status")).toContainText("Ingrese un correo válido");
+  await expectStays(page);
   expect(harness.createdUsers).toHaveLength(0);
 });
 
@@ -1747,6 +2012,59 @@ test("keeps native F960 date inputs controlled and blocks a reversed range befor
   await page.getByRole("button", { name: "Descargar CSV" }).click();
   await expect(page.getByRole("status")).toContainText("Revise el rango de fechas");
   expect(harness.f960Downloads).toHaveLength(0);
+
+  // It asks for something: it stays until that is done.
+  await page.waitForTimeout(7000);
+  await expect(page.getByRole("status")).toContainText("Revise el rango de fechas");
+  await end.fill("2026-08-09");
+  await expect(page.getByRole("status")).toHaveText("");
+});
+
+test.describe("near midnight on 31 December", () => {
+  for (const { zone, at, year, today, month } of [
+    { zone: "Europe/Madrid", at: "2027-01-01T03:00:00.000Z", year: 2026, today: "2026-12-31", month: "2026-12-01" },
+    { zone: "America/Los_Angeles", at: "2027-01-01T07:00:00.000Z", year: 2027, today: "2027-01-01", month: "2027-01-01" }
+  ]) {
+    test.describe(zone, () => {
+      test.use({ timezoneId: zone });
+      test(`Exportar goes by El Salvador's ${today}`, async ({ page }) => {
+        const contacts: URL[] = [];
+        const annual: string[] = [];
+        await installOwnerAdmin(page, async (route, url) => {
+          if (url.pathname === "/api/exports/contacts") {
+            contacts.push(url);
+            await route.fulfill({ status: 200, contentType: "text/csv", body: "nombre" });
+            return true;
+          }
+          if (url.pathname.endsWith("/annual")) annual.push(`${url.pathname}?${url.searchParams.get("year")}`);
+          return false;
+        });
+        await page.clock.setFixedTime(new Date(at));
+        await page.reload();
+        await openView(page, "Exportar");
+        await expect(page.getByLabel("Desde", { exact: true }).first()).toHaveValue(month);
+        await expect(page.getByLabel("Hasta", { exact: true }).first()).toHaveValue(today);
+
+        const pickers = page.locator("select").filter({ has: page.locator(`option[value="${year}"]`) });
+        await expect(pickers).toHaveCount(2);
+        for (const picker of await pickers.all()) {
+          await expect(picker).toHaveValue(String(year));
+          await expect(picker.locator("option")).toHaveText([0, 1, 2, 3].map((back) => String(year - back)));
+        }
+        await expect.poll(() => [...new Set(annual)].sort()).toEqual([
+          `/api/certificates/annual?${year}`, `/api/statements/stripe/annual?${year}`
+        ]);
+
+        const period = page.locator("select").filter({ has: page.locator('option[value="esteAno"]') });
+        for (const [preset, expected] of [["esteAno", year], ["anioAnterior", year - 1]] as const) {
+          await period.selectOption(preset);
+          await page.getByRole("button", { name: "Descargar contactos" }).click();
+          await expect.poll(() => contacts.at(-1)?.searchParams.get("from")).toBe(`${expected}-01-01`);
+          expect(contacts.at(-1)?.searchParams.get("to")).toBe(`${expected}-12-31`);
+        }
+      });
+    });
+  }
 });
 
 test("returns to sign-in when a download finds the session expired", async ({ page }) => {
@@ -2436,7 +2754,8 @@ test("says why settings that never loaded cannot be saved, until Actualizar load
     await openView(page, "Configuración");
     // The live region reads the failure out; the reason stays once that notice is gone.
     await expect(page.getByRole("status")).toContainText("Configuración no disponible");
-    await expect(page.locator(".toast")).toHaveCount(0, { timeout: 10_000 });
+    await page.locator(".toast").click();
+    await expect(page.locator(".toast")).toHaveCount(0);
     await expectOff(failed);
     await openSettings(page, /^Plantillas/);
     await expect(templatesFailed).toBeVisible();
@@ -3353,6 +3672,7 @@ test("clears Stripe write-only replacements after POST success even when status 
   await expect(page.getByRole("status")).toContainText(
     "Configuración de Stripe guardada, pero no se pudo actualizar el estado mostrado."
   );
+  await expectStays(page);
 });
 
 test("keeps Stripe controls busy while an unrelated settings action finishes", async ({ page }) => {

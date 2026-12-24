@@ -43,7 +43,7 @@ const buttons = (markup: string) =>
 const panel = (document: DteDocument, now: string, receiptEmailDelivery: ReceiptEmailDeliveryState | null = null) =>
   buttons(renderToStaticMarkup(createElement(DetailPanel, {
     selected: document, audit: [], receiptEmailDelivery, busy: "", now: new Date(now), onAction: noop,
-    canCorrect: true, onCorrect: noop, onInvalidateRequest: noop, onDownload: noop, emailEditingId: null,
+    canAct: true, onCorrect: noop, onInvalidateRequest: noop, onDownload: noop, emailEditingId: null,
     emailDraft: "", onStartEmailEdit: noop, onEmailDraftChange: noop, onCancelEmailEdit: noop, onSaveEmail: noop
   })));
 const dialog = (document: DteDocument, now: string) =>
