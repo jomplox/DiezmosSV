@@ -981,6 +981,59 @@ function booleanMetadata(value) {
   throw schemaMismatch();
 }
 
+// What keeps a control number unique within its year. Neither is repaired here: a database at
+// 0053 without them may already hold a repeated number, so a person has to look first.
+const CONTROL_SERIES_SCHEMA = Object.freeze({
+  uq_dte_documents_control_year: `
+CREATE UNIQUE INDEX uq_dte_documents_control_year
+  ON dte_documents(
+    environment,
+    COALESCE(substr(json_extract(plain_json, '$.identificacion.fecEmi'), 1, 4), ''),
+    numero_control
+  );`.trim(),
+  trg_control_series_skip_used: `
+CREATE TRIGGER trg_control_series_skip_used
+AFTER UPDATE OF next_value ON document_sequences
+FOR EACH ROW
+WHEN NEW.control_prefix GLOB '*@[0-9][0-9][0-9][0-9]'
+  AND EXISTS (
+    SELECT 1
+    FROM dte_documents
+    WHERE environment = NEW.environment
+      AND COALESCE(substr(json_extract(plain_json, '$.identificacion.fecEmi'), 1, 4), '')
+        = substr(NEW.control_prefix, 10)
+      AND numero_control
+        = 'DTE-15-' || substr(NEW.control_prefix, 1, 8) || '-' || printf('%015d', NEW.next_value)
+  )
+BEGIN
+  UPDATE document_sequences
+  SET next_value = 1 + (
+    SELECT MAX(CAST(substr(numero_control, -15) AS INTEGER))
+    FROM dte_documents
+    WHERE environment = NEW.environment
+      AND COALESCE(substr(json_extract(plain_json, '$.identificacion.fecEmi'), 1, 4), '')
+        = substr(NEW.control_prefix, 10)
+      AND numero_control LIKE 'DTE-15-' || substr(NEW.control_prefix, 1, 8) || '-%'
+  )
+  WHERE environment = NEW.environment
+    AND control_prefix = NEW.control_prefix;
+END;`.trim()
+});
+const CONTROL_SERIES_SCHEMA_QUERY = `
+SELECT name, sql
+FROM sqlite_schema
+WHERE name IN (${Object.keys(CONTROL_SERIES_SCHEMA).map((name) => `'${name}'`).join(", ")});
+`.trim();
+
+function assertControlSeriesSchema(rows) {
+  for (const [name, sql] of Object.entries(CONTROL_SERIES_SCHEMA)) {
+    const existing = rows.find((row) => row.name === name);
+    if (typeof existing?.sql !== "string" || !schemaTokenArraysEqual(existing.sql, sql)) {
+      throw schemaMismatch();
+    }
+  }
+}
+
 async function inspectCompatibilitySnapshot(runner, binding, environment) {
   const query = async (sql) =>
     parseWranglerRows(
@@ -1002,6 +1055,9 @@ async function inspectCompatibilitySnapshot(runner, binding, environment) {
       if (typeof row.name !== "string") throw schemaMismatch();
       appliedMigrations.push(row.name);
     }
+  }
+  if (appliedMigrations.includes(MIGRATION_0053)) {
+    assertControlSeriesSchema(await query(CONTROL_SERIES_SCHEMA_QUERY));
   }
 
   const tableColumns = {};

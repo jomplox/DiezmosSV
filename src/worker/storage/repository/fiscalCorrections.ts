@@ -9,7 +9,7 @@ import { normalizeAuditIp, serializeAuditContext, type AuditRequestContext } fro
 import { nowIso } from "../../utils/dates";
 import { sha256Hex, utf8Bytes } from "../../utils/encoding";
 import { controlSeriesKey, newId, normalizeControlPrefix } from "../../utils/ids";
-import { indexDteDocument } from "./dteDocuments";
+import { indexDteDocument, openControlSeries } from "./dteDocuments";
 
 export interface FailedWompiFiscalCorrectionSummary {
   id: string;
@@ -837,11 +837,7 @@ export async function reserveFiscalCorrectionDocumentIdentifiers(
 }): Promise<WompiDocumentIdentifiers | null> {
   const controlPrefix = normalizeControlPrefix(input.controlPrefix);
   const seriesKey = controlSeriesKey(input.controlPrefix, input.fecEmi);
-  await db.prepare(
-    `INSERT OR IGNORE INTO document_sequences (
-         environment, control_prefix, next_value
-       ) VALUES (?, ?, 1)`
-  ).bind(input.environment, seriesKey).run();
+  await openControlSeries(db, input.environment, seriesKey);
   const updatedAt = nowIso();
   const reserved = await db.prepare(
     `UPDATE fiscal_corrections

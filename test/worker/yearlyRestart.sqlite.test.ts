@@ -2,6 +2,7 @@
 // that of fecEmi in El Salvador, and 2026 keeps the counter it already had.
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { validateCde } from "../../src/worker/domain/schema";
 import { Repository } from "../../src/worker/storage/repository";
 import { advancedCdeDraft } from "./support/dteFixtures";
 import { migratedDatabase } from "./support/migratedDatabase";
@@ -310,6 +311,33 @@ describe("numbers a year has already used", () => {
   });
 });
 
+// The unique index files a CDE without fecEmi under an empty year, so none may be stored.
+describe("a CDE always has a fecEmi", () => {
+  const withFecEmi = (fecEmi: unknown) => {
+    const draft = advancedCdeDraft() as Record<string, unknown>;
+    return { ...draft, identificacion: { ...draft.identificacion as object, fecEmi } };
+  };
+
+  it.each([undefined, null, "", "2027"])("does not take %j from an advanced draft", async (fecEmi) => {
+    const { database } = databaseAt(813);
+    const bench = await issuanceBench(database);
+    setClock("2027-01-04T15:00:00.000Z");
+    const issued = await issueThroughRoute(bench, "/api/test/dte/advanced", { draft: withFecEmi(fecEmi) });
+    expect(identification(issued)).toMatchObject({ fecEmi: "2027-01-04" });
+  });
+
+  it.each([undefined, null, "", "2027"])("fails the schema every issuing path validates against with %j", async (fecEmi) => {
+    const { database } = databaseAt(813);
+    const bench = await issuanceBench(database);
+    const issued = await issueThroughRoute(bench, "/api/test/dte", QUICK_CDE);
+    const document = JSON.parse(issued.plain_json) as { identificacion: Record<string, unknown> };
+    expect(() => validateCde(document)).not.toThrow();
+    document.identificacion.fecEmi = fecEmi;
+    if (fecEmi === undefined) delete document.identificacion.fecEmi;
+    expect(() => validateCde(document)).toThrow(/identificacion/);
+  });
+});
+
 describe("the previous Worker on the new schema", () => {
   it("keeps allocating from the 2026 counter", () => {
     const { database } = databaseAt(813);
@@ -343,5 +371,107 @@ describe("the previous Worker on the new schema", () => {
     expect(() => seedCde(database, previousWorker.next(database), "2027-11-02")).toThrow(/UNIQUE constraint failed/);
     database.prepare("UPDATE document_sequences SET next_value = 815 WHERE control_prefix = ?").run(PREFIX);
     expect(() => seedCde(database, previousWorker.next(database), "2027-11-02")).not.toThrow();
+  });
+});
+
+// Both Workers draw from the same 2027 numbers but from different counters, so a number
+// can be used after the other counter stopped on it, or after a gift reserved it.
+describe("redeploying after a late rollback", () => {
+  // The 2027 series stands at 302, the 2026 counter was raised to 302, and the previous
+  // Worker issued 302 to 305 dated in 2027.
+  async function rolledBack() {
+    const { database, repository } = databaseAt(302);
+    seedCounter(database, SERIES_2027, 302);
+    seedCde(database, 301, "2027-11-01");
+    for (let i = 0; i < 4; i += 1) seedCde(database, previousWorker.next(database), "2027-11-02");
+    setClock("2027-11-20T15:00:00.000Z");
+    return { database, repository, bench: await issuanceBench(database) };
+  }
+
+  it("issues the first Wompi gift past the numbers used meanwhile", async () => {
+    const { database, bench } = await rolledBack();
+    seedWompiEvent(database, "a", "2027-11-20T08:00:00-06:00");
+    const issued = await bench.pipeline.processWompiEvent("a");
+    expect(issued).toMatchObject({ status: "ACCEPTED", numero_control: controlNumber(306) });
+    expect(counters(database)).toEqual({ [PREFIX]: 306, [SERIES_2027]: 307 });
+  });
+
+  it("issues the first quick CDE past them", async () => {
+    const { bench } = await rolledBack();
+    expect(await issueThroughRoute(bench, "/api/test/dte", QUICK_CDE))
+      .toMatchObject({ status: "ACCEPTED", numero_control: controlNumber(306) });
+  });
+
+  it("numbers the first correction past them", async () => {
+    const { database, bench } = await rolledBack();
+    const issued = await issueThroughRoute(bench, "/api/test/dte", QUICK_CDE);
+    rejectDocument(database, issued.id);
+    seedCde(database, 307, "2027-11-20");
+    expect(await correctRejectedDocument(bench, issued.id)).toMatchObject({ numero_control: controlNumber(308) });
+  });
+
+  it("gives a new number to a gift whose reserved one was used by another CDE", async () => {
+    const { database, repository, bench } = await rolledBack();
+    seedWompiEvent(database, "a", "2027-11-20T08:00:00-06:00");
+    const lost = await repository.reserveWompiDocumentIdentifiers("a", "00", PREFIX, "2027-11-20");
+    seedCde(database, lost.sequence, "2027-11-20");
+
+    const issued = await bench.pipeline.processWompiEvent("a");
+
+    expect(issued).toMatchObject({ status: "ACCEPTED", numero_control: controlNumber(lost.sequence + 1) });
+    expect(issued!.codigo_generacion).not.toBe(lost.codigoGeneracion);
+  });
+
+  it("gives it through the panel's correction too", async () => {
+    const { database, repository, bench } = await rolledBack();
+    seedWompiEvent(database, "a", "2027-11-20T08:00:00-06:00");
+    const lost = await repository.reserveWompiDocumentIdentifiers("a", "00", PREFIX, "2027-11-20");
+    seedCde(database, lost.sequence, "2027-11-20");
+    expect(await correctFailedWompiEvent(bench, "a"))
+      .toMatchObject({ status: "ACCEPTED", numero_control: controlNumber(lost.sequence + 1) });
+  });
+
+  it("rescues a gift the previous Worker reserved after the 2027 series used its number", async () => {
+    const { database } = databaseAt(5);
+    const bench = await issuanceBench(database);
+    setClock("2027-01-04T15:00:00.000Z");
+    seedWompiEvent(database, "a", "2027-01-02T10:00:00-06:00");
+    expect(previousWorker.reserve(database, "a")).toMatchObject({ control_sequence: 5 });
+    for (let i = 0; i < 5; i += 1) await issueThroughRoute(bench, "/api/test/dte", QUICK_CDE);
+
+    expect(await bench.pipeline.processWompiEvent("a"))
+      .toMatchObject({ status: "ACCEPTED", numero_control: controlNumber(6) });
+  });
+
+  // A correction is never retried on its own reservation: it ends FAILED, unsent, and the
+  // operator's next one reserves again.
+  it("lets a correction that lost its number be submitted again", async () => {
+    const { database, repository, bench } = await rolledBack();
+    const issued = await issueThroughRoute(bench, "/api/test/dte", QUICK_CDE);
+    rejectDocument(database, issued.id);
+    const reserve = Repository.prototype.reserveFiscalCorrectionDocumentIdentifiers;
+    vi.spyOn(Repository.prototype, "reserveFiscalCorrectionDocumentIdentifiers")
+      .mockImplementationOnce(async function (this: Repository, input) {
+        const reserved = await reserve.call(this, input);
+        seedCde(database, reserved!.sequence, "2027-11-20");
+        return reserved;
+      });
+    await expect(correctRejectedDocument(bench, issued.id)).rejects.toThrow();
+    expect(database.prepare("SELECT status, mh_dispatch_started_at FROM fiscal_corrections").all())
+      .toEqual([{ status: "FAILED", mh_dispatch_started_at: null }]);
+    expect(await repository.getDteDocument(issued.id))
+      .toMatchObject({ status: "REJECTED", numero_control: controlNumber(306), fiscal_operation_claim_id: null });
+    expect(await correctRejectedDocument(bench, issued.id)).toMatchObject({ numero_control: controlNumber(308) });
+  });
+
+  it("keeps a reservation whose number was only used in another year or ambiente, or by its own CDE", async () => {
+    const { database, repository, bench } = await rolledBack();
+    seedWompiEvent(database, "a", "2027-11-20T08:00:00-06:00");
+    const reserved = await repository.reserveWompiDocumentIdentifiers("a", "00", PREFIX, "2027-11-20");
+    seedCde(database, reserved.sequence, "2026-11-20");
+    seedCde(database, reserved.sequence, "2027-11-20", { environment: "01" });
+    expect(await repository.reserveWompiDocumentIdentifiers("a", "00", PREFIX, "2027-11-20")).toEqual(reserved);
+    await bench.pipeline.processWompiEvent("a");
+    expect(await repository.reserveWompiDocumentIdentifiers("a", "00", PREFIX, "2027-11-20")).toEqual(reserved);
   });
 });

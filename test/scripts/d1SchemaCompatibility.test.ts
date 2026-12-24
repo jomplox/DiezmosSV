@@ -1444,6 +1444,25 @@ describe("legacy Wompi issuance migration compatibility", () => {
     after.close();
   });
 
+  it.each([
+    ["trg_control_series_skip_used", "TRIGGER"],
+    ["uq_dte_documents_control_year", "INDEX"]
+  ])("refuses a database at 0053 whose %s is missing or altered", async (name, kind) => {
+    const { migrateSchemaCompatibility } = await loadCompatibility();
+    const database = databaseThrough("0053");
+    const { sql } = database.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").get(name) as { sql: string };
+    await runCompatibility(database, migrateSchemaCompatibility);
+
+    database.exec(`DROP ${kind} ${name}`);
+    await expect(runCompatibility(database, migrateSchemaCompatibility))
+      .rejects.toThrow("D1 schema compatibility mismatch");
+
+    database.exec(sql.replace("'$.identificacion.fecEmi'", "'$.identificacion.horEmi'"));
+    await expect(runCompatibility(database, migrateSchemaCompatibility))
+      .rejects.toThrow("D1 schema compatibility mismatch");
+    database.close();
+  });
+
   it("rejects duplicate reservation keys rather than choosing or rewriting a row", async () => {
     const { migrateSchemaCompatibility } = await loadCompatibility();
     const database = databaseThrough("0022");

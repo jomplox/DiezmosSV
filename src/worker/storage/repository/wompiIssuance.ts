@@ -27,6 +27,7 @@ import {
   normalizeControlPrefix,
   numeroControl
 } from "../../utils/ids";
+import { openControlSeries } from "./dteDocuments";
 import type { Repository } from "../repository";
 
 type WompiHost = Pick<
@@ -831,10 +832,11 @@ export async function reserveWompiDocumentIdentifiers(
   }
 
   const existing = wompiDocumentIdentifiersForPrefix(event, normalizedPrefix);
-  if (existing) {
+  if (existing && !(await releaseLostWompiReservation(db, wompiEventId, existing.numeroControl, fecEmi))) {
     return existing;
   }
 
+  await openControlSeries(db, environment, seriesKey);
   await db
     .prepare(
 `UPDATE wompi_events
@@ -858,6 +860,38 @@ export async function reserveWompiDocumentIdentifiers(
     throw new Error("No se pudo reservar los identificadores del documento Wompi");
   }
   return reserved;
+}
+
+// A reservation is kept for good, except when another CDE of the same year already carries
+// its number: this event could then never be issued. Its own CDE does not exist yet, so
+// neither the number nor the generation code was ever signed or sent.
+async function releaseLostWompiReservation(
+  db: D1Database,
+  wompiEventId: string,
+  numeroControl: string,
+  fecEmi: string
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+`UPDATE wompi_events
+         SET control_prefix = NULL,
+             control_sequence = NULL,
+             reserved_numero_control = NULL,
+             reserved_codigo_generacion = NULL
+         WHERE id = ?
+           AND reserved_numero_control = ?
+           AND created_document_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM dte_documents WHERE wompi_event_id = wompi_events.id)
+           AND EXISTS (
+             SELECT 1 FROM dte_documents
+             WHERE environment = wompi_events.environment
+               AND COALESCE(substr(json_extract(plain_json, '$.identificacion.fecEmi'), 1, 4), '') = ?
+               AND numero_control = wompi_events.reserved_numero_control
+           )`
+    )
+    .bind(wompiEventId, numeroControl, fecEmi.slice(0, 4))
+    .run();
+  return Number(result.meta?.changes ?? 0) === 1;
 }
 
 export async function markWompiIssuanceProcessing(
