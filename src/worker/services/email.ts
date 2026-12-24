@@ -200,7 +200,12 @@ export class EmailService {
     return this.sendDteEmail(record, toEmail, "dteReceipt", this.templates.dteReceipt, message, idempotencyKey, beforeProviderDispatch);
   }
 
-  async sendInvalidationNotice(record: DteDocumentRecord, toEmail: string): Promise<EmailDeliveryResult> {
+  async sendInvalidationNotice(
+    record: DteDocumentRecord,
+    toEmail: string,
+    idempotencyKey?: string,
+    beforeProviderDispatch?: () => void | Promise<void>
+  ): Promise<EmailDeliveryResult> {
     const invalidatedRecord = { ...record, status: "INVALIDATED" };
     return this.sendDteEmail(
       invalidatedRecord,
@@ -208,7 +213,8 @@ export class EmailService {
       "dteInvalidation",
       this.templates.dteInvalidation,
       renderEmailTemplate(this.templates.dteInvalidation, invalidatedRecord),
-      `dte-email:${record.id}:dteInvalidation`
+      idempotencyKey,
+      beforeProviderDispatch
     );
   }
 

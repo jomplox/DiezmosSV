@@ -159,7 +159,7 @@ versionan los subconjuntos woff2 generados.
 | **D1** | `DB` | Eventos de Wompi, documentos DTE, eventos firmados, tokens, usuarios, sesiones, bitácora de auditoría, periodos de contingencia y configuración de la aplicación. |
 | **Queues** | `ISSUANCE_QUEUE` → `diezmossv-local-issuance-example` (+ `-dlq`) | Emisión asíncrona (lotes ≤ 10, hasta 3 reintentos) para tres tipos de mensaje: un webhook aprobado de Wompi, un CDE avanzado emitido a mano y una corrección fiscal — cada uno identificado por su propio token de propiedad, y un mensaje que no lleve ninguno se rechaza de plano. Los mensajes que agotan los reintentos caen en una cola de mensajes fallidos que audita y alerta por cada uno. |
 | **R2** | `ARCHIVE` → `diezmossv-<env>-archive-example` | Bucket de la exportación mensual de retención legal (instantáneas NDJSON + manifiesto SHA-256), más los objetos del logo de marca (`branding/logo`, `branding/donor-logo`). |
-| **Cron Triggers** | `*/15 * * * *` · `0 9 1 * *` | Cada 15 min, once barridos protegidos de forma independiente: limpieza de claims vencidos de login/límite de tasa, reintento de transmisión diferida, reintento de finalización posterior a la aceptación, reintento de finalización de Wompi aceptado, barrido de eventos previos al CDE estancados, recuperación de correcciones fiscales estancadas, conciliación de webhooks no recibidos contra la API de enlaces de pago de Wompi, conciliación de callbacks no recibidos contra la API de órdenes de n1co, expiración de intentos de donación + desactivación del enlace de Wompi, y la revisión de vencimiento del certificado del firmador. Un barrido que falle nunca aborta el ciclo. Mensual (09:00 UTC del día 1): exportación de retención a R2. |
+| **Cron Triggers** | `*/15 * * * *` · `0 9 1 * *` | Cada 15 min, doce barridos protegidos de forma independiente: limpieza de claims vencidos de login/límite de tasa, reintento de transmisión diferida, reintento de finalización posterior a la aceptación, reintento de finalización de Wompi aceptado, reintento de avisos de invalidación pendientes, barrido de eventos previos al CDE estancados, recuperación de correcciones fiscales estancadas, conciliación de webhooks no recibidos contra la API de enlaces de pago de Wompi, conciliación de callbacks no recibidos contra la API de órdenes de n1co, expiración de intentos de donación + desactivación del enlace de Wompi, y la revisión de vencimiento del certificado del firmador. Un barrido que falle nunca aborta el ciclo. Mensual (09:00 UTC del día 1): exportación de retención a R2. |
 | **Activos estáticos** | `ASSETS` → `./dist/client` | Panel de administración de React servido desde el Worker con fallback de SPA. |
 
 `compatibility_date = 2026-06-02` con `nodejs_compat` habilitado para las operaciones de criptografía.
@@ -1077,7 +1077,8 @@ Usuarios, Exportar, Configuración.
   documento — con evidencia del error buscable y recuperación guiada, para que ninguna donación
   aprobada se pierda en silencio. También lista un CDE cuya transmisión lleva una hora sin un
   resultado de MH registrado; una alerta diaria lo nombra hasta que alguien lo concilie, y el Worker
-  nunca lo reenvía.
+  nunca lo reenvía. También lista, como **Aviso por revisar**, el CDE invalidado cuyo aviso al
+  donante espera a una persona.
 - **Analítica** grafica las tendencias del carril de Wompi (montos, conteos, mezcla diezmo/ofrenda)
   agrupadas en America/El_Salvador (UTC-6 fijo). Los CDE emitidos a mano (rápido/avanzado) se excluyen
   de los gráficos **por diseño** — no llevan `wompi_event_id`. Los totales de cabecera cuentan todos los

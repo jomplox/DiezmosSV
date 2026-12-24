@@ -193,8 +193,8 @@ function fromACorrection(caller: Caller): (why: string) => Partial<Record<Outcom
       ...QUIET, answer: "ack", transmissions: 1, document: claimed(claim), ...settled("REVIEW_REQUIRED", "MH_DISPATCH_UNCERTAIN", true),
       audits: [queued, started, "FISCAL_CORRECTION_REVIEW_REQUIRED by SYSTEM: Corrección fiscal requiere revisión"]
     },
-    verdictLost: { ...QUIET, answer: "retry", transmissions: 1, document: claimed(OTHER_CLAIM), ...running(true), logs: ["unknown"] },
-    markLost: { ...QUIET, answer: "retry", transmissions: 0, document: claimed(OTHER_CLAIM), ...running(false), logs: ["unknown"] },
+    verdictLost: { ...QUIET, answer: "retry", transmissions: 1, document: claimed(OTHER_CLAIM), ...running(true), logs: ["fiscal_correction_message_failed"] },
+    markLost: { ...QUIET, answer: "retry", transmissions: 0, document: claimed(OTHER_CLAIM), ...running(false), logs: ["fiscal_correction_message_failed"] },
     markFails: {
       ...QUIET, answer: "ack", transmissions: 0, document: ofCde ? PENDING_ROW : claimed(claim),
       ...settled("FAILED", "FISCAL_CORRECTION_FAILED", false),
@@ -202,7 +202,7 @@ function fromACorrection(caller: Caller): (why: string) => Partial<Record<Outcom
     },
     // The other two take the CDE before the dispatch, so they have no claim of its own to lose.
     ...(caller === "Wompi correction, no CDE yet" && {
-      claimLost: { ...QUIET, answer: "retry", transmissions: 0, document: claimed(OTHER_CLAIM), ...running(false), logs: ["unknown"] },
+      claimLost: { ...QUIET, answer: "retry", transmissions: 0, document: claimed(OTHER_CLAIM), ...running(false), logs: ["fiscal_correction_message_failed"] },
       claimFails: {
         ...QUIET, answer: "ack", transmissions: 0, ...settled("FAILED", "FISCAL_CORRECTION_FAILED", false),
         audits: [queued, started, "FISCAL_CORRECTION_FAILED by SYSTEM: Corrección fiscal fallida"]

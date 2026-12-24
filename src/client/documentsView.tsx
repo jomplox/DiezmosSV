@@ -140,9 +140,10 @@ export function Stats({
         document.receipt_email_requires_review === 1
       )
   ).length;
+  const noticeAttentionCount = documents.filter((document) => document.invalidation_notice_review).length;
   const failureAttentionCount = onlyFailed
     ? documents.length + preCdeFailureCount
-    : (counts.FAILED ?? 0) + (counts.REJECTED ?? 0) + receiptAttentionCount + preCdeFailureCount;
+    : (counts.FAILED ?? 0) + (counts.REJECTED ?? 0) + receiptAttentionCount + noticeAttentionCount + preCdeFailureCount;
   const fallidos = <Metric label="Fallos y rechazos" value={failureAttentionCount} tone="bad" />;
   if (onlyFailed) {
     return (
@@ -226,6 +227,9 @@ export function DocumentTable({
                         : "Correo fallido"}
                     </span>
                   )}
+                  {document.invalidation_notice_review && (
+                    <span className="receipt-email-failure">Aviso por revisar</span>
+                  )}
                   {showCorrectionAttention && isCorrectionReconciliationDocument(document) && (
                     <span className="receipt-email-failure">Corrección por conciliar</span>
                   )}
@@ -281,6 +285,12 @@ export function StackedCell({ primary, secondary }: { primary: string; secondary
     </span>
   );
 }
+
+const INVALIDATION_NOTICE_GUIDANCE = {
+  UNKNOWN: "No se pudo confirmar si el aviso llegó al donante. Revise la entrega con el proveedor de correo antes de enviarlo otra vez.",
+  NOT_DELIVERED: "El aviso no pudo entregarse a ese correo. Avise al donante por otro medio.",
+  NOT_SENT: "El aviso no pudo enviarse en 24 horas y el sistema dejó de intentarlo. Envíelo una sola vez."
+};
 
 export function DetailPanel({
   selected,
@@ -404,6 +414,17 @@ export function DetailPanel({
           <div>
             <strong>Completando el comprobante aceptado</strong>
             <span>El envío definitivo y la trazabilidad local se reintentan automáticamente.</span>
+          </div>
+        </div>
+      )}
+      {selected.invalidation_notice_review && (
+        <div className="legal-box expired" role="alert">
+          <AlertTriangle size={17} />
+          <div>
+            <strong>Aviso de invalidación pendiente de revisión</strong>
+            <span>{INVALIDATION_NOTICE_GUIDANCE[selected.invalidation_notice_review]}</span>
+            <small>El sistema ya no lo enviará. Reenviar correo manda el comprobante, no este aviso.</small>
+            <small>Esta señal se quita cuando soporte registra el aviso como enviado.</small>
           </div>
         </div>
       )}

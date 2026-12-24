@@ -44,7 +44,7 @@ import {
   validateDraftIntentInput,
   validateIntentInput
 } from "./services/donations";
-import { emailDeliveryAuditEvidence, EmailService, receiptEmailType } from "./services/email";
+import { EmailService, receiptEmailType } from "./services/email";
 import {
   EMAIL_REPLY_TO_SETTING_KEY,
   EMAIL_SENDER_NAME_SETTING_KEY,
@@ -77,6 +77,7 @@ import { processStripeWebhookEvent } from "./services/stripeWebhook";
 import { deliverNextStripeAcknowledgment } from "./services/stripeAcknowledgment";
 import { adoptLegacyStripeSubscription, StripeLegacyAdoptionError } from "./services/stripeLegacyAdoption";
 import { logWorkerError } from "./services/observability";
+import { retryInvalidationNotices, sendInvalidationNotice } from "./services/invalidationNotice";
 import { deliverReceipt } from "./services/receiptDelivery";
 import { stagingSmokeRunId } from "./services/stagingSmoke";
 import {
@@ -772,6 +773,11 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
     await pipeline.retryAcceptedWompiFinalizations();
   } catch (error) {
     logWorkerError(env, "accepted_wompi_finalization_retry_failed", error);
+  }
+  try {
+    await retryInvalidationNotices(env, repo);
+  } catch (error) {
+    logWorkerError(env, "invalidation_notice_retry_failed", error);
   }
   try {
     await pipeline.sweepStalledWompiEvents();
@@ -5472,61 +5478,10 @@ async function handleDocumentRoute(
     if (!completed) {
       throw new Error("La invalidación no pudo completar atómicamente su evento y documento");
     }
-    let emailSent = false;
-    let emailError: string | undefined;
-    if (result.accepted) {
-      const invalidatedDocument = (await repo.getDteDocument(document.id)) ?? { ...document, status: "INVALIDATED" };
-      if (invalidatedDocument.donor_email) {
-        try {
-          const templates = parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
-          const branding = await loadEmailBranding(repo, env);
-          const emailResponse = await new EmailService(env, templates, branding).sendInvalidationNotice(invalidatedDocument, invalidatedDocument.donor_email);
-          await repo.recordEmailDelivery({
-            documentId: document.id,
-            toEmail: invalidatedDocument.donor_email,
-            status: "SENT",
-            providerResponse: emailResponse.providerResponse,
-            emailType: emailResponse.emailType,
-            documentStatusAtSend: emailResponse.documentStatusAtSend,
-            templateVersion: emailResponse.templateVersion,
-            pdfRendererVersion: emailResponse.pdfRendererVersion,
-            pdfSha256: emailResponse.pdfSha256,
-            dteJsonSha256: emailResponse.dteJsonSha256,
-            providerDeliveryId: emailResponse.providerDeliveryId
-          });
-          await repo.createAudit({
-            actorType: "USER",
-            actorId: actor.id,
-            action: "EMAIL_INVALIDATION_SENT",
-            entityType: "dte_document",
-            entityId: document.id,
-            summary: "Aviso de invalidación enviado al correo registrado.",
-            metadata: emailDeliveryAuditEvidence(emailResponse)
-          });
-          emailSent = true;
-        } catch (error) {
-          emailError = "No se pudo enviar el aviso de invalidación.";
-          await repo.recordEmailDelivery({
-            documentId: document.id,
-            toEmail: invalidatedDocument.donor_email,
-            status: "FAILED",
-            providerResponse: { code: "EMAIL_INVALIDATION_SEND_FAILED" },
-            emailType: "dteInvalidation",
-            documentStatusAtSend: invalidatedDocument.status
-          });
-          await repo.createAudit({
-            actorType: "USER",
-            actorId: actor.id,
-            action: "EMAIL_INVALIDATION_FAILED",
-            entityType: "dte_document",
-            entityId: document.id,
-            summary: emailError,
-            metadata: { failureCode: "EMAIL_INVALIDATION_SEND_FAILED" }
-          });
-        }
-      }
-    }
-    const responseBody = { accepted: result.accepted, eventId, deadline, result, emailSent, ...(emailError ? { emailError } : {}) };
+    const notice: { emailSent: boolean; emailError?: string } = result.accepted
+      ? await sendInvalidationNotice(env, repo, { documentId: document.id, claim: completed.notice, actorId: actor.id })
+      : { emailSent: false };
+    const responseBody = { accepted: result.accepted, eventId, deadline, result, ...notice };
     if (!result.accepted) {
       return jsonResponse(
         {
