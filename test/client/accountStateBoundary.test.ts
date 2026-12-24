@@ -21,7 +21,6 @@ describe("authenticated account state boundary", () => {
       "setEmailTemplates(null)",
       "setAdvancedDteOpen(false)",
       "setBackups([])",
-      "setAnalytics(null)",
       "setStripeStatementPreview(null)"
     ]) {
       expect(appSource).toContain(reset);

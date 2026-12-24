@@ -13,18 +13,6 @@ describe("Analítica navigation and wiring", () => {
     // No minRole => VIEWER (read-only), like documents/audit.
     expect(appSource).not.toContain('{ id: "analytics", label: "Analítica", icon: LineChart, minRole');
   });
-
-  it("mounts the extracted AnalyticsView and fetches the analytics endpoint", () => {
-    expect(appSource).toContain("import { AnalyticsView } from \"./analyticsView\"");
-    expect(appSource).toContain('view === "analytics"');
-    expect(appSource).toContain("/api/analytics?");
-  });
-
-  it("defaults the ambiente selector to the active emission environment", () => {
-    // The view opens by loading the active emission environment for its default selector.
-    expect(appSource).toContain('accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment"');
-    expect(appSource).toContain("setAnalyticsEnvironment");
-  });
 });
 
 describe("Analítica view contract (usted-form Spanish)", () => {

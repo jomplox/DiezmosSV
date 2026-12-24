@@ -239,6 +239,34 @@ async function openView(page: Page, name: string): Promise<void> {
   await expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible();
 }
 
+// The routes a second owner needs to sign in after the first one signs out.
+async function answerAccountSwitch(route: Route, url: URL): Promise<boolean> {
+  if (url.pathname === "/api/auth/logout") {
+    await fulfillJson(route, {});
+    return true;
+  }
+  if (url.pathname === "/api/auth/bootstrap-status") {
+    await fulfillJson(route, { bootstrapAvailable: false });
+    return true;
+  }
+  if (url.pathname === "/api/auth/login") {
+    await fulfillJson(route, {
+      user: { ...OWNER, id: "next-ui-coverage-owner", email: "next-owner@example.org" },
+      token: "next-ui-coverage-token"
+    });
+    return true;
+  }
+  return false;
+}
+
+async function switchAccount(page: Page): Promise<void> {
+  await page.getByTitle("Cerrar sesión").click();
+  await page.getByLabel("Correo").fill("next-owner@example.org");
+  await page.getByLabel("Contraseña").fill("next-owner-password");
+  await page.getByRole("button", { name: "Continuar" }).click();
+  await expect(page.getByRole("heading", { name: "Documentos", exact: true })).toBeVisible();
+}
+
 test("covers every owner navigation surface with accessible filters and no app runtime errors", async ({ page }) => {
   const runtimeErrors: string[] = [];
   page.on("pageerror", (error) => runtimeErrors.push(error.message));
@@ -462,6 +490,138 @@ test("tells the operator in Analítica what is pending and which environment is 
   await openView(page, "Analítica");
   await expect(pendingStrip).toContainText("Sin fallos pendientes. Todo en orden.");
   await expect(pendingStrip.getByRole("button")).toHaveCount(0);
+});
+
+test("opens Analítica on the test environment when the active one cannot be read", async ({ page }) => {
+  const environments: Array<string | null> = [];
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/emission-environment") {
+      await fulfillJson(route, { error: "unavailable" }, 503);
+      return true;
+    }
+    if (url.pathname === "/api/analytics") environments.push(url.searchParams.get("environment"));
+    return false;
+  });
+  await openView(page, "Analítica");
+  await expect.poll(() => environments).toEqual(["00"]);
+});
+
+test("opens Analítica on the active environment", async ({ page }) => {
+  const environments: Array<string | null> = [];
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/emission-environment") {
+      await fulfillJson(route, {
+        emissionEnvironment: { environment: "01", source: "deployment_default", appEnv: "production", locked: true, allowedEnvironments: ["01"] }
+      });
+      return true;
+    }
+    if (url.pathname === "/api/analytics") environments.push(url.searchParams.get("environment"));
+    return false;
+  });
+  await openView(page, "Analítica");
+  await expect(page.getByLabel("Ambiente")).toHaveValue("01");
+  await expect.poll(() => environments).toEqual(["01"]);
+});
+
+test("drops an Analítica answer that arrives after the period changed", async ({ page }) => {
+  let releaseFirst = () => {};
+  const firstAnswer = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let firstAsked = false;
+  let answered = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/analytics") return false;
+    const first = url.searchParams.get("from") === "2026-06-01";
+    if (first) {
+      firstAsked = true;
+      await firstAnswer;
+    }
+    const data = analyticsWithData();
+    await fulfillJson(route, { analytics: { ...data, summary: { ...data.summary, count: first ? 111 : 222 } } });
+    answered += 1;
+    return true;
+  });
+  const gifts = page.locator(".analytics-kpis > div", { has: page.getByText("Donaciones", { exact: true }) });
+  try {
+    await openView(page, "Analítica");
+    await expect.poll(() => firstAsked).toBe(true);
+    await page.getByLabel("Período").selectOption("anio");
+    await expect(gifts.locator("dd").first()).toHaveText("222");
+    const late = page.waitForResponse((response) => response.url().includes("from=2026-06-01"));
+    releaseFirst();
+    await (await late).finished();
+    await expect.poll(() => answered).toBe(2);
+    // Give a late answer the frames it would need to reach the screen.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await expect(gifts.locator("dd").first()).toHaveText("222");
+  } finally {
+    releaseFirst();
+  }
+});
+
+test("clears the Analítica figures and says why when a period cannot be read", async ({ page }) => {
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/analytics") return false;
+    if (url.searchParams.get("from") === "2026-06-01") await fulfillJson(route, { analytics: analyticsWithData() });
+    else await fulfillJson(route, { error: "Fallo de prueba" }, 500);
+    return true;
+  });
+  await openView(page, "Analítica");
+  await expect(page.locator(".analytics-kpis")).toBeVisible();
+  await page.getByLabel("Período").selectOption("anio");
+  await expect(page.locator(".toast")).toContainText("Fallo de prueba");
+  await expect(page.locator(".analytics-kpis")).toHaveCount(0);
+});
+
+test("keeps the Analítica filters between sections and forgets them with the account", async ({ page }) => {
+  let secondAccount = false;
+  let releaseNext = () => {};
+  const nextAnswers = new Promise<void>((resolve) => { releaseNext = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (await answerAccountSwitch(route, url)) return true;
+    const attention = url.pathname === "/api/documents" && url.searchParams.get("attention") === "failures";
+    if (secondAccount && (attention || url.pathname === "/api/analytics")) await nextAnswers;
+    if (attention) {
+      await fulfillJson(route, { documents: [{ id: "dte_failed_1" }], hasMore: false, nextCursor: null, limit: 50 });
+      return true;
+    }
+    if (url.pathname === "/api/analytics") {
+      await fulfillJson(route, { analytics: analyticsWithData() });
+      return true;
+    }
+    return false;
+  });
+  const strip = page.getByRole("region", { name: "Pendientes de operación" });
+  const giftType = page.getByRole("group", { name: "Filtrar por tipo de donación" });
+  try {
+    await openView(page, "Analítica");
+    await page.getByLabel("Período").selectOption("personalizado");
+    await page.getByLabel("Desde").fill("2026-07-15");
+    await page.getByLabel("Ambiente").selectOption("01");
+    await giftType.getByRole("button", { name: "Diezmo" }).click();
+    await expect(strip).toContainText("1 CDE con fallo");
+
+    await openView(page, "Auditoría");
+    await openView(page, "Analítica");
+    await expect(page.getByLabel("Período")).toHaveValue("personalizado");
+    await expect(page.getByLabel("Desde")).toHaveValue("2026-07-15");
+    await expect(page.getByLabel("Ambiente")).toHaveValue("01");
+    await expect(giftType.getByRole("button", { name: "Diezmo" })).toHaveAttribute("aria-pressed", "true");
+
+    secondAccount = true;
+    await switchAccount(page);
+    await openView(page, "Analítica");
+    await expect(page.getByText("Cargando analítica…")).toBeVisible();
+    await expect(strip).toHaveCount(0);
+    await expect(page.getByLabel("Período")).toHaveValue("trimestre");
+    await expect(page.getByLabel("Ambiente")).toHaveValue("00");
+    releaseNext();
+    await expect(strip).toContainText("1 CDE con fallo");
+    await expect(giftType.getByRole("button", { name: "Todos" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByLabel("Período").selectOption("personalizado");
+    await expect(page.getByLabel("Desde")).not.toHaveValue("2026-07-15");
+  } finally {
+    releaseNext();
+  }
 });
 
 test("shows donor names in Analítica only when the API sends donor detail", async ({ page }) => {
