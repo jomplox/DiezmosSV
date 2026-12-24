@@ -153,9 +153,9 @@ import {
   discardUnsentEmailDelivery as discardUnsentEmailDeliveryRepository,
   finalizeOperationalAlertDelivery as finalizeOperationalAlertDeliveryRepository,
   getLatestReceiptEmailDelivery as getLatestReceiptEmailDeliveryRepository,
+  listOwedInvalidationNotices as listOwedInvalidationNoticesRepository,
   markEmailDeliveryDispatchStarted as markEmailDeliveryDispatchStartedRepository,
   markOperationalAlertDispatchStarted as markOperationalAlertDispatchStartedRepository,
-  recordEmailDelivery as recordEmailDeliveryRepository,
   type EmailDeliveryOutcomeClass,
   type ManualEmailDeliveryClaim,
   type OperationalAlertDeliveryClaim,
@@ -1446,7 +1446,7 @@ export class Repository {
     acceptedAt: string | null;
     actorId: string;
     raw: unknown;
-  }): Promise<boolean> {
+  }): ReturnType<typeof completeDocumentInvalidationRepository> {
     return completeDocumentInvalidationRepository(this.db, input);
   }
 
@@ -1621,22 +1621,6 @@ export class Repository {
     return listDteEventsByTypeRepository(this.db, eventType, limit);
   }
 
-  async recordEmailDelivery(input: {
-    documentId: string;
-    toEmail: string;
-    status: "SENT" | "FAILED";
-    providerResponse?: unknown;
-    emailType?: string | null;
-    documentStatusAtSend?: string | null;
-    templateVersion?: string | null;
-    pdfRendererVersion?: string | null;
-    pdfSha256?: string | null;
-    dteJsonSha256?: string | null;
-    providerDeliveryId?: string | null;
-  }): Promise<void> {
-    return recordEmailDeliveryRepository(this.db, input);
-  }
-
   // Claim one receipt type before contacting the external provider. A current
   // PENDING claim and SENT evidence both block a competing delivery. Only a FAILED
   // outcome explicitly proven retry-safe, or a stale pre-dispatch PENDING claim,
@@ -1663,6 +1647,12 @@ export class Repository {
     resendRequestId: string;
   }): Promise<ManualEmailDeliveryClaim> {
     return claimManualEmailDeliveryRepository(this.db, input);
+  }
+
+  async listOwedInvalidationNotices(
+    options: Parameters<typeof listOwedInvalidationNoticesRepository>[1]
+  ): ReturnType<typeof listOwedInvalidationNoticesRepository> {
+    return listOwedInvalidationNoticesRepository(this.db, options);
   }
 
   async markEmailDeliveryDispatchStarted(id: string, claimToken: string): Promise<boolean> {

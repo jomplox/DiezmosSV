@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { sendOperationalAlert } from "../../src/worker/services/alerts";
 import { Repository } from "../../src/worker/storage/repository";
 import type { Env } from "../../src/worker/types";
@@ -275,6 +275,31 @@ describe("operational alert dispatch", () => {
         entity_type: "dte_document"
       }
     ]]);
+  });
+
+  it("leaves no unhandled rejection when the claim and the branding both fail", async () => {
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    const d1 = new SqliteD1(db);
+    // Everything after the recipients are read.
+    d1.failOn(() => d1.statements.length > 1, { times: Infinity });
+    const env = { DB: d1.database, MOCK_EXTERNAL_SERVICES: "false" } as Env;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    onTestFinished(() => { process.off("unhandledRejection", unhandled); });
+
+    await sendOperationalAlert(env, new Repository(env.DB), {
+      kind: "DTE_FAILED",
+      title: "Fallo al emitir DTE",
+      detail: "detalle",
+      entityType: "dte_document",
+      entityId: "dte_1",
+      incidentId: "attempt_1"
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it("suppresses a second alert for the same entity and kind", async () => {

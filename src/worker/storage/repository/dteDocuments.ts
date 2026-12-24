@@ -1,6 +1,7 @@
 import type { Ambiente, DteDocumentRecord } from "../../types";
 import { nowIso } from "../../utils/dates";
 import { newId, normalizeControlPrefix } from "../../utils/ids";
+import { emailDeliveryIdempotencyKey, invalidationNoticeReview } from "./deliveries";
 
 export interface DteDocumentListPage {
   documents: DteDocumentRecord[];
@@ -340,6 +341,10 @@ export async function listDteDocuments(
           )
         )
         OR (
+          dte_documents.status = 'INVALIDATED'
+          AND ${invalidationNoticeReview("dte_documents.id")} IS NOT NULL
+        )
+        OR (
           dte_documents.status IN (
             'PENDING', 'SIGNED', 'CONTINGENCY_PENDING'
           )
@@ -423,6 +428,7 @@ export async function listDteDocuments(
            WHERE email_type IN ('dteReceipt', 'dteReceiptTransitorio')
         )
         SELECT dte_documents.*,
+               ${invalidationNoticeReview("dte_documents.id")} AS invalidation_notice_review,
                ${receiptProjection}
           FROM dte_documents
           LEFT JOIN latest_receipt
@@ -441,6 +447,7 @@ export async function listDteDocuments(
            LIMIT ?
         )
         SELECT page_documents.*,
+               ${invalidationNoticeReview("page_documents.id")} AS invalidation_notice_review,
                ${receiptProjection}
           FROM page_documents
           LEFT JOIN email_deliveries AS latest_receipt
@@ -684,6 +691,12 @@ export async function releaseDocumentInvalidationBeforeDispatch(
   return Number(results[0]?.meta?.changes ?? 0) === 1 && Number(results[1]?.meta?.changes ?? 0) === 1;
 }
 
+/**
+ * Saves MH's answer to an invalidation: the event, the CDE and the audit. An accepted one also
+ * saves the notice it owes the donor, already claimed for the caller to send. Null when this
+ * claim no longer owns the CDE; `notice` is null when the CDE has no address, or when it
+ * already had a notice, which never stops the invalidation from being saved.
+ */
 export async function completeDocumentInvalidation(
   db: D1Database,
   input: {
@@ -698,12 +711,17 @@ export async function completeDocumentInvalidation(
     actorId: string;
     raw: unknown;
   }
-): Promise<boolean> {
+): Promise<{ notice: { id: string; idempotencyKey: string; claimToken: string } | null } | null> {
   const eventStatus = input.accepted ? "ACCEPTED" : "REJECTED";
   const documentStatus = input.accepted ? "INVALIDATED" : "ACCEPTED";
   const auditAction = input.accepted ? "DTE_INVALIDATED" : "DTE_INVALIDATION_REJECTED";
   const updatedAt = nowIso();
   const auditId = `audit_invalidation_${input.eventId}`;
+  const notice = {
+    id: newId("email"),
+    idempotencyKey: await emailDeliveryIdempotencyKey(input.documentId, "dteInvalidation", "INVALIDATED"),
+    claimToken: newId("email_claim")
+  };
   const results = await db.batch([
     db
       .prepare(
@@ -782,9 +800,48 @@ export async function completeDocumentInvalidation(
         eventStatus,
         input.documentId,
         documentStatus
-      )
+      ),
+    ...(input.accepted
+      ? [
+          db
+            .prepare(
+              `INSERT INTO email_deliveries (
+                   id, document_id, to_email, status, provider_response_json,
+                   email_type, document_status_at_send, claim_attempted_at,
+                   idempotency_key, claim_token, created_at, attempt_no
+                 )
+                 SELECT ?, id, donor_email, 'PENDING', '{}', 'dteInvalidation', status, ?, ?, ?, ?,
+                        COALESCE((
+                          SELECT MAX(attempt_no) FROM email_deliveries
+                           WHERE document_id = dte_documents.id
+                        ), 0) + 1
+                   FROM dte_documents
+                  WHERE id = ? AND status = 'INVALIDATED'
+                    AND fiscal_operation_claim_id IS NULL
+                    AND donor_email <> ''
+                    AND EXISTS (
+                      SELECT 1 FROM dte_events
+                       WHERE id = ? AND document_id = dte_documents.id
+                         AND event_type = 'INVALIDACION' AND status = 'ACCEPTED'
+                    )
+                 ON CONFLICT DO NOTHING`
+            )
+            .bind(
+              notice.id,
+              updatedAt,
+              notice.idempotencyKey,
+              notice.claimToken,
+              updatedAt,
+              input.documentId,
+              input.eventId
+            )
+        ]
+      : [])
   ]);
-  return Number(results[0]?.meta?.changes ?? 0) === 1 && Number(results[1]?.meta?.changes ?? 0) === 1;
+  if (Number(results[0]?.meta?.changes ?? 0) !== 1 || Number(results[1]?.meta?.changes ?? 0) !== 1) {
+    return null;
+  }
+  return { notice: Number(results[3]?.meta?.changes ?? 0) === 1 ? notice : null };
 }
 
 export async function completeDocumentTransmission(
