@@ -21,7 +21,7 @@ describe("dollar amounts on screen carry thousands separators", () => {
   });
 
   it("formats the amount on the /donar thank-you screen", () => {
-    expect(read("src/client/donarPage.tsx")).toContain("Monto: {formatUsdAmount(monto)}");
+    expect(read("src/client/donarPage.tsx")).toContain("Monto: {formatUsdAmount(gift.amount)}");
   });
 
   it("formats the Stripe acknowledgment net amount", () => {
