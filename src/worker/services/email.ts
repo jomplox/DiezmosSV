@@ -1,3 +1,4 @@
+import { isTransmissionDeferred } from "../../shared/documentActions";
 import { isMockMode } from "../config";
 import type { DteDocumentRecord, Env } from "../types";
 import { bytesToBase64, sha256Hex, utf8Bytes } from "../utils/encoding";
@@ -25,7 +26,7 @@ export interface StripeAcknowledgmentDeliveryResult {
 
 /** Which receipt a CDE gets now: "en trámite" while its transmission is deferred, else the final one. */
 export function receiptEmailType(document: DteDocumentRecord): "dteReceipt" | "dteReceiptTransitorio" {
-  return document.status === "SIGNED" && document.transmission_deferred_at ? "dteReceiptTransitorio" : "dteReceipt";
+  return isTransmissionDeferred(document) ? "dteReceiptTransitorio" : "dteReceipt";
 }
 
 export function emailDeliveryAuditEvidence(

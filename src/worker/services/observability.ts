@@ -117,6 +117,7 @@ const ERROR_EVENTS = new Set([
   "stripe_checkout_claim_cleanup_retry",
   "stripe_checkout_create_failed",
   "stripe_checkout_finalize_deferred",
+  "stripe_checkout_lookup_failed",
   "stripe_legacy_adoption_audit_failed",
   "stripe_legacy_adoption_provider_failed",
   "stripe_portal_capability_store_failed",

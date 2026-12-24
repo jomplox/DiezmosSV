@@ -404,12 +404,12 @@ export function CredentialsSection({
       stripeOrganizationLatestServerRef.current = settings.configuration;
       const resolved = resolveStripeOrganizationHydration(settings.configuration, stripeOrganizationPendingWriteRef.current, Date.now());
       stripeOrganizationPendingWriteRef.current = resolved.pendingWrite;
-      const baseline = refresh.baseline ?? stripeOrganizationBaselineRef.current;
+      // Before the first answer the fields start empty, so anything in them was typed.
+      const baseline = refresh.baseline ?? stripeOrganizationBaselineRef.current
+        ?? stripeOrganizationFromCredentialInput(emptyCredentialInput("test"));
       setCredentialInput((current) => {
         const currentOrganization = stripeOrganizationFromCredentialInput(current);
-        const reconciled = baseline
-          ? reconcileStripeOrganizationDraft(currentOrganization, baseline, resolved.configuration)
-          : resolved.configuration;
+        const reconciled = reconcileStripeOrganizationDraft(currentOrganization, baseline, resolved.configuration);
         return {
           ...current,
           ...stripeOrganizationCredentialInput(reconciled)
