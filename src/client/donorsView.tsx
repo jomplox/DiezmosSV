@@ -61,6 +61,8 @@ export function DonorsView(props: DonorsViewProps) {
   const [filterError, setFilterError] = useState("");
   const [refreshVersion, setRefreshVersion] = useState(0);
   const requestVersion = useRef(0);
+  // The filters and environment the donors on screen were found with.
+  const shownFor = useRef("");
   const loadPageRef = useRef(props.loadPage);
   const onErrorRef = useRef(props.onError);
   loadPageRef.current = props.loadPage;
@@ -85,11 +87,13 @@ export function DonorsView(props: DonorsViewProps) {
     }
     const version = requestVersion.current + 1;
     requestVersion.current = version;
+    const askedFor = JSON.stringify([applied, props.environment]);
     setLoading(true);
     setFilterError("");
     void loadPageRef.current(query.params)
       .then((nextPage) => {
         if (requestVersion.current !== version) return;
+        shownFor.current = askedFor;
         setPage(nextPage);
         setSelectedKey((current) =>
           current && nextPage.donors.some((donor) => donor.key === current)
@@ -99,8 +103,10 @@ export function DonorsView(props: DonorsViewProps) {
       })
       .catch((error) => {
         if (requestVersion.current !== version) return;
-        setPage(null);
-        setSelectedKey(null);
+        if (shownFor.current !== askedFor) {
+          setPage(null);
+          setSelectedKey(null);
+        }
         setFilterError("No se pudieron cargar los donantes. Intente de nuevo.");
         onErrorRef.current(error);
       })
@@ -134,6 +140,12 @@ export function DonorsView(props: DonorsViewProps) {
     setRefreshVersion((current) => current + 1);
   }
 
+  // Counts from the page on screen, which stays there when the page asked for fails.
+  function turnPage(step: 1 | -1) {
+    setPageIndex(shownIndex + step);
+    setRefreshVersion((current) => current + 1);
+  }
+
   function clearFilters() {
     setDraft({ ...EMPTY_FILTERS });
     setApplied({ ...EMPTY_FILTERS });
@@ -161,6 +173,7 @@ export function DonorsView(props: DonorsViewProps) {
     }
   }
 
+  const shownIndex = page ? page.offset / PAGE_SIZE : pageIndex;
   const resultStart = page && page.total > 0 ? page.offset + 1 : 0;
   const resultEnd = page ? Math.min(page.offset + page.donors.length, page.total) : 0;
 
@@ -364,15 +377,15 @@ export function DonorsView(props: DonorsViewProps) {
             <div>
               <button
                 type="button"
-                disabled={loading || pageIndex === 0}
-                onClick={() => setPageIndex((current) => Math.max(0, current - 1))}
+                disabled={loading || shownIndex === 0}
+                onClick={() => turnPage(-1)}
               >
                 Anterior
               </button>
               <button
                 type="button"
                 disabled={loading || !page?.hasMore}
-                onClick={() => setPageIndex((current) => current + 1)}
+                onClick={() => turnPage(1)}
               >
                 Siguiente
               </button>

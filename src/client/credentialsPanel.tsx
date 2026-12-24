@@ -113,7 +113,9 @@ export function CredentialsPanel({
   emailSender,
   emailSenderDraft,
   emailReplyToDraft,
+  wompiNotifications,
   wompiNotificationsDraft,
+  alertEmail,
   alertEmailDraft,
   branding,
   request,
@@ -158,7 +160,9 @@ export function CredentialsPanel({
   emailSender: EmailSenderState | null;
   emailSenderDraft: string;
   emailReplyToDraft: string;
+  wompiNotifications: WompiNotificationSettings | null;
   wompiNotificationsDraft: WompiNotificationSettings;
+  alertEmail: string | null;
   alertEmailDraft: string;
   branding: Branding;
   request: AdminRequest;
@@ -550,7 +554,7 @@ export function CredentialsPanel({
                     <button
                       className="primary span-2"
                       type="button"
-                      disabled={wompiNotificationsBusy}
+                      disabled={!wompiNotifications || wompiNotificationsBusy}
                       onClick={() => void onWompiNotificationsSubmit()}
                     >
                       {wompiNotificationsBusy ? "Guardando" : "Guardar notificaciones de Wompi"}
@@ -846,7 +850,7 @@ export function CredentialsPanel({
                       <button
                         className="primary"
                         type="button"
-                        disabled={alertEmailBusy}
+                        disabled={alertEmail === null || alertEmailBusy}
                         onClick={() => void onAlertEmailSubmit()}
                       >
                         {alertEmailBusy ? "Guardando" : "Guardar correos de alertas"}

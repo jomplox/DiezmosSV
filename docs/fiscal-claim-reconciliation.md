@@ -7,7 +7,7 @@ The application shows **Resultado fiscal pendiente de conciliación**, the opera
 ## Evidence first
 
 1. Record the document id, `codigo_generacion`, `numero_control`, status, `fiscal_operation_claim_id`, `fiscal_operation_claimed_at`, `fiscal_operation_kind`, and `fiscal_operation_event_id`. Do not copy donor data into the incident.
-2. For `INVALIDATION`, verify that `fiscal_operation_event_id` names exactly one `SIGNED` `dte_events` row whose `document_id` is the document and whose `event_type` is `INVALIDACION`.
+2. For `INVALIDATION`, verify that `fiscal_operation_event_id` names exactly one `SIGNED` `dte_events` row whose `document_id` is the document and whose `event_type` is `INVALIDACION`. When it is null, see [Invalidation not sent](#invalidation-not-sent).
 3. Check that exact operation through an authoritative MH channel. A timeout, connection reset, HTTP 408/429/5xx, empty or malformed 2xx body, missing local audit, or elapsed time is not proof that MH did not process it.
 4. If the claim belongs to a fiscal correction, record its `fiscal_corrections` row too: `id`, `status`, and `mh_dispatch_started_at`. A claim id that starts with `fiscal_correction_` belongs to the correction of a payment, and the rest of it is the correction's `id`. One that starts with `fiscal_claim_` belongs to the correction of a rejected CDE, and is that row's `fiscal_claim_id`. See [Correction not sent](#correction-not-sent) when `mh_dispatch_started_at` is null.
 5. Preserve the MH case/reference and a second-person approval. Take a D1 backup and keep issuance/invalidation quiesced during the incident change.
@@ -122,6 +122,12 @@ The alert **Corrección de CDE sin enviar a Hacienda** means that a correction h
   - `SIGNED`: run the second and third statements of [Transmission NOT_RECEIVED](#transmission-not_received), where `:expected_status` is `'SIGNED'`, with `mh_dispatch_started_at IS NULL` as the reference, and send the CDE again as described there.
   - Any other status, such as `PENDING`: change nothing. Keep the claim and escalate to whoever maintains the application, with the correction's `failure_code`. **Reintentar DTE** answers 409 for a `PENDING` CDE, so a released one could not be sent, and it would leave **Fallos** and end the daily alert.
 
+### Invalidation not sent
+
+The alert **Invalidación de CDE sin enviar a Hacienda** means that an invalidation holds the claim and `fiscal_operation_event_id` is null. The Worker stores the event before it calls MH, so this invalidation sent nothing and there is nothing to ask MH. The CDE is still valid.
+
+Run the second and third statements of [Transmission NOT_RECEIVED](#transmission-not_received) with `'INVALIDATION'` in place of `'TRANSMISSION'`, where `:expected_status` is `'ACCEPTED'`, and with `fiscal_operation_event_id IS NULL` as the reference. Each must report `changes = 1`. The operator can then invalidate the CDE again, if its legal window is still open.
+
 ### Invalidation NOT_RECEIVED
 
 The atomic batch must bind the exact `fiscal_operation_event_id` and perform these ordered, mutually dependent effects:
@@ -153,6 +159,17 @@ Never clear a definitive result merely to retry. Implement a reviewed incident b
 - After accepted invalidation, send the invalidation notice exactly once through a reviewed incident action, following **Sending an invalidation notice by hand** below, and record its delivery/audit evidence. The scheduled job never sends this one: it only settles notices the Worker itself saved, with a claim token, when MH answered it directly. A rejected invalidation sends no invalidation notice.
 
 For every definitive path, verify the exact document/event terminal state, claim fields, audit, intent (when applicable), and email evidence before restoring normal operations. Never use a latest-event query, partial direct edit, or bulk claim clear.
+
+## An accepted CDE that is not finalized
+
+The alert **CDE aceptado sin terminar** means that MH accepted the CDE over an hour ago and `post_accept_finalized_at` is still null. In **Fallos** it is **Comprobante por completar**. The CDE is valid and there is nothing to ask MH. Do not send it again and do not issue another one. What is unfinished is the donation intent, the donor's receipt, or the audits.
+
+Read `post_accept_finalization_claim_id` and `post_accept_email_dispatch_started_at` of that CDE, and its `dteReceipt` rows in `email_deliveries`:
+
+- `post_accept_email_dispatch_started_at` is null: the scheduled job tries again every 15 minutes. Its error is in Workers Logs as `post_accept_finalization_failed` or `accepted_wompi_finalization_failed`. Fix the cause, and the next run finishes the CDE.
+- It is not null, and no `dteReceipt` row is `SENT` or `FAILED`: the receipt may have reached the donor, so nothing tries again. Ask the e-mail provider first, and then follow the last point of [Definitive transmission result](#definitive-transmission-result).
+
+The CDE leaves **Fallos** and the daily alert ends when it is finalized.
 
 ## Sending an invalidation notice by hand
 
