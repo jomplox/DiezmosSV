@@ -187,6 +187,7 @@ import {
   UserMutationConflictError
 } from "./storage/repository";
 import { isLedgerDay, parseLedgerCursor } from "./storage/repository/donationsLedger";
+import { DEAD_LETTER_SUMMARY } from "./storage/repository/wompiIssuance";
 import type { Ambiente, DonationIntentRecord, DteDocumentRecord, Env, IssuanceMessage, MhResponse, WompiWebhook } from "./types";
 import { addHours, cdeInvalidationDeadline, isWithinDeadline, nowIso } from "./utils/dates";
 import { base64UrlFromBytes, sha256Hex, timingSafeEqual, utf8Bytes } from "./utils/encoding";
@@ -835,46 +836,36 @@ async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: 
     }
     const documentId = message.body.advancedDocumentId;
     const wompiEventId = message.body.wompiEventId;
-    const entityType = documentId ? "dte_document" : "wompi_event";
-    const entityId = documentId ?? wompiEventId ?? "desconocido";
+    let entityType = documentId ? "dte_document" : "wompi_event";
+    let entityId = documentId ?? wompiEventId ?? "desconocido";
     let incidentId = message.body.issuanceAttemptId ?? message.id ?? entityId;
-    const summary = "Mensaje de emisión agotó sus reintentos en cola; conservado para revisión";
     if (wompiEventId) {
       const legacyMessage = !message.body.issuanceAttemptId;
       const attemptId = message.body.issuanceAttemptId ?? legacyIssuanceAttemptId(wompiEventId);
       incidentId = attemptId;
-      const current = await repo.markWompiIssuanceDeadLettered(
+      const unfinished = await repo.markWompiIssuanceDeadLettered(
         wompiEventId,
         attemptId,
         legacyMessage
       );
-      if (!current) {
+      if (!unfinished) {
         message.ack();
         continue;
       }
-      const audited = await repo.createWompiAttemptAudit({
-        wompiEventId,
-        attemptId,
-        action: "ISSUANCE_DEAD_LETTERED",
-        summary,
-        metadata: { attemptId }
-      });
-      if (!audited) {
-        message.ack();
-        continue;
-      }
+      entityType = unfinished.entity_type;
+      entityId = unfinished.entity_id;
     } else {
       await repo.createAudit({
         action: "ISSUANCE_DEAD_LETTERED",
         entityType,
         entityId,
-        summary
+        summary: DEAD_LETTER_SUMMARY
       });
     }
     await sendOperationalAlert(env, repo, {
       kind: "ISSUANCE_DEAD_LETTERED",
       title: "Mensaje de emisión agotó reintentos",
-      detail: summary,
+      detail: DEAD_LETTER_SUMMARY,
       entityType,
       entityId,
       incidentId

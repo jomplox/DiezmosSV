@@ -227,6 +227,7 @@ import {
   recordWompiIssuanceFailure as recordWompiIssuanceFailureRepository,
   releaseWompiEventIssuance as releaseWompiEventIssuanceRepository,
   reserveWompiDocumentIdentifiers as reserveWompiDocumentIdentifiersRepository,
+  type DeadLetterTarget,
   type WompiEventInsertResult
 } from "./repository/wompiIssuance";
 import {
@@ -997,7 +998,7 @@ export class Repository {
     wompiEventId: string,
     attemptId: string,
     legacyMessage = false
-  ): Promise<boolean> {
+  ): Promise<DeadLetterTarget | null> {
     return markWompiIssuanceDeadLetteredRepository(
       this.db,
       wompiEventId,

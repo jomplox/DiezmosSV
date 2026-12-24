@@ -20,3 +20,10 @@ export function redactSensitiveAuditRows(
     };
   });
 }
+
+// A CDE that is not finished and that nothing holds: no claim, no deferral. No scheduled work
+// looks at it, so once its message is dead-lettered only a person can move it on. A FAILED one is
+// not included: its failure was alerted and Fallos lists it.
+export const UNDISPATCHED_CDE = `dte_documents.status IN ('PENDING', 'SIGNED', 'CONTINGENCY_PENDING')
+              AND dte_documents.fiscal_operation_claim_id IS NULL
+              AND dte_documents.transmission_deferred_at IS NULL`;

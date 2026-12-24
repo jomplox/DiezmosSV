@@ -190,7 +190,7 @@ Cada CDE muestra una etiqueta de color con su estado:
 
 ## 6. Cuando aparece algo en Fallos
 
-La sección **Fallos** reúne dos situaciones distintas:
+La sección **Fallos** reúne varias situaciones distintas:
 
 - Una tarjeta **CDE NO CREADO** significa que el pago de Wompi sí llegó, pero el error
   ocurrió antes de crear el CDE. No es un CDE **Fallido** ni **Rechazado**: todavía no
@@ -202,6 +202,10 @@ La sección **Fallos** reúne dos situaciones distintas:
   seleccione el documento en la lista y use el panel de detalle a la derecha. Cuando el
   rechazo corresponde a datos del receptor, **Corregir y reintentar** preserva el CDE
   rechazado como evidencia y crea un nuevo intento fiscal con identificadores nuevos.
+- Un CDE **Firmado** o **Pendiente** aparece aquí cuando su mensaje agotó los reintentos
+  automáticos antes de empezar a enviarlo a Hacienda. El sistema ya no lo enviará solo. Si está
+  **Firmado**, pulse una sola vez **Reintentar DTE**; si está **Pendiente**, o si vuelve a
+  aparecer, anote el código de generación y contacte a soporte técnico.
 - Un CDE **Aceptado** también aparece aquí cuando el comprobante fiscal quedó correcto
   pero su correo falló o quedó con resultado incierto. La fila muestra **Correo fallido**
   cuando el proveedor confirmó un fallo y **Correo por revisar** cuando el sistema no

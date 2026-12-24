@@ -1,4 +1,5 @@
 import type { Ambiente, DteDocumentRecord } from "../../types";
+import { UNDISPATCHED_CDE } from "../shared";
 import { nowIso } from "../../utils/dates";
 import { newId, normalizeControlPrefix } from "../../utils/ids";
 
@@ -329,6 +330,14 @@ export async function listDteDocuments(
   if (params.attention === "failures") {
     filters.push(`(
         dte_documents.status IN ('FAILED', 'REJECTED')
+        OR (
+          ${UNDISPATCHED_CDE}
+          AND EXISTS (
+            SELECT 1 FROM audit_logs
+             WHERE audit_logs.action = 'ISSUANCE_DEAD_LETTERED'
+               AND audit_logs.entity_id = dte_documents.id
+          )
+        )
         OR (
           dte_documents.status = 'ACCEPTED'
           AND (
