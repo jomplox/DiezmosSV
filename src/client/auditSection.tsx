@@ -13,6 +13,7 @@ import {
   entityLabel,
   parseAuditContext
 } from "./displayText";
+import { createLoadOrder } from "./loadOrder";
 import type { AuditRow } from "./types";
 
 const PAGE_SIZE = 50;
@@ -30,28 +31,26 @@ export function AuditSection({ active, request, onError }: AuditSectionProps) {
   const [rows, setRows] = useState<AuditRow[]>([]);
   // Keyset cursor for the audit trail ("<created_at>|<id>"); null = no older pages.
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  // Requests whose answer can still land.
+  const [pending, setPending] = useState<Array<{ version: number; older: boolean }>>([]);
   const [query, setQuery] = useState("");
-  // Only the last request may answer: a page asked for before a refresh, or before the
-  // operator left the section, must not land on the rows that replaced it.
-  const requestVersion = useRef(0);
+  const loadOrder = useRef(createLoadOrder());
 
   function load(cursor: string | null) {
-    const version = requestVersion.current + 1;
-    requestVersion.current = version;
-    setLoadingMore(cursor !== null);
+    const { version, land, reportsFailure } = loadOrder.current.start();
+    setPending((current) => [...current, { version, older: cursor !== null }]);
     const older = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
     void request.json<{ audit: AuditRow[]; nextCursor: string | null }>(`/api/audit?limit=${PAGE_SIZE}${older}`)
       .then((page) => {
-        if (requestVersion.current !== version) return;
+        if (!land()) return;
         setRows((current) => (cursor ? [...current, ...page.audit] : page.audit));
         setNextCursor(page.nextCursor);
+        // What was asked for earlier can no longer land.
+        setPending((current) => current.filter((entry) => entry.version > version));
       })
       .catch((error) => {
-        if (requestVersion.current === version) onError(error);
-      })
-      .finally(() => {
-        if (requestVersion.current === version) setLoadingMore(false);
+        setPending((current) => current.filter((entry) => entry.version !== version));
+        if (reportsFailure()) onError(error);
       });
   }
 
@@ -59,7 +58,7 @@ export function AuditSection({ active, request, onError }: AuditSectionProps) {
     if (!active) return;
     load(null);
     return () => {
-      requestVersion.current += 1;
+      loadOrder.current.leave();
     };
   }, [active]);
 
@@ -90,9 +89,10 @@ export function AuditSection({ active, request, onError }: AuditSectionProps) {
             ? `${visible.length} de ${rows.length} registros cargados coinciden con el filtro.`
             : `${rows.length} registros cargados.`}
         </small>
+        {/* An older page continues the first one on screen, so it waits for a reload to finish. */}
         {nextCursor && (
-          <button type="button" disabled={loadingMore} onClick={() => load(nextCursor)}>
-            {loadingMore ? "Cargando…" : "Cargar más"}
+          <button type="button" disabled={pending.length > 0} onClick={() => load(nextCursor)}>
+            {pending.some((entry) => entry.older) ? "Cargando…" : "Cargar más"}
           </button>
         )}
       </div>
