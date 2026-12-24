@@ -261,3 +261,15 @@ function parameterCount(sql: string): number {
   }
   return highest;
 }
+
+/** An action for `pauseBefore` that holds each caller until `count` have arrived, so that they race. */
+export function meeting(count: number): () => Promise<void> {
+  let arrived = 0;
+  let resolve!: () => void;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return () => {
+    arrived += 1;
+    if (arrived === count) resolve();
+    return promise;
+  };
+}
