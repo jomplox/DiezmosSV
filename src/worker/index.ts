@@ -44,7 +44,7 @@ import {
   validateDraftIntentInput,
   validateIntentInput
 } from "./services/donations";
-import { classifyEmailDispatchError, emailDeliveryAuditEvidence, EmailService, type EmailDeliveryResult } from "./services/email";
+import { emailDeliveryAuditEvidence, EmailService, receiptEmailType } from "./services/email";
 import {
   EMAIL_REPLY_TO_SETTING_KEY,
   EMAIL_SENDER_NAME_SETTING_KEY,
@@ -55,7 +55,7 @@ import {
 } from "./services/emailSender";
 import { DEFAULT_EMAIL_TEMPLATES, EMAIL_TEMPLATES_SETTING_KEY, EmailTemplateStoredStateError, EmailTemplateValidationError, emailTemplateResponse, normalizeEmailTemplateSettings, parseEmailTemplateScope, parseEmailTemplates, prepareScopedEmailTemplateUpdate } from "./services/emailTemplates";
 import { resolveDonationIntentBinding } from "./services/donationIntentBinding";
-import { campaignEmailTemplates, GiftPurposeError, resolveGiftPurpose } from "./services/giftPurpose";
+import { GiftPurposeError, resolveGiftPurpose } from "./services/giftPurpose";
 import { issuanceFailureEvidence } from "./services/issuanceFailure";
 import { createStripeGateway, stripeWebhookSecretGeneration, StripeWebhookSignatureError } from "./services/stripeClient";
 import {
@@ -73,6 +73,7 @@ import { processStripeWebhookEvent } from "./services/stripeWebhook";
 import { deliverNextStripeAcknowledgment } from "./services/stripeAcknowledgment";
 import { adoptLegacyStripeSubscription, StripeLegacyAdoptionError } from "./services/stripeLegacyAdoption";
 import { logWorkerError } from "./services/observability";
+import { deliverReceipt } from "./services/receiptDelivery";
 import { stagingSmokeRunId } from "./services/stagingSmoke";
 import {
   assertDeploymentCanCollectPayments,
@@ -5666,14 +5667,10 @@ async function handleDocumentRoute(
     if (!toEmail) {
       return jsonResponse({ error: "missing_email", message: "Ingrese un correo válido." }, { status: 400 });
     }
-    const emailType =
-      document.status === "SIGNED" && document.transmission_deferred_at
-        ? "dteReceiptTransitorio"
-        : "dteReceipt";
     const claim = await repo.claimManualEmailDelivery({
       documentId: document.id,
       toEmail,
-      emailType,
+      emailType: receiptEmailType(document),
       documentStatusAtSend: document.status,
       resendRequestId
     });
@@ -5711,38 +5708,25 @@ async function handleDocumentRoute(
       );
     }
 
-    let providerDispatchStarted = false;
-    let response: EmailDeliveryResult;
-    try {
-      const templates = campaignEmailTemplates(
-        env,
-        (await repo.getCompletedIntentForDocument(document.id))?.gift_purpose,
-        parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
+    const delivery = await deliverReceipt(env, repo, { document, toEmail, claim });
+    if (delivery.outcome === "superseded") {
+      // Only an accepted CDE has the seal its final receipt speaks of.
+      let message = "El CDE cambió de estado mientras se preparaba el correo. El comprobante no se envió; revise el estado del CDE.";
+      if (delivery.status === "ACCEPTED") {
+        message = "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual.";
+      } else if (delivery.status === "REJECTED") {
+        message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
+      }
+      return jsonResponse(
+        {
+          error: "receipt_superseded",
+          message
+        },
+        { status: 409 }
       );
-      const branding = await loadEmailBranding(repo, env);
-      response = await new EmailService(env, templates, branding).sendReceipt(
-        document,
-        toEmail,
-        claim.idempotencyKey,
-        async () => {
-          const marked = await repo.markEmailDeliveryDispatchStarted(claim.id, claim.claimToken);
-          if (!marked) {
-            throw new Error("La reserva del reenvío perdió propiedad antes del envío");
-          }
-          providerDispatchStarted = true;
-        }
-      );
-    } catch (error) {
-      const failure = classifyEmailDispatchError(error, providerDispatchStarted);
-      await repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
-        status: "FAILED",
-        providerResponse: failure.providerResponse,
-        emailType,
-        documentStatusAtSend: document.status,
-        outcomeClass: failure.outcomeClass,
-        failureCode: failure.code,
-        retrySafe: failure.retrySafe
-      });
+    }
+    if (delivery.outcome === "failed") {
+      const { failure } = delivery;
       await repo.createAudit({
         actorType: "USER",
         actorId: actor.id,
@@ -5777,17 +5761,6 @@ async function handleDocumentRoute(
       );
     }
 
-    await repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
-        status: "SENT",
-        providerResponse: response.providerResponse,
-        emailType: response.emailType,
-        documentStatusAtSend: response.documentStatusAtSend,
-        templateVersion: response.templateVersion,
-        pdfRendererVersion: response.pdfRendererVersion,
-        pdfSha256: response.pdfSha256,
-        dteJsonSha256: response.dteJsonSha256,
-        providerDeliveryId: response.providerDeliveryId
-      });
     try {
       await repo.createAudit({
         actorType: "USER",
@@ -5797,7 +5770,7 @@ async function handleDocumentRoute(
         entityId: document.id,
         summary: "Comprobante reenviado al correo registrado.",
         metadata: {
-          ...emailDeliveryAuditEvidence(response),
+          ...delivery.evidence,
           resendRequestId,
           attemptNo: claim.attemptNo
         }

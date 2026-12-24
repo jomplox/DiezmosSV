@@ -1,17 +1,15 @@
+import type { DatabaseSync } from "node:sqlite";
 import worker from "../../../src/worker/index";
 import type { Env } from "../../../src/worker/types";
 import { makeDocument as testDocument } from "../fixtures";
-import { InMemoryD1 } from "./inMemoryD1";
+import { migratedDatabase } from "./migratedDatabase";
+import { insertDocument, openSession } from "./rows";
 
-export function emailResendDb(): InMemoryD1 {
-  const db = new InMemoryD1();
-  db.sessionUser = {
-    id: "user_operator",
-    email: "operator@example.org",
-    name: "Operator",
-    role: "OPERATOR"
-  };
-  db.documents.push(testDocument());
+/** The accepted CDE `doc_1` and an operator signed in to resend its receipt. */
+export function emailResendDb(): DatabaseSync {
+  const db = migratedDatabase();
+  openSession(db, "OPERATOR");
+  insertDocument(db, testDocument());
   return db;
 }
 
