@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,9 +6,12 @@ import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
-import { makeDocument as testDocument } from "./fixtures";
+import { makeDocument as testDocument, numberedDocument } from "./fixtures";
 import { emisorConfig } from "./support/dteFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { indexDocuments, insertDocument, insertRow, openSession, storedRows, updateRow } from "./support/rows";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 
 installWorkerFetchGlobals();
@@ -21,62 +25,60 @@ describe("annual donor certificates", () => {
     vi.useRealTimers();
   });
 
-  function seedYear(db: InMemoryD1): void {
-    db.documents.push(
-      testDocument({
-        id: "cert_ana_1",
-        donor_email: "ana@example.org",
-        donor_name: "Ana",
-        amount_cents: 2500,
-        issued_at: "2025-02-01T16:00:00.000Z",
-        numero_control: "DTE-15-M001P004-000000000000101"
-      }),
-      testDocument({
-        id: "cert_ana_2",
-        donor_email: "ana@example.org",
-        donor_name: "Ana",
-        amount_cents: 7501,
-        issued_at: "2025-05-10T16:00:00.000Z",
-        numero_control: "DTE-15-M001P004-000000000000102"
-      }),
-      testDocument({
-        id: "cert_noemail",
-        donor_email: null,
-        donor_name: "Sin Correo",
-        amount_cents: 4000,
-        issued_at: "2025-06-01T16:00:00.000Z",
-        numero_control: "DTE-15-M001P004-000000000000103"
-      }),
-      // Excluded: invalidated
-      testDocument({
-        id: "cert_invalid",
-        donor_email: "ana@example.org",
-        donor_name: "Ana",
-        status: "INVALIDATED",
-        amount_cents: 9999,
-        issued_at: "2025-07-01T16:00:00.000Z",
-        numero_control: "DTE-15-M001P004-000000000000104"
-      }),
-      // Excluded: different year
-      testDocument({
-        id: "cert_prev_year",
-        donor_email: "beto@example.org",
-        donor_name: "Beto",
-        amount_cents: 1000,
-        issued_at: "2024-12-31T16:00:00.000Z",
-        numero_control: "DTE-15-M001P004-000000000000105"
-      })
-    );
+  function seedYear(db: DatabaseSync): void {
+    insertDocument(db, numberedDocument(1, {
+      id: "cert_ana_1",
+      donor_email: "ana@example.org",
+      donor_name: "Ana",
+      amount_cents: 2500,
+      issued_at: "2025-02-01T16:00:00.000Z",
+      numero_control: "DTE-15-M001P004-000000000000101"
+    }));
+    insertDocument(db, numberedDocument(2, {
+      id: "cert_ana_2",
+      donor_email: "ana@example.org",
+      donor_name: "Ana",
+      amount_cents: 7501,
+      issued_at: "2025-05-10T16:00:00.000Z",
+      numero_control: "DTE-15-M001P004-000000000000102"
+    }));
+    insertDocument(db, numberedDocument(3, {
+      id: "cert_noemail",
+      donor_email: null,
+      donor_name: "Sin Correo",
+      amount_cents: 4000,
+      issued_at: "2025-06-01T16:00:00.000Z",
+      numero_control: "DTE-15-M001P004-000000000000103"
+    }));
+    // Excluded: invalidated
+    insertDocument(db, numberedDocument(4, {
+      id: "cert_invalid",
+      donor_email: "ana@example.org",
+      donor_name: "Ana",
+      status: "INVALIDATED",
+      amount_cents: 9999,
+      issued_at: "2025-07-01T16:00:00.000Z",
+      numero_control: "DTE-15-M001P004-000000000000104"
+    }));
+    // Excluded: different year
+    insertDocument(db, numberedDocument(5, {
+      id: "cert_prev_year",
+      donor_email: "beto@example.org",
+      donor_name: "Beto",
+      amount_cents: 1000,
+      issued_at: "2024-12-31T16:00:00.000Z",
+      numero_control: "DTE-15-M001P004-000000000000105"
+    }));
   }
 
   it("previews one bounded donor-summary page with truthful continuation fields", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedYear(db);
 
     const response = await worker.fetch(
       new Request("https://example.org/api/certificates/annual?year=2025", { headers: { Authorization: "Bearer test-token" } }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(200);
@@ -96,16 +98,17 @@ describe("annual donor certificates", () => {
   });
 
   it("filters recipient keys with accent-insensitive search while keeping the match's complete-year aggregate", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedYear(db);
+    await indexDocuments(db);
 
     // "ana" (no accent) matches the "Ana" donor via deaccented, case-insensitive compare.
     const response = await worker.fetch(
       new Request("https://example.org/api/certificates/annual?year=2025", {
         headers: { Authorization: "Bearer test-token", "X-Search": "q=ana" }
       }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(200);
@@ -120,11 +123,11 @@ describe("annual donor certificates", () => {
   });
 
   it("returns 50 donors and resumes after its keyset cursor without a duplicate", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     for (let index = 0; index < 51; index += 1) {
       const sequence = String(index).padStart(3, "0");
-      db.documents.push(testDocument({
+      insertDocument(db, numberedDocument(index, {
         id: `preview_${sequence}`,
         donor_email: `preview${sequence}@example.org`,
         donor_name: `Preview ${sequence}`,
@@ -135,7 +138,7 @@ describe("annual donor certificates", () => {
 
     const firstResponse = await worker.fetch(
       new Request("https://example.org/api/certificates/annual?year=2025", { headers: { Authorization: "Bearer test-token" } }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
     const first = (await firstResponse.json()) as { donors: Array<{ groupKey: string }>; hasMore: boolean; nextCursor: string | null };
     expect(first.donors).toHaveLength(50);
@@ -146,7 +149,7 @@ describe("annual donor certificates", () => {
       new Request("https://example.org/api/certificates/annual?year=2025", {
         headers: { Authorization: "Bearer test-token", "X-Preview-After": encodeURIComponent(first.nextCursor!) }
       }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
     const second = (await secondResponse.json()) as { donors: Array<{ groupKey: string }>; hasMore: boolean; nextCursor: string | null };
     expect(second.donors.map((donor) => donor.groupKey)).toEqual(["preview050@example.org"]);
@@ -156,9 +159,9 @@ describe("annual donor certificates", () => {
   });
 
   it("refuses a cursor in the URL, where the donor's e-mail would be logged", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    const workerEnv = env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) });
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
+    const workerEnv = env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) });
 
     const inUrl = await worker.fetch(
       new Request("https://example.org/api/certificates/annual?year=2025&after=ana%40example.org", {
@@ -181,10 +184,10 @@ describe("annual donor certificates", () => {
   });
 
   it("resumes after a donor grouped by a name with accents", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     for (const [id, name] of [["a", "José Núñez"], ["b", "Zoila Peña"]]) {
-      db.documents.push(testDocument({
+      insertDocument(db, numberedDocument(id === "a" ? 1 : 2, {
         id: `named_${id}`,
         donor_email: null,
         donor_name: name,
@@ -197,7 +200,7 @@ describe("annual donor certificates", () => {
       new Request("https://example.org/api/certificates/annual?year=2025", {
         headers: { Authorization: "Bearer test-token", "X-Preview-After": encodeURIComponent("José Núñez") }
       }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
     expect(response.status).toBe(200);
     const page = (await response.json()) as { donors: Array<{ groupKey: string }> };
@@ -205,12 +208,12 @@ describe("annual donor certificates", () => {
   });
 
   it("rejects future years", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/certificates/annual?year=2027", { headers: { Authorization: "Bearer test-token" } }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(400);
@@ -218,21 +221,21 @@ describe("annual donor certificates", () => {
   });
 
   it("forbids preview for non-admin roles", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/certificates/annual?year=2025", { headers: { Authorization: "Bearer test-token" } }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(403);
   });
 
   it("sends one certificate per eligible email target and excludes no-email rows before processing", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    db.settings.push({ key: "email_reply_to", value: "legacy-contact-7@example.com" });
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
+    insertRow(db, "app_settings", { key: "email_reply_to", value: "legacy-contact-7@example.com" });
     seedYear(db);
     const sent: Array<{ to: string; subject: string; replyTo?: string; attachments?: Array<{ filename: string; type: string; content: Uint8Array }> }> = [];
 
@@ -241,7 +244,7 @@ describe("annual donor certificates", () => {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -274,16 +277,16 @@ describe("annual donor certificates", () => {
     expect(attachments[0].filename).toBe("constancia-donaciones-2025.pdf");
     expect(attachments[0].type).toBe("application/pdf");
     expect(new TextDecoder("latin1").decode(attachments[0].content.slice(0, 5))).toBe("%PDF-");
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "DONOR_CERTIFICATE_SENT", entity_id: "2025:ana@example.org" })
     );
   });
 
   it("re-run skips donors already sent and only retries the rest", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedYear(db);
-    db.audits.push({
+    insertRow(db, "audit_logs", {
       id: "audit_prior",
       actor_type: "USER",
       actor_id: "user_admin",
@@ -300,7 +303,7 @@ describe("annual donor certificates", () => {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -329,11 +332,11 @@ describe("annual donor certificates", () => {
   });
 
   it("processes 10+1 eligible targets over two batches, then replay sends no duplicate", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     for (let index = 0; index < 11; index += 1) {
       const sequence = String(index).padStart(3, "0");
-      db.documents.push(testDocument({
+      insertDocument(db, numberedDocument(index, {
         id: `bulk_${sequence}`,
         donor_email: `bulk${sequence}@example.org`,
         donor_name: `Bulk ${sequence}`,
@@ -342,7 +345,7 @@ describe("annual donor certificates", () => {
       }));
     }
     const sent: string[] = [];
-    const workerEnv = env(db, {
+    const workerEnv = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -403,7 +406,7 @@ describe("annual donor certificates", () => {
     await expect(replayResponse.json()).resolves.toMatchObject({ processed: 0, sent: 0, hasMore: false, nextCursor: null });
     expect(sent).toHaveLength(11);
 
-    const runAudits = db.audits.filter((audit) => audit.action === "DONOR_CERTIFICATES_RUN");
+    const runAudits = storedRows(db, "audit_logs").filter((audit) => audit.action === "DONOR_CERTIFICATES_RUN");
     expect(runAudits).toHaveLength(3);
     for (const audit of runAudits) {
       const metadata = JSON.parse(String(audit.metadata_json ?? "{}")) as Record<string, unknown>;
@@ -424,30 +427,27 @@ describe("annual donor certificates", () => {
   });
 
   it("performs a final sent-audit recheck and skips a target that races after selection", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    db.documents.push(testDocument({
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "ADMIN");
+    insertDocument(db, testDocument({
       id: "race_target",
       donor_email: "race@example.org",
       donor_name: "Race",
       issued_at: "2025-03-01T16:00:00.000Z"
     }));
-    let injected = false;
-    db.beforeAuditCount = async (action, entityId) => {
-      if (!injected && action === "DONOR_CERTIFICATE_SENT" && entityId === "2025:race@example.org") {
-        injected = true;
-        db.audits.push({
-          id: "race_winner",
-          actor_type: "SYSTEM",
-          actor_id: null,
-          action,
-          entity_type: "donor_certificate",
-          entity_id: entityId,
-          summary: "concurrent send",
-          created_at: "2026-07-05T11:59:59.000Z"
-        });
-      }
-    };
+    const entityId = "2025:race@example.org";
+    d1.pauseBefore(({ sql, args }) => sql.includes("FROM audit_logs") && args.includes("DONOR_CERTIFICATE_SENT") && args.includes(entityId), () => {
+      insertRow(db, "audit_logs", {
+        id: "race_winner",
+        actor_type: "SYSTEM",
+        action: "DONOR_CERTIFICATE_SENT",
+        entity_type: "donor_certificate",
+        entity_id: entityId,
+        summary: "concurrent send",
+        created_at: "2026-07-05T11:59:59.000Z"
+      });
+    });
     const sent: unknown[] = [];
 
     const response = await worker.fetch(
@@ -455,7 +455,7 @@ describe("annual donor certificates", () => {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, {
+      env(d1.database, {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -468,10 +468,11 @@ describe("annual donor certificates", () => {
   });
 
   it("fails an oversized bulk dossier before PDF/email, audits it, and continues later targets", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "ADMIN");
     for (let index = 0; index < 26; index += 1) {
-      db.documents.push(testDocument({
+      insertDocument(db, numberedDocument(index, {
         id: `oversized_${index}`,
         donor_email: "a-oversized@example.org",
         donor_name: "Oversized",
@@ -480,7 +481,7 @@ describe("annual donor certificates", () => {
         plain_json: "not-json-so-rendering-would-fail"
       }));
     }
-    db.documents.push(testDocument({
+    insertDocument(db, numberedDocument(100, {
       id: "oversized_next",
       donor_email: "b-next@example.org",
       donor_name: "Next",
@@ -494,7 +495,7 @@ describe("annual donor certificates", () => {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, {
+      env(d1.database, {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -510,8 +511,8 @@ describe("annual donor certificates", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({ processed: 2, sent: 1, skipped: 0, failed: 1 });
     expect(sent).toEqual(["b-next@example.org"]);
-    expect(db.preparedSql.filter((sql) => sql.includes("annual_certificate_documents"))).toHaveLength(1);
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(d1.statements.filter(({ sql }) => sql.includes("annual_certificate_documents"))).toHaveLength(1);
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DONOR_CERTIFICATE_FAILED",
       entity_id: "2025:a-oversized@example.org",
       summary: expect.stringMatching(/límite de 25 comprobantes/i)
@@ -519,23 +520,23 @@ describe("annual donor certificates", () => {
   });
 
   it("forbids send for non-admin roles", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/certificates/annual/send?year=2025", {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(403);
   });
 
   it("attaches a complete dossier: summary page plus every accepted DTE", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedYear(db);
     const sent: Array<{ attachments?: Array<{ content: Uint8Array }> }> = [];
 
@@ -544,7 +545,7 @@ describe("annual donor certificates", () => {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -569,11 +570,11 @@ describe("annual donor certificates", () => {
   });
 
   it("sends only the named donor when the request body identifies one, ignoring the sent-dedupe", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedYear(db);
     // A prior send would normally dedupe Ana away — an explicit single send must resend.
-    db.audits.push({
+    insertRow(db, "audit_logs", {
       id: "audit_prior",
       actor_type: "USER",
       actor_id: "user_admin",
@@ -591,7 +592,7 @@ describe("annual donor certificates", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ donor: "ana@example.org" })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -617,7 +618,7 @@ describe("annual donor certificates", () => {
     });
     expect(sent.map((message) => message.to)).toEqual(["ana@example.org"]);
     // Audited as a single send.
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({
         action: "DONOR_CERTIFICATE_SENT",
         entity_id: "2025:ana@example.org",
@@ -627,8 +628,8 @@ describe("annual donor certificates", () => {
   });
 
   it("returns 404 with a Spanish message when the named donor is not in the year's aggregation", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedYear(db);
 
     const response = await worker.fetch(
@@ -637,7 +638,7 @@ describe("annual donor certificates", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ donor: "nadie@example.org" })
       }),
-      env(db, { MOCK_EXTERNAL_SERVICES: "false", EMAIL_FROM: "legacy-contact-6@example.com", EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { MOCK_EXTERNAL_SERVICES: "false", EMAIL_FROM: "legacy-contact-6@example.com", EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(404);
@@ -646,8 +647,8 @@ describe("annual donor certificates", () => {
   });
 
   it("returns 400 with a Spanish message when the named donor has no email", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedYear(db);
 
     const response = await worker.fetch(
@@ -656,7 +657,7 @@ describe("annual donor certificates", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ donor: "Sin Correo" })
       }),
-      env(db, { MOCK_EXTERNAL_SERVICES: "false", EMAIL_FROM: "legacy-contact-6@example.com", EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { MOCK_EXTERNAL_SERVICES: "false", EMAIL_FROM: "legacy-contact-6@example.com", EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(400);
@@ -665,24 +666,19 @@ describe("annual donor certificates", () => {
   });
 
   it("returns one sanitized 409 when an explicit donor identity changes before its bounded read", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    db.documents.push(testDocument({
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "ADMIN");
+    insertDocument(db, testDocument({
       id: "single_changed",
       donor_email: "single-changed@example.org",
       donor_name: "Single Changed",
       amount_cents: 100,
       issued_at: "2025-02-01T16:00:00.000Z"
     }));
-    const originalPrepare = db.prepare.bind(db);
-    let documentReads = 0;
-    db.prepare = ((sql: string) => {
-      if (sql.includes("annual_certificate_documents")) {
-        documentReads += 1;
-        db.documents[0].donor_name = "Replacement Donor";
-      }
-      return originalPrepare(sql);
-    }) as typeof db.prepare;
+    d1.pauseBefore("annual_certificate_documents", () => {
+      updateRow(db, "dte_documents", "single_changed", { donor_name: "Replacement Donor" });
+    });
     const sent: unknown[] = [];
     const pdfCreate = vi.spyOn(PDFDocument, "create");
     let response: Response;
@@ -694,7 +690,7 @@ describe("annual donor certificates", () => {
           headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
           body: JSON.stringify({ donor: "single-changed@example.org" })
         }),
-        env(db, {
+        env(d1.database, {
           MOCK_EXTERNAL_SERVICES: "false",
           EMAIL_FROM: "legacy-contact-6@example.com",
           EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -713,16 +709,16 @@ describe("annual donor certificates", () => {
     expect(body.message).toMatch(/constancia.*cambi/i);
     expect(JSON.stringify(body)).not.toContain("single-changed@example.org");
     expect(sent).toHaveLength(0);
-    expect(documentReads).toBe(1);
-    expect(db.audits.filter((audit) => audit.action === "DONOR_CERTIFICATE_FAILED")).toHaveLength(1);
-    expect(db.audits.filter((audit) => audit.action === "DONOR_CERTIFICATE_SENT")).toHaveLength(0);
+    expect(d1.statements.filter(({ sql }) => sql.includes("annual_certificate_documents"))).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "DONOR_CERTIFICATE_FAILED")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "DONOR_CERTIFICATE_SENT")).toHaveLength(0);
   });
 
   it("returns the exact 422 before PDF/email for an oversized explicit dossier", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     for (let index = 0; index < 26; index += 1) {
-      db.documents.push(testDocument({
+      insertDocument(db, numberedDocument(index, {
         id: `single_oversized_${index}`,
         donor_email: "single-oversized@example.org",
         donor_name: "Single Oversized",
@@ -739,7 +735,7 @@ describe("annual donor certificates", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ donor: "single-oversized@example.org" })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -753,7 +749,7 @@ describe("annual donor certificates", () => {
       message: expect.stringMatching(/límite de 25 comprobantes/i)
     });
     expect(sent).toHaveLength(0);
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DONOR_CERTIFICATE_FAILED",
       entity_id: "2025:single-oversized@example.org"
     }));
@@ -764,8 +760,8 @@ describe("annual donor certificates", () => {
     { label: "non-string donor", body: { donor: 42 } },
     { label: "unknown field", body: { cursor: "ana@example.org" } }
   ])("rejects an invalid send body: $label", async ({ body }) => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedYear(db);
 
     const response = await worker.fetch(
@@ -774,7 +770,7 @@ describe("annual donor certificates", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify(body)
       }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(400);
@@ -782,8 +778,8 @@ describe("annual donor certificates", () => {
   });
 
   it("rejects malformed JSON instead of treating it as an empty bulk request", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/certificates/annual/send?year=2025", {
@@ -791,7 +787,7 @@ describe("annual donor certificates", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: "{not-json"
       }),
-      env(db, { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
+      env(sqliteD1(db), { EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()) })
     );
 
     expect(response.status).toBe(400);
