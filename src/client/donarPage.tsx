@@ -527,6 +527,11 @@ export function DonarPage() {
   const givebutterFallbackRef = useRef<HTMLAnchorElement | null>(null);
   const usProviderSwitchedRef = useRef(false);
 
+  // The door and amount on screen now, for a refusal that arrives after the donor moved on.
+  const shownGift = `${door}:${Number.parseFloat(form.amount)}`;
+  const shownGiftRef = useRef(shownGift);
+  shownGiftRef.current = shownGift;
+
   // When to render the Stripe wizard instead of the SV fiscal steps: the EE.
   // UU. door, OR the país=US safety net on the SV form (harmless belt-and-braces).
   // "← Cambiar opción" is the only way back — the donor deliberately chose the door.
@@ -902,13 +907,15 @@ export function DonarPage() {
   }
 
   // The Worker refused an amount Paso 1 let through, because the limits were unread or
-  // had changed since: take the donor back to the field that has to change.
-  function returnToRefusedAmount(message: string) {
+  // had changed since: take the donor back to the field that has to change. If the donor
+  // has already changed the amount or the door, the refusal no longer applies.
+  function returnToRefusedAmount(refusedGift: string, message: string) {
+    if (shownGiftRef.current !== refusedGift) {
+      return;
+    }
     const errors: DonationFieldErrors = { amount: message };
     flushSync(() => {
       editAmount();
-      stripeAttemptRef.current = null;
-      setStripeSessionAttempt(null);
       setFieldErrors(errors);
     });
     focusFirstInvalidField(errors, DONATION_STEP1_FIELD_ORDER);
@@ -939,7 +946,7 @@ export function DonarPage() {
       setStep(3);
     } catch (err) {
       if (err instanceof DonarApiError && err.code === "invalid_amount") {
-        returnToRefusedAmount(err.message);
+        returnToRefusedAmount(shownGift, err.message);
         return;
       }
       setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
@@ -1012,7 +1019,9 @@ export function DonarPage() {
           stripeAttemptRef.current = null;
         }
         if (err instanceof DonarApiError && err.code === "invalid_amount" && stripeAttemptRef.current === ownedAttempt) {
-          returnToRefusedAmount(err.message);
+          stripeAttemptRef.current = null;
+          setStripeSessionAttempt(null);
+          returnToRefusedAmount(shownGift, err.message);
         }
         throw new Error(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
       });

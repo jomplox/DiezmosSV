@@ -1278,6 +1278,83 @@ test("an amount only the server refuses brings the donor back to the marked amou
   await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $25,000.00.");
 });
 
+for (const door of ["sv", "eeuu"] as const) {
+  test(`a late refusal does not mark the new amount the donor has typed since (${door})`, async ({ page }) => {
+    await stubGiftLimits(page);
+    const path = door === "sv" ? "**/api/donations/intent" : "**/api/donations/stripe/checkout";
+    const message = "El monto debe estar entre $1.00 y $1,000.00.";
+    const refusal = await delayRoute(page, path, {
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "invalid_amount", message })
+    });
+    const monto = page.getByLabel("Monto");
+    const continuar = page.getByRole("button", { name: door === "sv" ? "Continuar" : "Continuar con su diezmo", exact: true });
+
+    await page.goto(`/donar?ruta=${door}`);
+    await monto.fill("15000");
+    await continuar.click();
+    if (door === "sv") {
+      await page.getByLabel("Número de documento").fill(DONOR.dui);
+      await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+      await page.getByLabel("Municipio").selectOption({ index: 1 });
+      await page.getByLabel("Distrito").selectOption({ index: 1 });
+      await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+    }
+    await refusal.held;
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await monto.fill("50");
+
+    const refused = page.waitForResponse(path);
+    refusal.release();
+    await (await refused).finished();
+    // Two frames: long enough for the refusal to have been rendered.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+    await expect(monto).toHaveValue("50");
+    await expect(monto).not.toHaveAttribute("aria-invalid", "true");
+    await expect(page.getByText(message)).toHaveCount(0);
+
+    // Going back to the refused amount asks the server again and marks it then.
+    await monto.fill("15000");
+    await continuar.click();
+    if (door === "sv") await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+    await expectRefusedAmount(page, message);
+    expect(refusal.requestCount()).toBe(2);
+  });
+}
+
+test("a late refusal from the El Salvador door does not mark the amount on the EE. UU. door", async ({ page }) => {
+  await stubGiftLimits(page);
+  const message = "El monto debe estar entre $1.00 y $1,000.00.";
+  const refusal = await delayRoute(page, "**/api/donations/intent", {
+    status: 400,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "invalid_amount", message })
+  });
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill("15000");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Número de documento").fill(DONOR.dui);
+  await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+  await page.getByLabel("Municipio").selectOption({ index: 1 });
+  await page.getByLabel("Distrito").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+  await refusal.held;
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: /Cambiar opción/ }).click();
+  await page.locator(".donar-door").nth(1).click();
+
+  const refused = page.waitForResponse("**/api/donations/intent");
+  refusal.release();
+  await (await refused).finished();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+  await expect(page.getByLabel("Monto")).toHaveValue("15000");
+  await expect(page.getByLabel("Monto")).not.toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByText(message)).toHaveCount(0);
+});
+
 test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", async ({ page }) => {
   const checkoutBodies: Array<Record<string, unknown>> = [];
   const givebutterRequests: string[] = [];

@@ -436,7 +436,7 @@ export function isDonarGraciasPath(pathname: string): boolean {
 // src/shared/donorIntake.ts: the Stripe lane has its own bounds and its own parsing.
 export function donationAmountValidationMessage(amount: string, maxCents?: number): string {
   const parsed = Number.parseFloat(amount.trim());
-  if (!amount.trim() || !Number.isFinite(parsed)) {
+  if (!amount.trim() || !Number.isFinite(parsed) || amount.trim().endsWith(".")) {
     return "Ingrese un monto válido en dólares.";
   }
   if (parsed < DONAR_MIN_AMOUNT) {

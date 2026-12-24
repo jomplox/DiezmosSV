@@ -258,6 +258,9 @@ describe("donar form validation", () => {
       expect(donationAmountValidationMessage("20000.01")).toBe("");
       expect(donationAmountValidationMessage("")).toBe("Ingrese un monto válido en dólares.");
       expect(donationAmountValidationMessage("abc")).toBe("Ingrese un monto válido en dólares.");
+      // The Worker's U.S. lane refuses a dangling point, so Paso 1 does too.
+      expect(donationAmountValidationMessage("50.")).toBe("Ingrese un monto válido en dólares.");
+      expect(donationAmountValidationMessage("50.5")).toBe("");
       expect(donationAmountValidationMessage("0.99")).toBe("El monto mínimo de donación es $1.00.");
       expect(donationAmountValidationMessage("1")).toBe("");
       expect(donationAmountValidationMessage("125.00")).toBe("");
