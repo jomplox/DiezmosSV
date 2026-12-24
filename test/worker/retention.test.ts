@@ -1643,8 +1643,9 @@ describe("runRetentionExport", () => {
     expect(archive.multipartPartCalls).toHaveLength(18);
     expect(archive.multipartPartCalls.every((call) => call.bytes.byteLength <= 5 * 1024 * 1024)).toBe(true);
     const bytes = archivedObject(archive, "2026-06", "dte_documents")!.body;
-    const expectedBytes = utf8Bytes(storedRows(db, "dte_documents").map((entry) => `${JSON.stringify(entry)}\n`).join(""));
-    expect(bytes).toEqual(expectedBytes);
+    // Compared as text: toEqual on 1.6 MB of bytes takes longer than the export itself.
+    const expectedText = storedRows(db, "dte_documents").map((entry) => `${JSON.stringify(entry)}\n`).join("");
+    expect(new TextDecoder().decode(bytes) === expectedText).toBe(true);
     const manifest = JSON.parse(
       new TextDecoder().decode(archive.objects.get("retention/2026/2026-06/manifest.json")!.body)
     ) as { tables: Record<string, { rowCount: number; sha256: string }> };

@@ -1047,13 +1047,7 @@ describe("analytics endpoint", () => {
     const db = migratedDatabase();
     const d1 = new SqliteD1(db);
     openSession(db, "VIEWER");
-    for (let index = 0; index < 10_001; index += 1) {
-      insertDocument(db, numberedDocument(index, {
-        id: `doc_budget_${String(index).padStart(5, "0")}`,
-        environment: "00",
-        issued_at: "2026-06-10T18:00:00.000Z"
-      }));
-    }
+    insertAcceptedDocuments(db, 10_001);
 
     const response = await worker.fetch(
       new Request(
@@ -1071,7 +1065,7 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
-  });
+  }, 20_000);
 
   it("returns 422 when serialized analytics rows exceed eight MiB", async () => {
     const db = migratedDatabase();
@@ -1099,13 +1093,7 @@ describe("analytics endpoint", () => {
     const db = migratedDatabase();
     const d1 = new SqliteD1(db);
     openSession(db, "VIEWER");
-    for (let index = 0; index < 9_999; index += 1) {
-      insertDocument(db, numberedDocument(index, {
-        id: `doc_shared_budget_${String(index).padStart(5, "0")}`,
-        environment: "00",
-        issued_at: "2026-06-10T18:00:00.000Z"
-      }));
-    }
+    insertAcceptedDocuments(db, 9_999);
     insertRow(db, "donation_intents", testAnalyticsIntent({ id: "di_shared_budget_1" }));
     insertRow(db, "donation_intents", testAnalyticsIntent({ id: "di_shared_budget_2" }));
 
@@ -1125,19 +1113,13 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
-  });
+  }, 20_000);
 
   it("accepts exactly ten thousand analytics rows", async () => {
     const db = migratedDatabase();
     const d1 = new SqliteD1(db);
     openSession(db, "VIEWER");
-    for (let index = 0; index < 10_000; index += 1) {
-      insertDocument(db, numberedDocument(index, {
-        id: `doc_exact_budget_${String(index).padStart(5, "0")}`,
-        environment: "00",
-        issued_at: "2026-06-10T18:00:00.000Z"
-      }));
-    }
+    insertAcceptedDocuments(db, 10_000);
 
     const response = await worker.fetch(
       new Request(
@@ -1153,7 +1135,7 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.find(({ sql }) => sql.includes("FROM donation_intents i"))?.args.at(-1)
     ).toBe(1);
-  });
+  }, 20_000);
 
   it("bounds document query pages for realistically amended donor emails", async () => {
     const db = migratedDatabase();
@@ -1318,4 +1300,18 @@ async function insertIntentWithAnalyticsBytes(db: DatabaseSync, bytes: number): 
   insertRow(db, "donation_intents", testAnalyticsIntent({ id: "di_exact_byte_budget", donor_document: "" }));
   const missing = bytes - (await analyticsRowBytes(db, "intents"));
   updateRow(db, "donation_intents", "di_exact_byte_budget", { donor_document: "a".repeat(missing) });
+}
+
+/** One transaction, and no Wompi events, so that ten thousand rows go in quickly. */
+function insertAcceptedDocuments(db: DatabaseSync, count: number): void {
+  db.exec("BEGIN");
+  for (let index = 0; index < count; index += 1) {
+    insertDocument(db, numberedDocument(index, {
+      id: `doc_budget_${String(index).padStart(5, "0")}`,
+      wompi_event_id: null,
+      environment: "00",
+      issued_at: "2026-06-10T18:00:00.000Z"
+    }));
+  }
+  db.exec("COMMIT");
 }
