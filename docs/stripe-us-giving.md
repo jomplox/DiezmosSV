@@ -107,6 +107,38 @@ Una entrega única se identifica por PaymentIntent. Cada entrega mensual se iden
 
 Las constancias anuales usan una cerca y una instantánea independientes. Una fila sin correo puede aparecer en la vista previa, pero no se envía. Un reembolso cambia la instantánea y permite una constancia corregida claramente identificada; un resultado desconocido después de iniciar un envío queda en revisión, no se reintenta como si no hubiese ocurrido.
 
+### Constancia anual sin resultado conocido
+
+El correo pudo haber salido y no quedar registrado. El panel lo muestra como **omitida**, **en revisión** o **no se pudo confirmar el envío**, no vuelve a enviar esa constancia y no tiene dónde resolverlo: lo resuelve soporte. Mientras tanto nadie debe enviarla por su cuenta, y ese donante tampoco recibe una constancia corregida de ese año.
+
+1. Busque las constancias sin resultado. Esta consulta no cambia nada. Muestra correos de donantes: no los copie al caso.
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "SELECT id, year, livemode, revision, donor_email, status, dispatch_started_at, lease_expires_at, failure_code FROM stripe_annual_statement_deliveries WHERE dispatch_started_at IS NOT NULL AND (status = 'REVIEW' OR (status = 'PROCESSING' AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) ORDER BY dispatch_started_at, id;"
+   ```
+
+   Una fila `PROCESSING` con `lease_expires_at` en el futuro no aparece: su envío sigue en curso. Espere cinco minutos y repita la consulta.
+
+2. Pregunte al proveedor de correo si aceptó un mensaje para `donor_email` alrededor de `dispatch_started_at`. Que no aparezca en el panel, o que el donante no lo encuentre, no prueba que no salió.
+
+3. Registre lo que el proveedor confirmó, para una sola fila y con su `id`. Si el proveedor no puede confirmarlo, no cambie nada.
+
+   Si **sí** lo aceptó:
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "UPDATE stripe_annual_statement_deliveries SET status = 'SENT', processing_claim_id = NULL, lease_expires_at = NULL, provider_id_hash = COALESCE(provider_id_hash, 'owner-confirmed'), failure_code = NULL, retry_safe = 0, sent_at = dispatch_started_at, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'stripe_annual_statement_11111111-1111-4111-8111-111111111111' AND dispatch_started_at IS NOT NULL AND (status = 'REVIEW' OR (status = 'PROCESSING' AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));"
+   ```
+
+   Si **no** lo aceptó:
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "UPDATE stripe_annual_statement_deliveries SET status = 'FAILED', processing_claim_id = NULL, lease_expires_at = NULL, failure_code = 'owner_confirmed_not_sent', retry_safe = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'stripe_annual_statement_11111111-1111-4111-8111-111111111111' AND dispatch_started_at IS NOT NULL AND (status = 'REVIEW' OR (status = 'PROCESSING' AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));"
+   ```
+
+   Debe cambiar exactamente una fila. Si cambia cero, deténgase y repita la consulta. Anote en el caso el `id`, la respuesta del proveedor y quién la obtuvo.
+
+4. Después de registrar que no salió, envíela desde **Exportar**, no a mano: así queda registrada.
+
 ## Configuración Stripe EE. UU. en el panel
 
 Solo el rol **Propietario** usa **Configuración → Stripe EE. UU.**. El panel muestra presencia y estado operacional seguro; ningún secreto, ID de cuenta, cuerpo de webhook, ID de objeto Stripe, dato del donante ni detalle interno de error vuelve al navegador. **Configurado** significa únicamente que existe un valor en el runtime: no demuestra propiedad de la cuenta ni funcionamiento con Stripe. Solo una última entrega de webhook procesada y con `livemode` compatible permite el estado **Verificado por último evento procesado**.

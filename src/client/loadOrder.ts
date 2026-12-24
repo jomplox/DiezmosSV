@@ -22,8 +22,15 @@ export function createLoadOrder() {
         reportsFailure: () => version === started
       };
     },
-    edited(field: string) {
-      edits.set(field, started);
+    // A page added to the list on screen starts no load: it only stops reporting once one starts.
+    follow() {
+      const version = started;
+      return { reportsFailure: () => version === started };
+    },
+    // Putting a field back to the value it loaded with is no edit.
+    edited(field: string, isLoadedValue: boolean) {
+      if (isLoadedValue) edits.delete(field);
+      else edits.set(field, started);
     },
     // After the operator leaves the section, no failure of the loads so far is reported.
     leave() {
