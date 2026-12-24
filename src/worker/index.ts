@@ -3605,14 +3605,15 @@ async function handleAnnualCertificateSend(ctx: ApiRouteContext): Promise<Respon
     entityType: "donor_certificate_run",
     entityId: String(year),
     summary: result.mode === "single"
-      ? `Constancia ${year} enviada individualmente: ${result.sent} enviada, ${result.failed} fallida`
-      : `Tanda de constancias ${year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas; ${result.hasMore ? "quedan donantes por procesar" : "no quedan donantes por procesar"}`,
+      ? `Constancia ${year} enviada individualmente: ${result.sent} enviada, ${result.failed} fallida, ${result.review} en revisión`
+      : `Tanda de constancias ${year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión; ${result.hasMore ? "quedan donantes por procesar" : "no quedan donantes por procesar"}`,
     metadata: {
       mode: result.mode,
       processed: result.processed,
       sent: result.sent,
       skipped: result.skipped,
       failed: result.failed,
+      review: result.review,
       hasMore: result.hasMore
     }
   });

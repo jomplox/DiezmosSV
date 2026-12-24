@@ -85,6 +85,7 @@ describe("annual certificate delivery on real SQLite", () => {
     expect(second).toMatchObject({ processed: 1, sent: 0, skipped: 1, failed: 0, review: 0 });
     expect(audits(database, "DONOR_CERTIFICATE_FAILED")).toHaveLength(0);
     expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith(expect.objectContaining({ event: "donor_certificate_record_failed" }));
   });
 
   it("counts a good send as sent when its result cannot be recorded, and does not send it again", async () => {
@@ -104,6 +105,7 @@ describe("annual certificate delivery on real SQLite", () => {
     expect(second).toMatchObject({ processed: 0, sent: 0 });
     expect(audits(database, "DONOR_CERTIFICATE_SENT")).toHaveLength(1);
     expect(logged).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith(expect.objectContaining({ event: "donor_certificate_record_failed" }));
   });
 
   it("sends once when a second run overlaps one that is held at the moment of sending", async () => {

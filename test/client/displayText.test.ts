@@ -166,6 +166,7 @@ describe("audit log labels cover what the worker writes", () => {
     "DONATION_INTENT_BINDING_REJECTED",
     "DONOR_CERTIFICATE_SENT",
     "DONOR_CERTIFICATE_FAILED",
+    "DONOR_CERTIFICATE_REVIEW",
     "F960_EXPORTED",
     "F960_INSPECTION_EXPORTED",
     "N1CO_RECEIVED",
