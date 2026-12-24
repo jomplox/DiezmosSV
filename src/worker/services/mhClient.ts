@@ -3,10 +3,17 @@ import type { Ambiente, Env, MhResponse } from "../types";
 import { nowIso } from "../utils/dates";
 import { generationCode } from "../utils/ids";
 import { assertDeploymentAllowsAmbiente } from "./environmentPolicy";
+import { logMhSignInRefused, type MhSignInAddress } from "./observability";
 
 const MH_REQUEST_TIMEOUT_MS = 60 * 1000;
 const MH_REDACTION = "[REDACTED]";
 const MH_TOKEN_TYPE = "Bearer";
+const MH_REFUSAL_MESSAGE_LENGTH = 200;
+const MH_SIGN_IN_ADDRESS_NAMES: Record<MhSignInAddress, string> = {
+  test: "pruebas",
+  central: "central",
+  production: "producción"
+};
 const PUBLIC_INDETERMINATE_ESTADOS = new Set([
   "ACEPTADO",
   "NO PROCESADO",
@@ -70,22 +77,15 @@ export class MhClient {
       return cached.token;
     }
 
-    const credentials = this.credentials(ambiente);
-    const primaryAuthUrl = mhEndpoint(this.env, "auth", ambiente);
-    let data = await this.authenticate(primaryAuthUrl, credentials);
-    let token = data.body?.token;
-
-    // Some Ministerio de Hacienda test accounts are provisioned through the central auth service while still transmitting to TEST endpoints.
-    if (!token && ambiente === "00" && isInvalidCredentials(data)) {
-      const fallbackAuthUrl = resolveMhTestAuthFallbackEndpoint(this.env);
-      if (fallbackAuthUrl) {
-        data = await this.authenticate(fallbackAuthUrl, credentials);
-        token = data.body?.token;
+    const refusals: MhSignInRefusal[] = [];
+    let token: string;
+    try {
+      token = await this.signIn(ambiente, refusals);
+    } catch (error) {
+      for (const { address, status, code } of refusals) {
+        logMhSignInRefused(this.env, { address, status, code });
       }
-    }
-
-    if (!token) {
-      throw new Error("La autenticación con el Ministerio de Hacienda no devolvió body.token");
+      throw withMhRefusals(error, refusals);
     }
     const expiresAt = new Date(Date.now() + 23 * 60 * 60 * 1000).toISOString();
     await this.env.DB.prepare(
@@ -98,6 +98,28 @@ export class MhClient {
     return token;
   }
 
+  /** Asks MH for a token, and leaves in `refusals` each answer that brought none. */
+  private async signIn(ambiente: Ambiente, refusals: MhSignInRefusal[]): Promise<string> {
+    const credentials = this.credentials(ambiente);
+    const primaryAuthUrl = mhEndpoint(this.env, "auth", ambiente);
+    let data = await this.authenticate(ambiente === "01" ? "production" : "test", primaryAuthUrl, credentials, refusals);
+    let token = data.body?.token;
+
+    // Some Ministerio de Hacienda test accounts are provisioned through the central auth service while still transmitting to TEST endpoints.
+    if (!token && ambiente === "00" && isInvalidCredentials(data)) {
+      const fallbackAuthUrl = resolveMhTestAuthFallbackEndpoint(this.env);
+      if (fallbackAuthUrl) {
+        data = await this.authenticate("central", fallbackAuthUrl, credentials, refusals);
+        token = data.body?.token;
+      }
+    }
+
+    if (!token) {
+      throw new Error("La autenticación con el Ministerio de Hacienda no devolvió body.token");
+    }
+    return token;
+  }
+
   private async getPreDispatchToken(ambiente: Ambiente): Promise<string> {
     try {
       return await this.getToken(ambiente);
@@ -106,7 +128,12 @@ export class MhClient {
     }
   }
 
-  private async authenticate(url: string, credentials: { user: string; password: string }): Promise<MhAuthResponse> {
+  private async authenticate(
+    address: MhSignInAddress,
+    url: string,
+    credentials: { user: string; password: string },
+    refusals: MhSignInRefusal[]
+  ): Promise<MhAuthResponse> {
     const form = new URLSearchParams();
     form.set("user", credentials.user);
     form.set("pwd", credentials.password);
@@ -119,18 +146,13 @@ export class MhClient {
       body: form
     });
     if (!response.ok) {
+      const explained = mhRefusal(address, response.status, await readAuthResponse(response).catch(() => ({})), credentials);
+      if (explained.code || explained.message || refusals.length) refusals.push(explained);
       throw new Error(`Falló la autenticación con el Ministerio de Hacienda (HTTP ${response.status})`);
     }
-    const text = await response.text();
-    if (!text) return {};
-    try {
-      const parsed: unknown = JSON.parse(text);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? parsed as MhAuthResponse
-        : {};
-    } catch {
-      return {};
-    }
+    const data = await readAuthResponse(response);
+    if (!data.body?.token) refusals.push(mhRefusal(address, response.status, data, credentials));
+    return data;
   }
 
   private jsonHeaders(token: string): HeadersInit {
@@ -185,6 +207,63 @@ interface MhAuthResponse {
     token?: string;
   };
   tokenType?: string;
+}
+
+async function readAuthResponse(response: Response): Promise<MhAuthResponse> {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as MhAuthResponse
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+interface MhSignInRefusal {
+  address: MhSignInAddress;
+  status: number;
+  code: string | null;
+  message: string | null;
+}
+
+function mhRefusal(
+  address: MhSignInAddress,
+  status: number,
+  data: MhAuthResponse,
+  { user, password }: { user: string; password: string }
+): MhSignInRefusal {
+  const code = String(data.body?.codigoMsg ?? "");
+  return {
+    address,
+    status,
+    code: /^\d{3}$/.test(code) ? code : null,
+    message: safeRefusalMessage(data.body?.descripcionMsg, providerRedactions(user, password, ""))
+  };
+}
+
+// MH's own words reach the audit and the admin. A message that repeats a credential is
+// dropped whole, and what could be a document number or a token is masked in the others.
+function safeRefusalMessage(value: unknown, credentials: string[]): string | null {
+  if (typeof value !== "string") return null;
+  const lowerCase = value.toLowerCase();
+  if (credentials.some((credential) => lowerCase.includes(credential.toLowerCase()))) return null;
+  return value
+    .replace(/[\p{C}\s]+/gu, " ")
+    .replace(/\S{20,}|\d[\d .-]{6,}\d/g, MH_REDACTION)
+    .slice(0, MH_REFUSAL_MESSAGE_LENGTH)
+    .trim() || null;
+}
+
+function withMhRefusals(error: unknown, refusals: MhSignInRefusal[]): unknown {
+  if (!refusals.some(({ code, message }) => code || message)) return error;
+  const answers = refusals.map(({ address, status, code, message }) =>
+    `${MH_SIGN_IN_ADDRESS_NAMES[address]} respondió ${[code, message].filter(Boolean).join(" ") || `HTTP ${status}`}`
+  );
+  const reason = error instanceof Error ? error.message : String(error);
+  return new Error(`${reason} (${answers.join("; ")})`, { cause: error });
 }
 
 function isInvalidCredentials(data: MhAuthResponse): boolean {

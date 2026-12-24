@@ -23,6 +23,7 @@ type Outcome = "accepted" | "rejected" | "notSent" | "unknown" | "verdictLost"
 
 const PRE_DISPATCH = "MH_PRE_DISPATCH_ERROR";
 const REFUSED = "Falló la autenticación con el Ministerio de Hacienda (HTTP 503)";
+const NO_TOKEN = "La autenticación con el Ministerio de Hacienda no devolvió body.token (pruebas respondió 103 CONTRASEÑA EXPIRADA)";
 const D1_LOST = "D1_ERROR: Network connection lost.";
 const OBSERVACION = "Campo #/receptor/numDocumento inválido";
 const RECEIPT_SENT = "EMAIL_SENT by SYSTEM: Comprobante enviado al correo registrado.";
@@ -34,11 +35,15 @@ const takeClaim = (rig: Rig) => () => rig.change({ fiscal_operation_claim_id: OT
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 /** Each case, the outcome it must end in, and the reason it leaves behind. */
-const CASES: Array<{ name: string; outcome: Outcome; why?: string; arrange: (rig: Rig) => void }> = [
+const CASES: Array<{ name: string; outcome: Outcome; why?: string; logs?: string[]; arrange: (rig: Rig) => void }> = [
   { name: "MH accepts", outcome: "accepted", arrange: () => undefined },
   { name: "MH rejects", outcome: "rejected", arrange: (rig) => { rig.mh.reception = receptionRejected; } },
   { name: "the stored token cannot be read", outcome: "notSent", why: D1_LOST, arrange: (rig) => rig.d1.failOn(STATEMENTS.readToken) },
   { name: "MH refuses the token", outcome: "notSent", why: REFUSED, arrange: refuseSignIn },
+  {
+    name: "MH answers the sign-in without a token", outcome: "notSent", why: NO_TOKEN, logs: ["mh_sign_in_refused"],
+    arrange: (rig) => { rig.mh.signIn = async () => Response.json({ status: "ERROR", body: { codigoMsg: "103", descripcionMsg: "CONTRASEÑA EXPIRADA" } }); }
+  },
   { name: "the new token cannot be stored", outcome: "notSent", why: D1_LOST, arrange: (rig) => rig.d1.failOn(STATEMENTS.storeToken) },
   {
     name: "the connection drops mid-request", outcome: "unknown",
@@ -234,14 +239,15 @@ const WOMPI: Caller[] = ["queue, Wompi CDE", "scheduled job", "operator retry", 
 describe.each(CALLERS)("%s", (caller) => {
   const cases = CASES.filter(({ outcome }) => EXPECTED[caller]("")[outcome]);
 
-  it.each(cases)("$name: $outcome", async ({ outcome, why = "", arrange }) => {
+  it.each(cases)("$name: $outcome", async ({ outcome, why = "", logs = [], arrange }) => {
     const rig = await buildRig(caller);
     arrange(rig);
 
     const answer = await rig.run[caller]();
 
     const seen = rig.observe();
-    expect({ answer, ...seen }).toEqual(EXPECTED[caller](why)[outcome]);
+    const expected = EXPECTED[caller](why)[outcome]!;
+    expect({ answer, ...seen }).toEqual({ ...expected, logs: [...logs, ...expected.logs] });
 
     // MH works again and each of them tries, so that a second transmission would show.
     rig.recover();
