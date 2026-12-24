@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import worker from "../../src/worker/index";
-import { AuthService, hashForStorage, hashPassword } from "../../src/worker/services/auth";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { hashForStorage, hashPassword } from "../../src/worker/services/auth";
+import { env } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { sqliteD1 } from "./support/sqliteD1";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -100,10 +102,34 @@ describe("auth password hashing", () => {
   });
 });
 
-describe("login failure work equivalence", () => {
+describe("sign-in password work", () => {
   const knownFirst = "2a48b73a4b58947ff6b4a5a9535702d5cc2a43e524c7d71b6bb89353147fc467";
   const knownSecond = "e2943461247a19a80553d387e3bdd3430becc228e3375d09b651c3e0bf59dd31";
   const chainSaltSuffix = ":diezmossv-pbkdf2-chain-v1";
+
+  /** Signs in as the one account of a fresh database, or as nobody it knows. */
+  async function signIn(storedHash: string | null, disabledAt: string | null, password: string) {
+    const database = migratedDatabase();
+    onTestFinished(() => database.close());
+    if (storedHash !== null) {
+      database
+        .prepare("UPDATE users SET email = 'candidate@example.org', password_hash = ?, password_salt = 'known-salt', disabled_at = ?")
+        .run(storedHash, disabledAt);
+    }
+    const response = await worker.fetch(
+      new Request("https://example.org/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.42" },
+        body: JSON.stringify({ email: "candidate@example.org", password })
+      }),
+      env(sqliteD1(database))
+    );
+    return {
+      response,
+      user: database.prepare("SELECT password_hash, password_salt FROM users").get() as Record<string, string>,
+      sessions: database.prepare("SELECT id FROM sessions").all().length
+    };
+  }
 
   it.each([
     ["missing", null, null, true],
@@ -138,28 +164,7 @@ describe("login failure work equivalence", () => {
       }
     });
 
-    const db = new InMemoryD1();
-    if (storedHash !== null) {
-      db.users.push({
-        id: "user_candidate",
-        email: "candidate@example.org",
-        name: "Candidate",
-        role: "ADMIN",
-        password_hash: storedHash,
-        password_salt: "known-salt",
-        disabled_at: disabledAt,
-        auth_generation: 0
-      });
-    }
-
-    const response = await worker.fetch(
-      new Request("https://example.org/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.42" },
-        body: JSON.stringify({ email: "candidate@example.org", password: "Wrong#Password2026" })
-      }),
-      env(db)
-    );
+    const { response, user, sessions } = await signIn(storedHash, disabledAt, "Wrong#Password2026");
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: "auth_error", message: "Credenciales inválidas" });
@@ -167,8 +172,8 @@ describe("login failure work equivalence", () => {
     expect(Math.max(...iterationCounts)).toBe(100_000);
     const firstSalt = usesDummyWork ? "diezmossv-login-dummy-v1" : "known-salt";
     expect(salts).toEqual([firstSalt, `${firstSalt}${chainSaltSuffix}`]);
-    expect(db.sessions).toHaveLength(0);
-    if (storedHash !== null) expect(db.users[0].password_hash).toBe(storedHash);
+    expect(sessions).toBe(0);
+    if (storedHash !== null) expect(user).toEqual({ password_hash: storedHash, password_salt: "known-salt" });
   });
 
   it.each([
@@ -192,29 +197,17 @@ describe("login failure work equivalence", () => {
       }
     });
 
-    const db = new InMemoryD1();
-    db.users.push({
-      id: "user_candidate",
-      email: "candidate@example.org",
-      name: "Candidate",
-      role: "ADMIN",
-      password_hash: storedHash,
-      password_salt: "known-salt",
-      disabled_at: null,
-      auth_generation: 0
-    });
+    const { response, user, sessions } = await signIn(storedHash, null, "Known#Password2026");
 
-    const result = await new AuthService(env(db)).login("candidate@example.org", "Known#Password2026");
-
-    expect(result.user.email).toBe("candidate@example.org");
+    expect(response.status).toBe(200);
     expect(iterationCounts).toEqual(Array.from({ length: expectedCalls }, () => 100_000));
-    expect(db.sessions).toHaveLength(1);
+    expect(sessions).toBe(1);
     if (upgrades) {
-      expect(db.users[0].password_hash).toMatch(/^pbkdf2-chain-v1\$100000\$[0-9a-f]{64}$/);
-      expect(db.users[0].password_hash).not.toBe(storedHash);
+      expect(user.password_hash).toMatch(/^pbkdf2-chain-v1\$100000\$[0-9a-f]{64}$/);
+      expect(user.password_hash).not.toBe(storedHash);
     } else {
-      expect(db.users[0].password_hash).toBe(storedHash);
-      expect(db.users[0].password_salt).toBe("known-salt");
+      expect(user.password_hash).toBe(storedHash);
+      expect(user.password_salt).toBe("known-salt");
     }
   });
 });

@@ -172,6 +172,7 @@ export class StripeGiftConflictError extends Error {
   }
 }
 
+/** Stores the reservation, or returns the one the request already has under another id. */
 export async function reserveStripeCheckout(
   db: D1Database,
   input: {
@@ -186,10 +187,7 @@ export async function reserveStripeCheckout(
     providerCreationClaimId: string;
     now: string;
   }
-): Promise<{
-  kind: "CREATED" | "EXISTING" | "CONFLICT";
-  record: StripeCheckoutRecord;
-}> {
+): Promise<StripeCheckoutRecord> {
   await db.prepare(
     `INSERT OR IGNORE INTO stripe_checkout_sessions (
        id, request_id, request_fingerprint, frequency, gift_type, amount_cents, currency,
@@ -213,15 +211,7 @@ export async function reserveStripeCheckout(
   if (!record) {
     throw new Error("Stripe Checkout reservation could not be read");
   }
-  if (record.id === input.id) {
-    return { kind: "CREATED", record };
-  }
-  const matches = record.request_fingerprint === input.requestFingerprint
-    && record.frequency === input.frequency
-    && record.gift_type === input.giftType
-    && record.amount_cents === input.amountCents
-    && record.livemode === (input.livemode ? 1 : 0);
-  return { kind: matches ? "EXISTING" : "CONFLICT", record };
+  return record;
 }
 
 export async function getStripeCheckoutByRequestId(
@@ -329,19 +319,6 @@ export async function getStripeCheckoutByPortalEmailLink(
   ).bind(input.tokenHash, input.now).first<StripeCheckoutRecord>();
 }
 
-export async function revokeStripePortalCapability(
-  db: D1Database,
-  input: { checkoutId: string; now: string }
-): Promise<boolean> {
-  const result = await db.prepare(
-    `UPDATE stripe_checkout_sessions
-        SET portal_capability_revoked_at = ?, updated_at = ?
-      WHERE id = ? AND portal_capability_hash IS NOT NULL
-        AND portal_capability_revoked_at IS NULL`
-  ).bind(input.now, input.now, input.checkoutId).run();
-  return Number(result.meta?.changes ?? 0) > 0;
-}
-
 export async function attachStripeCheckoutSession(
   db: D1Database,
   input: {
@@ -358,19 +335,15 @@ export async function attachStripeCheckoutSession(
   }
   await db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET stripe_session_id = ?,
-            status = CASE WHEN status = 'CREATING' THEN 'OPEN' ELSE status END,
-            expires_at = ?,
-            error_code = CASE WHEN status = 'CREATING' THEN NULL ELSE error_code END,
-            creation_outcome_class = CASE
-              WHEN status = 'CREATING' THEN NULL ELSE creation_outcome_class END,
-            updated_at = ?
+        SET stripe_session_id = ?, status = 'OPEN', expires_at = ?,
+            error_code = NULL, creation_outcome_class = NULL, updated_at = ?
       WHERE id = ? AND stripe_session_id IS NULL`
   ).bind(input.stripeSessionId, input.expiresAt, input.now, input.id).run();
   const attached = await getStripeCheckoutById(db, input.id);
   return attached?.stripe_session_id === input.stripeSessionId ? attached : null;
 }
 
+/** Once one attempt under a key was unclear, a later rejection cannot show that it opened no session. */
 export async function failStripeCheckoutCreation(
   db: D1Database,
   input: {
@@ -382,7 +355,10 @@ export async function failStripeCheckoutCreation(
 ): Promise<boolean> {
   const result = await db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET status = 'FAILED', error_code = ?, creation_outcome_class = ?, updated_at = ?
+        SET status = 'FAILED', error_code = ?,
+            creation_outcome_class = CASE
+              WHEN creation_outcome_class = 'AMBIGUOUS' THEN 'AMBIGUOUS' ELSE ? END,
+            updated_at = ?
       WHERE id = ? AND status = 'CREATING' AND stripe_session_id IS NULL`
   ).bind(input.errorCode, input.outcomeClass, input.now, input.id).run();
   return Number(result.meta?.changes ?? 0) > 0;
@@ -426,16 +402,8 @@ export async function reclaimStripeCheckoutCreation(
   }
   return db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET request_fingerprint = CASE
-              WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN ?
-              ELSE request_fingerprint END,
-            status = 'CREATING', creation_attempt_count = creation_attempt_count + 1,
-            idempotency_generation = idempotency_generation
-              + CASE WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN 1 ELSE 0 END,
-            creation_outcome_class = CASE
-              WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN NULL
-              ELSE creation_outcome_class END,
-            error_code = NULL, updated_at = ?
+        SET status = 'CREATING', creation_attempt_count = creation_attempt_count + 1,
+            creation_outcome_class = 'AMBIGUOUS', error_code = NULL, updated_at = ?
       WHERE id = ? AND stripe_session_id IS NULL
         AND creation_attempt_count < 3
         AND creation_outcome_class IS NOT 'DEFINITE_FAILURE'
@@ -446,7 +414,6 @@ export async function reclaimStripeCheckoutCreation(
         )
       RETURNING *`
   ).bind(
-    input.requestFingerprint,
     input.now,
     input.id,
     input.requestFingerprint,

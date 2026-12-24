@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { EmailService } from "../../src/worker/services/email";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -22,8 +22,7 @@ describe("Stripe public donation routes", () => {
       "INSERT INTO app_settings (key, value) VALUES ('branding_display_name', 'Organización de Prueba')"
     ).run();
     workerEnv = {
-      ...env(new InMemoryD1()),
-      DB: sqliteD1(database),
+      ...env(sqliteD1(database)),
       APP_ENV: "local",
       APP_ORIGIN: origin,
       STRIPE_MOCK_MODE: "1"
@@ -452,6 +451,36 @@ describe("Stripe public donation routes", () => {
       creation_outcome_class: "AMBIGUOUS",
       idempotency_generation: 1
     });
+  });
+
+  // The Stripe client repeats a create by itself, so one attempt can hide an unclear answer.
+  it("keeps a create unclear when Stripe rejects only its repetition", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const creationKeys: string[] = [];
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      creationKeys.push(request.headers.get("idempotency-key") ?? "");
+      return creationKeys.length === 1
+        ? stripeJson({ error: { type: "api_error", message: "unclear fixture" } }, 500)
+        : stripeJson({ error: { type: "invalid_request_error", message: "rejected fixture" } }, 401, {
+            "stripe-should-retry": "false"
+          });
+    }));
+    const proxyEnv = stripeProxyEnv(workerEnv);
+    try {
+      const attempt = createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" });
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      await vi.runAllTimersAsync();
+      expect((await attempt).response.status).toBe(502);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" })).response.status).toBe(502);
+
+    expect(creationKeys).toEqual(Array(3).fill(`stripe-checkout:${requestId}`));
+    expect(database.prepare(
+      "SELECT creation_outcome_class, idempotency_generation FROM stripe_checkout_sessions WHERE request_id = ?"
+    ).get(requestId)).toEqual({ creation_outcome_class: "AMBIGUOUS", idempotency_generation: 1 });
   });
 
   it("rereads durable state after losing a concurrent Checkout reclaim", async () => {

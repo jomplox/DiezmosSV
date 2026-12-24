@@ -1228,6 +1228,11 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         ) {
           control.commit(() => resendRequestIds.current.delete(target.id));
         }
+        if (isApiError(error) && error.details.error === "receipt_superseded" && control.isOwner()) {
+          // The CDE is no longer what the panel shows. A failed reload must not hide why.
+          await refresh(control).catch(() => undefined);
+          control.commit(() => setSelectedDocumentDetailVersion((current) => current + 1));
+        }
         throw error;
       }
       if (!control.commit(() => {

@@ -1,11 +1,12 @@
-import { getEmisorConfig, getMhCertificateXml, isMockMode, requireSecret } from "./config";
+import { getEmisorConfig, getMhCertificateXml, isMockMode, requireSecret, resolveAppOrigin } from "./config";
 import { buildAdvancedCdeDocument, buildDirectCdeDocument, buildInvalidacionEvent, cdeDocumentSummary, paymentReferenceLabel, webhookDonorComplemento, type DirectCdeInput, type InvalidationInput } from "./domain/dteBuilder";
 import { parseManualPaymentReference, type ManualPaymentReferenceFields } from "../shared/manualPaymentReference";
 import { certificateExpiry, signMhDocument } from "./domain/signer";
 import { N1CO_SIGNATURE_HEADER, N1coPayloadError, n1coWebhookFromOrder, parseN1coWebhookEvent, verifyN1coSignature } from "./domain/n1co";
 import { ambienteFromWompi, isApprovedDonation, normalizeWompiWebhook, verifyWompiHash, WompiPayloadError, wompiHashHeader, wompiWebhookFromPaymentLink } from "./domain/wompi";
 import { ALERT_EMAIL_SETTING_KEY, normalizeAlertRecipients, sendOperationalAlert } from "./services/alerts";
-import { AuthError, AuthService, BootstrapUnavailableError, InvalidLoginStepUpChallengeError, LOGIN_STEP_UP_TTL_MINUTES, PASSWORD_RESET_TTL_MINUTES, PasswordPolicyError, PasswordResetError, requireRole, type AuthUser, type Role, UserNotFoundError } from "./services/auth";
+import { AuthError, AuthService, BootstrapUnavailableError, PASSWORD_RESET_TTL_MINUTES, PasswordPolicyError, PasswordResetError, requireRole, type AuthUser, type Role, UserNotFoundError } from "./services/auth";
+import { authThrottleExpiresIso, authThrottleSinceIso, rateLimitKey } from "./services/authThrottle";
 import {
   CredentialWriterConfigError,
   StripeCredentialValidationError,
@@ -22,6 +23,7 @@ import {
 } from "./services/credentials";
 import {
   applyIntentDatos,
+  claimProviderCreation,
   clientIpFrom,
   createDonationIntent,
   createDraftDonationIntent,
@@ -30,20 +32,19 @@ import {
   IntentDatosError,
   IntentLinkError,
   intentProviderFor,
+  intentThrottleExpiresIso,
   intentThrottleSinceIso,
   IntentValidationError,
   INTENT_THROTTLE_LIMIT,
   INTENT_THROTTLE_WINDOW_MINUTES,
-  PROVIDER_CREATION_CLIENT_LIMIT,
   PROVIDER_CREATION_GLOBAL_LIMIT,
   PROVIDER_CREATION_PROVIDER_LIMIT,
-  providerCreationRateIdentity,
   isDraftIntentBody,
   validateDatosInput,
   validateDraftIntentInput,
   validateIntentInput
 } from "./services/donations";
-import { classifyEmailDispatchError, emailDeliveryAuditEvidence, EmailService, type EmailDeliveryResult } from "./services/email";
+import { emailDeliveryAuditEvidence, EmailService, receiptEmailType } from "./services/email";
 import {
   EMAIL_REPLY_TO_SETTING_KEY,
   EMAIL_SENDER_NAME_SETTING_KEY,
@@ -54,24 +55,29 @@ import {
 } from "./services/emailSender";
 import { DEFAULT_EMAIL_TEMPLATES, EMAIL_TEMPLATES_SETTING_KEY, EmailTemplateStoredStateError, EmailTemplateValidationError, emailTemplateResponse, normalizeEmailTemplateSettings, parseEmailTemplateScope, parseEmailTemplates, prepareScopedEmailTemplateUpdate } from "./services/emailTemplates";
 import { resolveDonationIntentBinding } from "./services/donationIntentBinding";
-import { campaignEmailTemplates, GiftPurposeError, resolveGiftPurpose } from "./services/giftPurpose";
+import { GiftPurposeError, resolveGiftPurpose } from "./services/giftPurpose";
 import { issuanceFailureEvidence } from "./services/issuanceFailure";
 import { createStripeGateway, stripeWebhookSecretGeneration, StripeWebhookSignatureError } from "./services/stripeClient";
 import {
   StripeConfigurationError,
   StripeDonationValidationError,
   STRIPE_API_VERSION,
-  buildStripeCheckoutSessionParams,
-  integrationIdentifierForRequest,
   resolveStripeConfiguration,
-  stripeCheckoutRequestFingerprint,
   validateStripeCheckoutInput
 } from "./services/stripeDonations";
+import {
+  findStripeCheckout,
+  openStripeCheckout,
+  type StripeCheckoutContext,
+  type StripeCheckoutRefusal,
+  type StripeEmbeddedSession
+} from "./services/stripeCheckoutAttempt";
 import { StripeWebhookEventError } from "./services/stripeEventFields";
 import { processStripeWebhookEvent } from "./services/stripeWebhook";
 import { deliverNextStripeAcknowledgment } from "./services/stripeAcknowledgment";
 import { adoptLegacyStripeSubscription, StripeLegacyAdoptionError } from "./services/stripeLegacyAdoption";
 import { logWorkerError } from "./services/observability";
+import { deliverReceipt } from "./services/receiptDelivery";
 import { stagingSmokeRunId } from "./services/stagingSmoke";
 import {
   assertDeploymentCanCollectPayments,
@@ -136,6 +142,7 @@ import { MhClient, MhPreDispatchError } from "./services/mhClient";
 import { IssuancePipeline } from "./services/pipeline";
 import { loadPdfBrandingLogo, renderDtePdf } from "./services/pdf";
 import { auditContextFrom } from "./services/requestContext";
+import { completeStepUp, signIn } from "./services/signIn";
 import { hasAccountAuditAudience, projectAuditRows, projectContingencyEvents } from "./services/auditProjection";
 import { BackupArchiveTooLargeError, BACKUP_MONTH_DOWNLOAD_MAX_BYTES, collectBackupMonthObjects, manifestedBackupTableKey, listBackupMonths, verifyBackupMonth } from "./services/backups";
 import { zipStored } from "./utils/zip";
@@ -150,6 +157,7 @@ import {
   WOMPI_NOTIFY_DONOR_EMAIL_SETTING_KEY,
   WompiNotificationValidationError
 } from "./services/wompiNotifications";
+import { donorFilterLengthError } from "../shared/donorFilters";
 import { isValidEmail } from "../shared/email";
 import { elSalvadorDateOnly, formatElSalvadorDate } from "../shared/legalWindows";
 import { elSalvadorRangeWindow, previousElSalvadorMonth } from "../shared/elSalvadorCalendar";
@@ -211,22 +219,10 @@ const WOMPI_RECONCILIATION_RECHECK_MS = 10 * 60 * 1000;
 // the Wompi cadence; a donor polling the thank-you page may trigger at most one
 // order lookup per intent per this interval.
 const N1CO_STATUS_POLL_RECHECK_MS = 20 * 1000;
-// Auth throttling uses atomic claim ledgers for aggregate login attempts and
-// password-reset requests. Account-specific login failures remain keyed on
-// (email, caller IP), so a third party cannot lock out a victim's email by spamming
-// failures from another address while brute-force traffic from one IP is still capped.
-const AUTH_THROTTLE_WINDOW_MINUTES = 15;
-const LOGIN_FAILED_LIMIT = 5;
-const LOGIN_IP_ATTEMPT_LIMIT = 60;
-const LOGIN_MFA_ISSUANCE_LIMIT = 5;
 const PASSWORD_RESET_PAIR_LIMIT = 3;
 const PASSWORD_RESET_ACCOUNT_LIMIT = 3;
 const BOOTSTRAP_ATTEMPT_LIMIT = 10;
 const BOOTSTRAP_TOKEN_PATTERN = /^bt_[A-Za-z0-9_-]{43}$/;
-const STRIPE_RECOVERY_WINDOW_MS = 15 * 60 * 1000;
-const STRIPE_RECOVERY_LEASE_MS = 60 * 1000;
-const STRIPE_RECOVERY_IDENTITY_LIMIT = 5;
-const STRIPE_RECOVERY_IP_LIMIT = 20;
 const STRIPE_PORTAL_CAPABILITY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const STRIPE_PORTAL_RATE_WINDOW_MS = 15 * 60 * 1000;
 const STRIPE_PORTAL_IP_LIMIT = 10;
@@ -302,43 +298,6 @@ function wompiIssuanceOperationFailedResponse(): Response {
   );
 }
 
-function authThrottleSinceIso(): string {
-  return new Date(Date.now() - AUTH_THROTTLE_WINDOW_MINUTES * 60_000).toISOString();
-}
-
-function authThrottleExpiresIso(): string {
-  return new Date(Date.now() + AUTH_THROTTLE_WINDOW_MINUTES * 60_000).toISOString();
-}
-
-async function rateLimitKey(value: string | null): Promise<string> {
-  return sha256Hex(utf8Bytes(value?.trim() || "unknown"));
-}
-
-async function providerCreationClientKeys(clientIp: string | null): Promise<{
-  clientKeyHash: string;
-  legacyClientKeyHash: string;
-}> {
-  const [clientKeyHash, legacyClientKeyHash] = await Promise.all([
-    rateLimitKey(providerCreationRateIdentity(clientIp)),
-    rateLimitKey(clientIp)
-  ]);
-  return { clientKeyHash, legacyClientKeyHash };
-}
-
-function loginMfaUnavailableResponse(): Response {
-  return jsonResponse(
-    {
-      error: "login_mfa_unavailable",
-      message: "No se pudo enviar el código de verificación. Intente de nuevo en unos minutos."
-    },
-    { status: 503 }
-  );
-}
-
-function intentThrottleExpiresIso(): string {
-  return new Date(Date.now() + INTENT_THROTTLE_WINDOW_MINUTES * 60_000).toISOString();
-}
-
 function providerCreationClientLimitedResponse(): Response {
   return jsonResponse(
     {
@@ -352,10 +311,7 @@ function providerCreationClientLimitedResponse(): Response {
 async function providerCreationLimitedResponse(
   ctx: ApiRouteContext,
   provider: "WOMPI" | "STRIPE",
-  claim: Extract<
-    Awaited<ReturnType<Repository["claimProviderCreationBudget"]>>,
-    { kind: "LIMITED" }
-  >,
+  claim: { scope: "CLIENT" | "PROVIDER" | "GLOBAL" },
   now: string
 ): Promise<Response> {
   if (claim.scope === "CLIENT") {
@@ -425,17 +381,6 @@ async function listAuditForUser(
   entityId?: string
 ): Promise<Array<Record<string, unknown>>> {
   return projectAuditRows(await repo.listAudit(entityType, entityId), user.role);
-}
-
-// Canonical public origin for links emailed to users (password reset). Built from the
-// configured APP_ORIGIN so a poisoned Host header cannot redirect reset tokens to an
-// attacker; falls back to the request origin only when APP_ORIGIN is unset (local dev).
-function resolveAppOrigin(env: Env, url: URL): string {
-  const configured = env.APP_ORIGIN?.trim();
-  if (configured) {
-    return new URL(configured).origin;
-  }
-  return url.origin;
 }
 
 function redirectToCanonicalDocument(env: Env, url: URL): Response | null {
@@ -1667,19 +1612,13 @@ async function handleCreateDonationIntent(ctx: ApiRouteContext): Promise<Respons
     throw error;
   }
   const claimNow = nowIso();
-  const clientKeys = await providerCreationClientKeys(clientIp);
   // One SV-door budget whichever provider mints the link (the claims table knows
   // WOMPI and STRIPE only).
-  const providerClaim = await ctx.repo.claimProviderCreationBudget({
+  const providerClaim = await claimProviderCreation(ctx.repo, {
     provider: "WOMPI",
-    ...clientKeys,
     stripeRequestId: null,
-    now: claimNow,
-    cutoff: intentThrottleSinceIso(),
-    expiresAt: intentThrottleExpiresIso(),
-    clientLimit: PROVIDER_CREATION_CLIENT_LIMIT,
-    providerLimit: PROVIDER_CREATION_PROVIDER_LIMIT,
-    globalLimit: PROVIDER_CREATION_GLOBAL_LIMIT
+    clientIp,
+    now: claimNow
   });
   if (providerClaim.kind === "LIMITED") {
     return providerCreationLimitedResponse(ctx, "WOMPI", providerClaim, claimNow);
@@ -1756,434 +1695,81 @@ async function handleCreateStripeCheckout(ctx: ApiRouteContext): Promise<Respons
     throw error;
   }
 
-  const existing = await ctx.repo.getStripeCheckoutByRequestId(input.requestId);
-  let checkout: import("./storage/repository").StripeCheckoutRecord;
-  let params: ReturnType<typeof buildStripeCheckoutSessionParams>;
-  if (existing) {
-    const plan = await prepareExistingStripeCheckoutCreation(ctx, existing, input, stripeConfiguration);
-    if (plan instanceof Response) return plan;
-    ({ checkout, params } = plan);
-  } else {
-    const clientIp = clientIpFrom(ctx.request);
-    const claimNow = nowIso();
-    const clientKeys = await providerCreationClientKeys(clientIp);
-    const providerClaim = await ctx.repo.claimProviderCreationBudget({
-      provider: "STRIPE",
-      ...clientKeys,
-      stripeRequestId: input.requestId,
-      now: claimNow,
-      cutoff: intentThrottleSinceIso(),
-      expiresAt: intentThrottleExpiresIso(),
-      clientLimit: PROVIDER_CREATION_CLIENT_LIMIT,
-      providerLimit: PROVIDER_CREATION_PROVIDER_LIMIT,
-      globalLimit: PROVIDER_CREATION_GLOBAL_LIMIT
-    });
-    if (providerClaim.kind === "LIMITED") {
-      return providerCreationLimitedResponse(ctx, "STRIPE", providerClaim, claimNow);
-    }
-    if (providerClaim.kind === "DUPLICATE") {
-      const concurrent = await ctx.repo.getStripeCheckoutByRequestId(input.requestId);
-      if (!concurrent) return stripeCheckoutCreationInProgressResponse();
-      const plan = await prepareExistingStripeCheckoutCreation(
+  const opening = await openStripeCheckout(stripeCheckoutContext(ctx), stripeConfiguration, input);
+  switch (opening.kind) {
+    case "READY":
+      return stripeCheckoutClientResponse(
         ctx,
-        concurrent,
-        input,
-        stripeConfiguration
+        opening.checkout,
+        opening.session,
+        stripeConfiguration,
+        opening.opened ? 201 : 200
       );
-      if (plan instanceof Response) return plan;
-      ({ checkout, params } = plan);
-    } else {
-      const checkoutId = newId("stripe_checkout");
-      let request: Awaited<ReturnType<typeof buildStripeCheckoutCreationRequest>>;
-      let reservation: Awaited<ReturnType<Repository["reserveStripeCheckout"]>>;
-      try {
-        request = await buildStripeCheckoutCreationRequest(
-          ctx,
-          checkoutId,
-          input,
-          stripeConfiguration
-        );
-        reservation = await ctx.repo.reserveStripeCheckout({
-          id: checkoutId,
-          requestId: input.requestId,
-          requestFingerprint: request.fingerprint,
-          frequency: input.frequency,
-          giftType: input.giftType,
-          giftPurpose: input.giftPurpose,
-          amountCents: input.amountCents,
-          livemode: stripeConfiguration.livemode,
-          providerCreationClaimId: providerClaim.id,
-          now: claimNow
-        });
-      } catch (error) {
-        await ctx.repo.releaseUnusedProviderCreationClaim(providerClaim.id);
-        throw error;
-      }
-      if (reservation.kind !== "CREATED") {
-        await ctx.repo.releaseUnusedProviderCreationClaim(providerClaim.id);
-        const plan = await prepareExistingStripeCheckoutCreation(
-          ctx,
-          reservation.record,
-          input,
-          stripeConfiguration
-        );
-        if (plan instanceof Response) return plan;
-        ({ checkout, params } = plan);
-      } else {
-        checkout = reservation.record;
-        params = request.params;
-      }
-    }
+    case "LIMITED":
+      return providerCreationLimitedResponse(ctx, "STRIPE", opening, opening.now);
+    default:
+      return stripeCheckoutRefusedResponse(opening.kind);
   }
-
-  const gateway = createStripeGateway(stripeConfiguration);
-  let session: import("./services/stripeClient").StripeCheckoutSnapshot;
-  try {
-    session = await gateway.createCheckoutSession(
-      params,
-      stripeCheckoutIdempotencyKey(checkout.request_id, checkout.idempotency_generation)
-    );
-    assertCreatedStripeCheckout(session, checkout);
-  } catch (error) {
-    await ctx.repo.failStripeCheckoutCreation({
-      id: checkout.id,
-      errorCode: "stripe_checkout_create_failed",
-      outcomeClass: stripeCheckoutCreationOutcome(error),
-      now: nowIso()
-    });
-    logWorkerError(ctx.env, "stripe_checkout_create_failed", error);
-    return jsonResponse(
-      { error: "stripe_checkout_failed", message: "No pudimos preparar su entrega con Stripe. Inténtelo de nuevo." },
-      { status: 502, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-
-  try {
-    const attached = await ctx.repo.attachStripeCheckoutSession({
-      id: checkout.id,
-      stripeSessionId: session.id,
-      expiresAt: new Date(session.expiresAt * 1000).toISOString(),
-      now: nowIso()
-    });
-    if (!attached) {
-      return jsonResponse(
-        { error: "stripe_checkout_failed", message: "No pudimos preparar su entrega con Stripe. Inténtelo de nuevo." },
-        { status: 502, headers: { "Cache-Control": "no-store" } }
-      );
-    }
-  } catch (error) {
-    logWorkerError(ctx.env, "stripe_checkout_finalize_deferred", error);
-  }
-  return stripeCheckoutClientResponse(
-    ctx,
-    checkout,
-    session,
-    stripeConfiguration,
-    201
-  );
 }
 
-type StripeCheckoutCreationInput = ReturnType<typeof validateStripeCheckoutInput> & {
-  giftPurpose: string | null;
-};
-type StripeCheckoutConfiguration = ReturnType<typeof resolveStripeConfiguration>;
-type StripeCheckoutCreationPlan = {
-  checkout: import("./storage/repository").StripeCheckoutRecord;
-  params: ReturnType<typeof buildStripeCheckoutSessionParams>;
+function stripeCheckoutContext(ctx: ApiRouteContext): StripeCheckoutContext {
+  return { env: ctx.env, repo: ctx.repo, url: ctx.url, clientIp: clientIpFrom(ctx.request) };
+}
+
+// The donor's browser starts a new gift only on a 409 `stripe_checkout_unavailable`; after
+// any other answer it repeats the same request.
+const STRIPE_CHECKOUT_REFUSALS: Record<StripeCheckoutRefusal, { status: number; error: string; message: string }> = {
+  IN_PROGRESS: {
+    status: 409,
+    error: "stripe_checkout_in_progress",
+    message: "Su entrega se está preparando. Inténtelo de nuevo en un momento."
+  },
+  INDETERMINATE: {
+    status: 409,
+    error: "stripe_checkout_indeterminate",
+    message: "Su entrega sigue pendiente de confirmación. Inténtelo de nuevo en un momento."
+  },
+  UNAVAILABLE: {
+    status: 409,
+    error: "stripe_checkout_unavailable",
+    message: "Inicie una nueva entrega para continuar con Stripe."
+  },
+  CONFLICT: {
+    status: 409,
+    error: "stripe_checkout_request_conflict",
+    message: "Esta solicitud ya corresponde a otra entrega. Inicie una nueva entrega para continuar."
+  },
+  CREATION_FAILED: {
+    status: 502,
+    error: "stripe_checkout_failed",
+    message: "No pudimos preparar su entrega con Stripe. Inténtelo de nuevo."
+  },
+  RETRIEVAL_FAILED: {
+    status: 502,
+    error: "stripe_checkout_unavailable",
+    message: "No pudimos recuperar su entrega con Stripe. Inténtelo de nuevo."
+  },
+  RECOVERY_IN_PROGRESS: {
+    status: 409,
+    error: "stripe_recovery_in_progress",
+    message: "Su entrega se está recuperando. Inténtelo de nuevo en un momento."
+  },
+  RECOVERY_LIMITED: {
+    status: 429,
+    error: "stripe_recovery_rate_limited",
+    message: "Demasiados intentos de recuperación. Espere 15 minutos."
+  }
 };
 
-async function prepareExistingStripeCheckoutCreation(
-  ctx: ApiRouteContext,
-  existing: import("./storage/repository").StripeCheckoutRecord,
-  input: StripeCheckoutCreationInput,
-  configuration: StripeCheckoutConfiguration
-): Promise<Response | StripeCheckoutCreationPlan> {
-  if (!stripeCheckoutMatchesInput(existing, input, configuration.livemode)) {
-    return stripeCheckoutConflictResponse();
-  }
-  if (existing.status === "FAILED" && hasStripeCheckoutProviderTerminalEvent(existing)) {
-    return existingStripeCheckoutResponse(ctx, existing, configuration);
-  }
-  if (existing.status !== "FAILED" && existing.status !== "CREATING") {
-    return existingStripeCheckoutResponse(ctx, existing, configuration);
-  }
-
-  const definiteFailureRetry = existing.status === "FAILED"
-    && existing.creation_outcome_class === "DEFINITE_FAILURE";
-
-  const request = await buildStripeCheckoutCreationRequest(ctx, existing.id, {
-    requestId: existing.request_id,
-    amountCents: existing.amount_cents,
-    frequency: existing.frequency,
-    giftType: existing.gift_type === "UNSPECIFIED" ? input.giftType : existing.gift_type,
-    giftPurpose: existing.gift_purpose
-  }, configuration);
-  if (
-    existing.request_fingerprint !== request.fingerprint
-    && existing.creation_outcome_class !== "DEFINITE_FAILURE"
-  ) {
-    return stripeCheckoutIndeterminateResponse();
-  }
-
-  let definiteFailureAdmission: {
-    claim: Awaited<ReturnType<Repository["claimProviderCreationBudget"]>>;
-    id: string;
-  } | null = null;
-  if (definiteFailureRetry) {
-    const clientIp = clientIpFrom(ctx.request);
-    const claimNow = nowIso();
-    const clientKeys = await providerCreationClientKeys(clientIp);
-    const claim = await ctx.repo.claimProviderCreationBudget({
-      provider: "STRIPE",
-      ...clientKeys,
-      stripeRequestId: existing.request_id,
-      now: claimNow,
-      cutoff: intentThrottleSinceIso(),
-      expiresAt: intentThrottleExpiresIso(),
-      clientLimit: PROVIDER_CREATION_CLIENT_LIMIT,
-      providerLimit: PROVIDER_CREATION_PROVIDER_LIMIT,
-      globalLimit: PROVIDER_CREATION_GLOBAL_LIMIT
-    });
-    if (claim.kind === "LIMITED") {
-      return providerCreationLimitedResponse(ctx, "STRIPE", claim, claimNow);
-    }
-    if (
-      claim.kind === "DUPLICATE"
-      && claim.id !== existing.provider_creation_claim_id
-    ) {
-      return stripeCheckoutCreationInProgressResponse();
-    }
-    definiteFailureAdmission = { claim, id: claim.id };
-  }
-
-  const reclaimed = await ctx.repo.reclaimStripeCheckoutCreation({
-    id: existing.id,
-    requestFingerprint: request.fingerprint,
-    now: nowIso(),
-    definiteFailureAdmission: definiteFailureAdmission ? {
-      admittedProviderCreationClaimId: definiteFailureAdmission.id,
-      expectedProviderCreationClaimId: existing.provider_creation_claim_id,
-      expectedIdempotencyGeneration: existing.idempotency_generation
-    } : undefined
-  });
-  if (!reclaimed) {
-    if (definiteFailureAdmission?.claim.kind === "CLAIMED") {
-      await releaseLostStripeRetryClaim(ctx, definiteFailureAdmission.id);
-    }
-    const current = await ctx.repo.getStripeCheckoutById(existing.id);
-    return current
-      ? existingStripeCheckoutResponse(ctx, current, configuration)
-      : stripeCheckoutIndeterminateResponse();
-  }
-  return { checkout: reclaimed, params: request.params };
-}
-
-async function releaseLostStripeRetryClaim(
-  ctx: ApiRouteContext,
-  claimId: string
-): Promise<void> {
-  try {
-    await ctx.repo.releaseUnusedProviderCreationClaim(claimId);
-    return;
-  } catch (error) {
-    logWorkerError(ctx.env, "stripe_checkout_claim_cleanup_retry", error);
-  }
-
-  try {
-    await ctx.repo.releaseUnusedProviderCreationClaim(claimId);
-  } catch (error) {
-    // The claim is unattached and expires after the fixed admission window. A
-    // later cleanup sweep removes it; never retry in a loop or reach Stripe.
-    logWorkerError(ctx.env, "stripe_checkout_claim_cleanup_deferred", error);
-  }
-}
-
-async function buildStripeCheckoutCreationRequest(
-  ctx: ApiRouteContext,
-  checkoutId: string,
-  input: StripeCheckoutCreationInput,
-  configuration: StripeCheckoutConfiguration
-): Promise<{
-  fingerprint: string;
-  params: ReturnType<typeof buildStripeCheckoutSessionParams>;
-}> {
-  const organizationName = parseBrandingSettings(
-    await ctx.repo.getSetting(BRANDING_DISPLAY_NAME_SETTING_KEY),
-    null,
-    null
-  ).displayName;
-  const params = buildStripeCheckoutSessionParams({
-    checkoutId,
-    requestId: input.requestId,
-    amountCents: input.amountCents,
-    frequency: input.frequency,
-    giftType: input.giftType,
-    giftPurpose: input.giftPurpose,
-    organizationName,
-    appOrigin: resolveAppOrigin(ctx.env, ctx.url),
-    paymentMethodConfigurationId: configuration.paymentMethodConfigurationId,
-    integrationIdentifier: await integrationIdentifierForRequest(input.requestId)
-  });
-  return {
-    fingerprint: await stripeCheckoutRequestFingerprint(params, configuration),
-    params
-  };
-}
-
-function stripeCheckoutMatchesInput(
-  checkout: import("./storage/repository").StripeCheckoutRecord,
-  input: StripeCheckoutCreationInput,
-  livemode: boolean
-): boolean {
-  return checkout.frequency === input.frequency
-    && checkout.gift_type === input.giftType
-    && checkout.gift_purpose === input.giftPurpose
-    && checkout.amount_cents === input.amountCents
-    && checkout.livemode === (livemode ? 1 : 0);
-}
-
-function stripeCheckoutIdempotencyKey(requestId: string, generation: number): string {
-  return generation === 1
-    ? `stripe-checkout:${requestId}`
-    : `stripe-checkout:${requestId}:generation:${generation}`;
-}
-
-function stripeCheckoutCreationOutcome(error: unknown): "DEFINITE_FAILURE" | "AMBIGUOUS" {
-  if (!error || typeof error !== "object") return "AMBIGUOUS";
-  const statusCode = "statusCode" in error ? Number(error.statusCode) : NaN;
-  const type = "type" in error ? String(error.type) : "";
-  return statusCode >= 400 && statusCode < 500 && statusCode !== 409 && statusCode !== 429
-    && new Set(["StripeInvalidRequestError", "StripeAuthenticationError", "StripePermissionError"]).has(type)
-    ? "DEFINITE_FAILURE"
-    : "AMBIGUOUS";
-}
-
-async function existingStripeCheckoutResponse(
-  ctx: ApiRouteContext,
-  checkout: import("./storage/repository").StripeCheckoutRecord,
-  configuration: ReturnType<typeof resolveStripeConfiguration>
-): Promise<Response> {
-  if (checkout.status === "CREATING") {
-    if (checkout.creation_attempt_count >= 3) {
-      return stripeCheckoutIndeterminateResponse();
-    }
-    return jsonResponse(
-      { error: "stripe_checkout_in_progress", message: "Su entrega se está preparando. Inténtelo de nuevo en un momento." },
-      { status: 409, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-  if (
-    checkout.status === "FAILED"
-    && checkout.creation_outcome_class !== "DEFINITE_FAILURE"
-    && !hasStripeCheckoutProviderTerminalEvent(checkout)
-  ) {
-    return stripeCheckoutIndeterminateResponse();
-  }
-  if (checkout.status !== "OPEN" || !checkout.stripe_session_id) {
-    return jsonResponse(
-      { error: "stripe_checkout_unavailable", message: "Inicie una nueva entrega para continuar con Stripe." },
-      { status: 409, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-  const recoveryClaim = await claimStripeProviderRecoveryRead(
-    ctx,
-    "OPEN_REPLAY",
-    checkout.request_id
-  );
-  if (recoveryClaim instanceof Response) return recoveryClaim;
-  try {
-    const session = await createStripeGateway(configuration)
-      .retrieveCheckoutSession(checkout.stripe_session_id);
-    assertStripeEmbeddedSession(session);
-    await ctx.repo.finalizeStripeProviderRecoveryRead({
-      id: recoveryClaim,
-      outcome: "COMPLETE",
-      now: nowIso()
-    });
-    return stripeCheckoutClientResponse(ctx, checkout, session, configuration);
-  } catch (error) {
-    await ctx.repo.finalizeStripeProviderRecoveryRead({
-      id: recoveryClaim,
-      outcome: "FAILED",
-      now: nowIso()
-    });
-    return jsonResponse(
-      { error: "stripe_checkout_unavailable", message: "No pudimos recuperar su entrega con Stripe. Inténtelo de nuevo." },
-      { status: 502, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-}
-
-function stripeCheckoutCreationInProgressResponse(): Response {
-  return jsonResponse(
-    {
-      error: "stripe_checkout_in_progress",
-      message: "Su entrega se está preparando. Inténtelo de nuevo en un momento."
-    },
-    { status: 409, headers: { "Cache-Control": "no-store" } }
-  );
-}
-
-async function claimStripeProviderRecoveryRead(
-  ctx: ApiRouteContext,
-  kind: "OPEN_REPLAY" | "STATUS_RECOVERY",
-  identity: string
-): Promise<string | Response> {
-  const now = new Date();
-  const claim = await ctx.repo.claimStripeProviderRecoveryRead({
-    kind,
-    identityHash: await rateLimitKey(`stripe-recovery:${kind}:${identity}`),
-    ipHash: await rateLimitKey(`stripe-recovery-ip:${clientIpFrom(ctx.request)}`),
-    now: now.toISOString(),
-    cutoff: new Date(now.getTime() - STRIPE_RECOVERY_WINDOW_MS).toISOString(),
-    leaseExpiresAt: new Date(now.getTime() + STRIPE_RECOVERY_LEASE_MS).toISOString(),
-    expiresAt: new Date(now.getTime() + STRIPE_RECOVERY_WINDOW_MS).toISOString(),
-    identityLimit: STRIPE_RECOVERY_IDENTITY_LIMIT,
-    ipLimit: STRIPE_RECOVERY_IP_LIMIT
-  });
-  if (claim.kind === "CLAIMED") return claim.id;
-  if (claim.kind === "IN_PROGRESS") {
-    return jsonResponse(
-      { error: "stripe_recovery_in_progress", message: "Su entrega se está recuperando. Inténtelo de nuevo en un momento." },
-      { status: 409, headers: { "Cache-Control": "no-store" } }
-    );
-  }
-  return jsonResponse(
-    { error: "stripe_recovery_rate_limited", message: "Demasiados intentos de recuperación. Espere 15 minutos." },
-    { status: 429, headers: { "Cache-Control": "no-store" } }
-  );
-}
-
-function hasStripeCheckoutProviderTerminalEvent(
-  checkout: import("./storage/repository").StripeCheckoutRecord
-): boolean {
-  return checkout.stripe_session_id !== null && checkout.checkout_event_created > 0;
-}
-
-function stripeCheckoutIndeterminateResponse(): Response {
-  return jsonResponse(
-    {
-      error: "stripe_checkout_indeterminate",
-      message: "Su entrega sigue pendiente de confirmación. Inténtelo de nuevo en un momento."
-    },
-    { status: 409, headers: { "Cache-Control": "no-store" } }
-  );
-}
-
-function stripeCheckoutConflictResponse(): Response {
-  return jsonResponse(
-    {
-      error: "stripe_checkout_request_conflict",
-      message: "Esta solicitud ya corresponde a otra entrega. Inicie una nueva entrega para continuar."
-    },
-    { status: 409, headers: { "Cache-Control": "no-store" } }
-  );
+function stripeCheckoutRefusedResponse(refusal: StripeCheckoutRefusal): Response {
+  const { status, error, message } = STRIPE_CHECKOUT_REFUSALS[refusal];
+  return jsonResponse({ error, message }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
 async function stripeCheckoutClientResponse(
   ctx: ApiRouteContext,
   checkout: import("./storage/repository").StripeCheckoutRecord,
-  session: import("./services/stripeClient").StripeCheckoutSnapshot & { clientSecret: string },
+  session: StripeEmbeddedSession,
   configuration: ReturnType<typeof resolveStripeConfiguration>,
   status = 200
 ): Promise<Response> {
@@ -2237,44 +1823,6 @@ function stripePortalCapabilityFromRequest(request: Request, checkoutId: string)
   return matches[0];
 }
 
-function assertCreatedStripeCheckout(
-  session: import("./services/stripeClient").StripeCheckoutSnapshot,
-  checkout: import("./storage/repository").StripeCheckoutRecord
-): asserts session is import("./services/stripeClient").StripeCheckoutSnapshot & { clientSecret: string } {
-  const expectedMode = checkout.frequency === "MONTHLY" ? "subscription" : "payment";
-  const expectedFrequency = checkout.frequency === "MONTHLY" ? "monthly" : "once";
-  const expectedGiftType = checkout.gift_type === "TITHE"
-    ? "tithe"
-    : checkout.gift_type === "OFFERING"
-      ? "offering"
-      : null;
-  if (
-    !expectedGiftType
-    || session.clientReferenceId !== checkout.id
-    || session.livemode !== Boolean(checkout.livemode)
-    || session.mode !== expectedMode
-    || session.amountTotal !== checkout.amount_cents
-    || session.currency !== "usd"
-    || session.metadata.checkout_id !== checkout.id
-    || session.metadata.lane !== "eeuu_501c3"
-    || session.metadata.frequency !== expectedFrequency
-    || session.metadata.gift_type !== expectedGiftType
-    || !Number.isInteger(session.expiresAt)
-    || session.expiresAt <= 0
-  ) {
-    throw new Error("Stripe Checkout response did not match the reserved donation");
-  }
-  assertStripeEmbeddedSession(session);
-}
-
-function assertStripeEmbeddedSession(
-  session: import("./services/stripeClient").StripeCheckoutSnapshot
-): asserts session is import("./services/stripeClient").StripeCheckoutSnapshot & { clientSecret: string } {
-  if (session.url !== null || !session.clientSecret || !session.clientSecret.startsWith(`${session.id}_secret_`)) {
-    throw new Error("Stripe Embedded Checkout Session client secret was rejected");
-  }
-}
-
 function assertStripeHostedUrl(
   raw: string | null,
   kind: "checkout" | "billing",
@@ -2301,63 +1849,12 @@ async function handleStripeCheckoutStatus(ctx: ApiRouteContext): Promise<Respons
   if (!/^cs_(?:test|live)_[A-Za-z0-9_-]{8,200}$/.test(sessionId)) {
     return jsonResponse({ error: "stripe_session_not_found" }, { status: 404 });
   }
-  let checkout = await ctx.repo.getStripeCheckoutBySessionId(sessionId);
-  if (!checkout) {
-    let configuration;
-    try {
-      configuration = resolveStripeConfiguration(ctx.env);
-    } catch (error) {
-      if (error instanceof StripeConfigurationError) {
-        return jsonResponse({ error: "stripe_session_not_found" }, { status: 404 });
-      }
-      throw error;
-    }
-    let session: import("./services/stripeClient").StripeCheckoutSnapshot;
-    const recoveryClaim = await claimStripeProviderRecoveryRead(ctx, "STATUS_RECOVERY", sessionId);
-    if (recoveryClaim instanceof Response) return recoveryClaim;
-    try {
-      session = await createStripeGateway(configuration).retrieveCheckoutSession(sessionId);
-      await ctx.repo.finalizeStripeProviderRecoveryRead({
-        id: recoveryClaim,
-        outcome: "COMPLETE",
-        now: nowIso()
-      });
-    } catch {
-      await ctx.repo.finalizeStripeProviderRecoveryRead({
-        id: recoveryClaim,
-        outcome: "FAILED",
-        now: nowIso()
-      });
-      return jsonResponse({ error: "stripe_session_not_found" }, { status: 404 });
-    }
-    const reservationId = session.clientReferenceId;
-    if (
-      session.id !== sessionId
-      || !reservationId
-      || !/^stripe_checkout_[A-Za-z0-9_-]{4,200}$/.test(reservationId)
-      || session.metadata.checkout_id !== reservationId
-    ) {
-      return jsonResponse({ error: "stripe_session_not_found" }, { status: 404 });
-    }
-    const reservation = await ctx.repo.getStripeCheckoutById(reservationId);
-    if (!reservation) {
-      return jsonResponse({ error: "stripe_session_not_found" }, { status: 404 });
-    }
-    try {
-      assertCreatedStripeCheckout(session, reservation);
-      checkout = await ctx.repo.attachStripeCheckoutSession({
-        id: reservation.id,
-        stripeSessionId: session.id,
-        expiresAt: new Date(session.expiresAt * 1000).toISOString(),
-        now: nowIso()
-      });
-    } catch {
-      return jsonResponse({ error: "stripe_session_not_found" }, { status: 404 });
-    }
-    if (!checkout) {
-      return jsonResponse({ error: "stripe_session_not_found" }, { status: 404 });
-    }
+  const found = await findStripeCheckout(stripeCheckoutContext(ctx), sessionId);
+  if (found.kind === "NOT_FOUND") {
+    return jsonResponse({ error: "stripe_session_not_found" }, { status: 404 });
   }
+  if (found.kind !== "FOUND") return stripeCheckoutRefusedResponse(found.kind);
+  const { checkout } = found;
   const status = checkout.status === "COMPLETE" && checkout.payment_status === "PAID"
     ? "PAID"
     : checkout.status === "COMPLETE"
@@ -2740,91 +2237,25 @@ async function handleLogin(ctx: ApiRouteContext): Promise<Response> {
   const rejected = rejectUnsafePublicJsonMutation(ctx.request, ctx.url);
   if (rejected) return rejected;
   const body = (await readJsonObject(ctx.request, { limitBytes: PUBLIC_JSON_BODY_LIMIT_BYTES, malformed: "throw" })) as unknown as { email: string; password: string };
-  const normalizedEmail = String(body.email ?? "").trim().toLowerCase();
-  const { ip: callerIp } = auditContextFrom(ctx.request);
-  const claimNow = nowIso();
-  const accepted = await ctx.repo.claimLoginAttempt(
-    await rateLimitKey(callerIp),
-    claimNow,
-    authThrottleSinceIso(),
-    authThrottleExpiresIso(),
-    LOGIN_IP_ATTEMPT_LIMIT
-  );
-  if (!accepted) {
-    return jsonResponse(
-      {
-        error: "too_many_attempts",
-        message: "Demasiados intentos. Espere 15 minutos e intente de nuevo."
-      },
-      { status: 429 }
-    );
-  }
-  const recentFailures = await ctx.repo.countAuditEntriesSinceForIp("LOGIN_FAILED", normalizedEmail, callerIp, authThrottleSinceIso());
-  if (recentFailures >= LOGIN_FAILED_LIMIT) {
-    // Short-circuit before authenticating so a throttled attempt costs the same as
-    // any other rejection — no PBKDF2 work, no DB read, no timing signal. Keyed on
-    // (email, caller IP) so only the abusing IP is throttled, not the victim.
-    return jsonResponse({ error: "too_many_attempts", message: "Demasiados intentos. Espere 15 minutos e intente de nuevo." }, { status: 429 });
-  }
-  const accountFailures = await ctx.repo.countRecentAccountLoginFailures(
-    normalizedEmail,
-    authThrottleSinceIso()
-  );
-  let result;
-  try {
-    const credentials = await ctx.auth.verifyLoginCredentials(body.email, body.password);
-    if (accountFailures >= LOGIN_FAILED_LIMIT) {
-      const issuanceAccepted = await ctx.repo.claimLoginAttempt(
-        await rateLimitKey(
-          `login-step-up-issuance-v1:${credentials.userId}:${credentials.expectedAuthGeneration}`
-        ),
-        claimNow,
-        authThrottleSinceIso(),
-        authThrottleExpiresIso(),
-        LOGIN_MFA_ISSUANCE_LIMIT
+  const outcome = await signIn(ctx.env, { email: body.email, password: body.password, caller: auditContextFrom(ctx.request) });
+  switch (outcome.kind) {
+    case "signed-in":
+      return jsonResponse(outcome.session);
+    case "step-up-issued":
+      return jsonResponse(outcome.challenge, { status: 202 });
+    case "refused":
+      return jsonResponse({ error: "auth_error", message: "Credenciales inválidas" }, { status: 401 });
+    case "throttled":
+      return jsonResponse({ error: "too_many_attempts", message: "Demasiados intentos. Espere 15 minutos e intente de nuevo." }, { status: 429 });
+    case "step-up-unavailable":
+      return jsonResponse(
+        {
+          error: "login_mfa_unavailable",
+          message: "No se pudo enviar el código de verificación. Intente de nuevo en unos minutos."
+        },
+        { status: 503 }
       );
-      if (!issuanceAccepted) {
-        return loginMfaUnavailableResponse();
-      }
-      const issued = await ctx.auth.issueLoginStepUpChallenge(credentials);
-      try {
-        const branding = await loadEmailBranding(ctx.repo, ctx.env);
-        await new EmailService(ctx.env, DEFAULT_EMAIL_TEMPLATES, branding).sendLoginStepUpCode(
-          issued.user.email,
-          issued.user.name,
-          issued.code,
-          LOGIN_STEP_UP_TTL_MINUTES
-        );
-      } catch {
-        await ctx.auth.invalidateLoginStepUpChallenge(
-          issued.response.challengeId,
-          issued.response.continuationToken
-        );
-        await ctx.repo.createAudit({
-          action: "LOGIN_MFA_EMAIL_FAILED",
-          entityType: "user",
-          entityId: issued.user.id,
-          summary: "No se pudo enviar el código de verificación"
-        });
-        return loginMfaUnavailableResponse();
-      }
-      await ctx.repo.createAudit({
-        actorType: "USER",
-        actorId: issued.user.id,
-        action: "LOGIN_MFA_CHALLENGE_ISSUED",
-        entityType: "user",
-        entityId: issued.user.id,
-        summary: issued.user.email
-      });
-      return jsonResponse(issued.response, { status: 202 });
-    }
-    result = await ctx.auth.createSession(credentials);
-  } catch (error) {
-    await ctx.repo.createAudit({ action: "LOGIN_FAILED", entityType: "user", entityId: normalizedEmail, summary: error instanceof Error ? error.message : String(error) });
-    throw error;
   }
-  await ctx.repo.createAudit({ actorType: "USER", actorId: result.user.id, action: "LOGIN", entityType: "user", entityId: result.user.id, summary: result.user.email });
-  return jsonResponse(result);
 }
 
 async function handleLoginMfa(ctx: ApiRouteContext): Promise<Response> {
@@ -2834,33 +2265,22 @@ async function handleLoginMfa(ctx: ApiRouteContext): Promise<Response> {
     limitBytes: PUBLIC_JSON_BODY_LIMIT_BYTES,
     malformed: "throw"
   })) as { challengeId?: unknown; continuationToken?: unknown; code?: unknown };
-  try {
-    const result = await ctx.auth.completeLoginStepUpChallenge({
-      challengeId: String(body.challengeId ?? ""),
-      continuationToken: String(body.continuationToken ?? ""),
-      code: String(body.code ?? "")
-    });
-    await ctx.repo.createAudit({
-      actorType: "USER",
-      actorId: result.user.id,
-      action: "LOGIN",
-      entityType: "user",
-      entityId: result.user.id,
-      summary: result.user.email
-    });
-    return jsonResponse(result);
-  } catch (error) {
-    if (error instanceof InvalidLoginStepUpChallengeError) {
-      return jsonResponse(
-        {
-          error: "invalid_login_mfa_challenge",
-          message: error.message
-        },
-        { status: 400 }
-      );
-    }
-    throw error;
+  const outcome = await completeStepUp(ctx.env, {
+    challengeId: String(body.challengeId ?? ""),
+    continuationToken: String(body.continuationToken ?? ""),
+    code: String(body.code ?? ""),
+    caller: auditContextFrom(ctx.request)
+  });
+  if (outcome.kind === "refused") {
+    return jsonResponse(
+      {
+        error: "invalid_login_mfa_challenge",
+        message: "El código no es válido o ya expiró. Inicie sesión nuevamente."
+      },
+      { status: 400 }
+    );
   }
+  return jsonResponse(outcome.session);
 }
 
 async function handleLogout(ctx: ApiRouteContext): Promise<Response> {
@@ -3090,9 +2510,6 @@ function parseNonNegativeIntegerParam(
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-// D1 refuses a LIKE pattern over 50 bytes, and listDonors adds a % at each end.
-const DONOR_FILTER_MAX_BYTES = 48;
-
 function parseDonorFilterValues(url: URL, search: URLSearchParams): DonorFilterParseResult {
   const environment = ambienteValue(url.searchParams.get("environment"));
   if (!environment) {
@@ -3133,18 +2550,11 @@ function parseDonorFilterValues(url: URL, search: URLSearchParams): DonorFilterP
   const documentValue = search.get("documentValue")?.trim() ?? "";
   const name = search.get("name")?.trim() ?? "";
   const email = search.get("email")?.trim() ?? "";
-  // listDonors drops spaces and hyphens from the document before matching it.
-  const patterns = [documentValue.replace(/[- ]/g, ""), name, email];
-  if (patterns.some((value) => utf8Bytes(value).byteLength > DONOR_FILTER_MAX_BYTES)) {
+  const lengthError = donorFilterLengthError({ documentValue, name, email });
+  if (lengthError) {
     return {
       ok: false,
-      response: jsonResponse(
-        {
-          error: "invalid_donor_filters",
-          message: `Los filtros de documento, nombre y correo admiten hasta ${DONOR_FILTER_MAX_BYTES} caracteres. Las letras con tilde y la ñ cuentan como dos.`
-        },
-        { status: 400 }
-      )
+      response: jsonResponse({ error: "invalid_donor_filters", message: lengthError }, { status: 400 })
     };
   }
 
@@ -5771,14 +5181,10 @@ async function handleDocumentRoute(
     if (!toEmail) {
       return jsonResponse({ error: "missing_email", message: "Ingrese un correo válido." }, { status: 400 });
     }
-    const emailType =
-      document.status === "SIGNED" && document.transmission_deferred_at
-        ? "dteReceiptTransitorio"
-        : "dteReceipt";
     const claim = await repo.claimManualEmailDelivery({
       documentId: document.id,
       toEmail,
-      emailType,
+      emailType: receiptEmailType(document),
       documentStatusAtSend: document.status,
       resendRequestId
     });
@@ -5816,38 +5222,25 @@ async function handleDocumentRoute(
       );
     }
 
-    let providerDispatchStarted = false;
-    let response: EmailDeliveryResult;
-    try {
-      const templates = campaignEmailTemplates(
-        env,
-        (await repo.getCompletedIntentForDocument(document.id))?.gift_purpose,
-        parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
+    const delivery = await deliverReceipt(env, repo, { document, toEmail, claim });
+    if (delivery.outcome === "superseded") {
+      // Only an accepted CDE has the seal its final receipt speaks of.
+      let message = "El CDE cambió de estado mientras se preparaba el correo. El comprobante no se envió; revise el estado del CDE.";
+      if (delivery.status === "ACCEPTED") {
+        message = "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual.";
+      } else if (delivery.status === "REJECTED") {
+        message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
+      }
+      return jsonResponse(
+        {
+          error: "receipt_superseded",
+          message
+        },
+        { status: 409 }
       );
-      const branding = await loadEmailBranding(repo, env);
-      response = await new EmailService(env, templates, branding).sendReceipt(
-        document,
-        toEmail,
-        claim.idempotencyKey,
-        async () => {
-          const marked = await repo.markEmailDeliveryDispatchStarted(claim.id, claim.claimToken);
-          if (!marked) {
-            throw new Error("La reserva del reenvío perdió propiedad antes del envío");
-          }
-          providerDispatchStarted = true;
-        }
-      );
-    } catch (error) {
-      const failure = classifyEmailDispatchError(error, providerDispatchStarted);
-      await repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
-        status: "FAILED",
-        providerResponse: failure.providerResponse,
-        emailType,
-        documentStatusAtSend: document.status,
-        outcomeClass: failure.outcomeClass,
-        failureCode: failure.code,
-        retrySafe: failure.retrySafe
-      });
+    }
+    if (delivery.outcome === "failed") {
+      const { failure } = delivery;
       await repo.createAudit({
         actorType: "USER",
         actorId: actor.id,
@@ -5882,17 +5275,6 @@ async function handleDocumentRoute(
       );
     }
 
-    await repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
-        status: "SENT",
-        providerResponse: response.providerResponse,
-        emailType: response.emailType,
-        documentStatusAtSend: response.documentStatusAtSend,
-        templateVersion: response.templateVersion,
-        pdfRendererVersion: response.pdfRendererVersion,
-        pdfSha256: response.pdfSha256,
-        dteJsonSha256: response.dteJsonSha256,
-        providerDeliveryId: response.providerDeliveryId
-      });
     try {
       await repo.createAudit({
         actorType: "USER",
@@ -5902,7 +5284,7 @@ async function handleDocumentRoute(
         entityId: document.id,
         summary: "Comprobante reenviado al correo registrado.",
         metadata: {
-          ...emailDeliveryAuditEvidence(response),
+          ...delivery.evidence,
           resendRequestId,
           attemptNo: claim.attemptNo
         }
