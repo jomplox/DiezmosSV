@@ -42,6 +42,14 @@ describe("an invalidation notice that waits for a person", () => {
     expect(panel(document)).toContain(whatToDo);
   });
 
+  it.each([
+    [{ receipt_email_status: "FAILED" }, "Correo fallido"],
+    [{ receipt_email_status: "FAILED", receipt_email_requires_review: 1 }, "Correo por revisar"]
+  ] as Array<[Partial<DteDocument>, string]>)("does not show an old receipt that failed: %o", (receipt, label) => {
+    expect(row({ ...invalidated(null), ...receipt })).not.toContain(label);
+    expect(row({ ...invalidated(null), ...receipt, status: "ACCEPTED" })).toContain(label);
+  });
+
   it("shows nothing when no notice waits", () => {
     const document = invalidated(null);
 

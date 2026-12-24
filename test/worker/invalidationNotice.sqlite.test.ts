@@ -524,6 +524,7 @@ describe("an operator's resend for an invalidated CDE", () => {
 
     expect(await rig.resend()).toMatchObject({ status: 502, body: { outcomeClass: "NOT_SENT" } });
     expect(rig.alerts()).toEqual([expect.stringContaining(`El aviso de invalidación del CDE ${CONTROL} no pudo reenviarse`)]);
+    expect(rig.messages.at(-1)).toMatchObject({ to: ALERT_RECIPIENT, subject: expect.stringContaining("Fallo al reenviar aviso de invalidación") });
     for (const wait of [MINUTE, 16 * MINUTE, 25 * HOUR]) await rig.later(wait);
 
     expect(rig.toDonor()).toHaveLength(2);
@@ -578,6 +579,72 @@ describe("an operator's resend for an invalidated CDE", () => {
 
     expect(rig.notices()).toHaveLength(1);
     expect(rig.alerts()).toHaveLength(2);
+  });
+
+  it.each<[string, (rig: Rig) => void, number, object]>([
+    ["before it reached the provider", stopBeforeSending, 0, { status: 200 }],
+    // This one may have arrived, so another press must not send it twice.
+    ["before its result was recorded", (rig) => rig.d1.failOn(FINALIZE), 1, { status: 409, body: { error: "resend_requires_review" } }]
+  ])("does not stay in progress when the donor has a notice and it stopped %s", async (_case, stop, left, answer) => {
+    const rig = buildRig();
+    await rig.invalidate();
+    stop(rig);
+    expect((await rig.resend()).status).toBe(500);
+    for (const wait of [16 * MINUTE, 25 * HOUR]) await rig.later(wait);
+
+    // The job only closes it: the donor was told, so it sends nothing and asks nobody.
+    expect(rig.toDonor()).toHaveLength(1 + left);
+    expect(rig.alerts()).toEqual([]);
+    expect(await rig.fallos()).toEqual([]);
+
+    expect(await rig.resend(SECOND_REQUEST)).toMatchObject(answer);
+    expect(rig.toDonor()).toHaveLength(2);
+  });
+
+  it("does not stay in progress when it stopped and the CDE has no address of its own", async () => {
+    const rig = buildRig({ status: "INVALIDATED", donor_email: null });
+    stopBeforeSending(rig);
+    expect((await rig.resend(TEST_RESEND_REQUEST_ID, "doc_1", DONOR)).status).toBe(500);
+
+    await rig.later(16 * MINUTE);
+
+    expect(rig.toDonor()).toEqual([]);
+    expect(await rig.resend(SECOND_REQUEST, "doc_1", DONOR)).toMatchObject({ status: 200 });
+  });
+
+  it.each([
+    ["before the e-mail is claimed", "INSERT OR IGNORE INTO email_deliveries"],
+    ["as the e-mail is handed to the provider", MARK_DISPATCH]
+  ])("sends no receipt when the invalidation completes %s, and then sends the notice", async (_moment, statement) => {
+    const rig = buildRig();
+    rig.d1.pauseBefore(statement, () => rig.invalidate());
+
+    expect(await rig.resend()).toEqual({
+      status: 409,
+      body: {
+        error: "receipt_superseded",
+        message: "El CDE cambió de estado mientras se preparaba el correo. El comprobante no se envió; revise el estado del CDE."
+      }
+    });
+    expect(rig.document().status).toBe("INVALIDATED");
+    // The invalidation sent its own notice. The receipt leaves no row that says it failed.
+    expect(rig.toDonor().map(({ subject }) => subject)).toEqual([`Invalidación de su comprobante ${CONTROL}`]);
+    expect(storedRows(rig.database, "email_deliveries")).toEqual([expect.objectContaining({ ...NOTICE, status: "SENT" })]);
+
+    expect(await rig.resend()).toMatchObject({ status: 200 });
+    expect(new Set(rig.toDonor().map(({ subject }) => subject)).size).toBe(1);
+  });
+
+  it("sends no receipt while MH is answering an invalidation", async () => {
+    const rig = buildRig();
+    rig.d1.pauseBefore(MARK_DISPATCH, () => updateRow(rig.database, "dte_documents", "doc_1", {
+      fiscal_operation_claim_id: "fiscal_1", fiscal_operation_claimed_at: NOW, fiscal_operation_kind: "INVALIDATION"
+    }));
+
+    expect(await rig.resend()).toMatchObject({ status: 409, body: { error: "receipt_superseded" } });
+
+    expect(rig.messages).toEqual([]);
+    expect(storedRows(rig.database, "email_deliveries")).toEqual([]);
   });
 
   it("sends one notice when the job runs at the same moment", async () => {
@@ -734,6 +801,36 @@ describe("one run of the scheduled job", () => {
 
     expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_6", status: "SENT" });
   });
+
+  it("reaches a new notice behind resends to typed addresses that did not leave", async () => {
+    const rig = buildRig();
+    rig.provider.fail(notSent());
+    await owe(rig, 5);
+    rig.database.exec("DELETE FROM email_deliveries; UPDATE dte_documents SET donor_email = NULL;");
+    for (let index = 1; index <= 5; index += 1) {
+      await rig.resend(`${index}1111111-1111-4111-8111-111111111111`, `doc_${index}`, "typed@example.org");
+    }
+    await owe(rig, 6, 6);
+    rig.provider.fail(undefined);
+
+    for (let run = 0; run < 3; run += 1) await rig.later(15 * MINUTE);
+
+    expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_6", status: "SENT" });
+  });
+
+  it("still retries the notice of a CDE whose receipt bounced", async () => {
+    const rig = buildRig();
+    insertRow(rig.database, "email_deliveries", {
+      id: "email_receipt", document_id: "doc_1", to_email: DONOR, status: "FAILED", provider_response_json: "{}",
+      email_type: "dteReceipt", document_status_at_send: "ACCEPTED", outcome_class: "NOT_DELIVERED", retry_safe: 0
+    });
+    rig.provider.failOnce(notSent());
+    await rig.invalidate();
+
+    await rig.later(MINUTE);
+
+    expect(rig.notices()).toEqual([expect.objectContaining({ status: "SENT" })]);
+  });
 });
 
 type Message = { to: string; subject: string; text: string };
@@ -848,12 +945,12 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
       );
       return { status: response.status, body: await response.json() as Record<string, unknown> };
     },
-    resend: async (resendRequestId = TEST_RESEND_REQUEST_ID, id = "doc_1") => {
+    resend: async (resendRequestId = TEST_RESEND_REQUEST_ID, id = "doc_1", email?: string) => {
       const response = await worker.fetch(
         new Request(`https://example.org/api/documents/${id}/resend`, {
           method: "POST",
           headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
-          body: JSON.stringify({ resendRequestId })
+          body: JSON.stringify({ resendRequestId, email })
         }),
         runtime
       );
