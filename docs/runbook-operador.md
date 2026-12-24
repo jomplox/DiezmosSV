@@ -349,7 +349,8 @@ escriba el correo en **Correo para avisos operativos** y pulse **Guardar correo 
 El sistema evita repetir un aviso ya confirmado; si no puede confirmar si el proveedor lo aceptó,
 deja el caso para revisión técnica en vez de enviarlo otra vez automáticamente. La excepción es
 **Aviso de invalidación pendiente de revisión**: si el proveedor no confirma la alerta, el sistema
-la repite cada hora hasta que una quede confirmada, así que puede llegar más de una vez.
+la repite cada hora durante un día y después una vez al día, hasta que una quede confirmada. Por eso
+puede llegar más de una vez.
 
 Además del correo, soporte supervisa cada incidente en **Workers Observability** de Cloudflare con
 el evento `operational_alert` y recibe la notificación mediante una política de **Cloudflare
