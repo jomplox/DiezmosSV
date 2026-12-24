@@ -6,6 +6,9 @@ import { makeDocument as testDocument } from "./fixtures";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
 import { TEST_RESEND_REQUEST_ID } from "./support/documentDeliveryFixtures";
 import { authedDb, env, InMemoryD1 } from "./support/inMemoryD1";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertDocument, insertRow, openSession, storedRow, storedRows } from "./support/rows";
+import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { jsonResponse, sha256Hex } from "./support/workerFetchHelpers";
 
@@ -606,14 +609,14 @@ describe("document invalidation", () => {
   });
 
   it("emails an invalidation notice when MH accepts the invalidation event", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const document = testDocument({
       signed_jws: "eyJhbGciOiJSUzUxMiJ9.eyJ0ZXN0Ijp0cnVlfQ.synthetic-signature"
     });
     const sentMessages: unknown[] = [];
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(document);
-    db.settings.push({
+    openSession(db, "OPERATOR");
+    insertDocument(db, document);
+    insertRow(db, "app_settings", {
       key: "email_templates_json",
       value: JSON.stringify({
         dteReceipt: {
@@ -652,7 +655,7 @@ describe("document invalidation", () => {
         },
         body: JSON.stringify({ tipoAnulacion: 2, motivoAnulacion: "Prueba aceptada" })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "legacy-contact-6@example.com",
         EMAIL: {
@@ -676,7 +679,7 @@ describe("document invalidation", () => {
       accepted: true,
       emailSent: true
     });
-    expect(db.documents[0].status).toBe("INVALIDATED");
+    expect(storedRow(db, "dte_documents", "doc_1").status).toBe("INVALIDATED");
     expect(sentMessages).toHaveLength(1);
     const sentMessage = sentMessages[0] as {
       subject: string;
@@ -702,7 +705,7 @@ describe("document invalidation", () => {
       receptor: { correo: "legacy-contact-2@example.com" }
     });
     const providerDeliveryId = `sha256:${await sha256Hex(utf8Bytes("cf-email-invalidated"))}`;
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
       document_id: "doc_1",
       to_email: "legacy-contact-2@example.com",
       status: "SENT",
@@ -715,8 +718,8 @@ describe("document invalidation", () => {
       provider_delivery_id: providerDeliveryId,
       provider_response_json: JSON.stringify({ provider: "cloudflare-email", messageId: providerDeliveryId })
     }));
-    expect(db.audits).toContainEqual(expect.objectContaining({ action: "EMAIL_INVALIDATION_SENT", entity_id: "doc_1" }));
-    const invalidation = JSON.parse(String(db.dteEvents[0].plain_json)) as {
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({ action: "EMAIL_INVALIDATION_SENT", entity_id: "doc_1" }));
+    const invalidation = JSON.parse(String(storedRows(db, "dte_events")[0].plain_json)) as {
       motivo: Record<string, string>;
     };
     expect(invalidation.motivo).toMatchObject({
