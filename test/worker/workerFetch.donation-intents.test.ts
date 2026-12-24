@@ -187,7 +187,7 @@ describe("donation intents", () => {
     expect(audit?.entity_type).toBe("donation_intent");
     expect(audit?.entity_id).toBe(payload.intentId);
     const metadata = JSON.stringify(audit?.metadata_json ?? "");
-    expect(metadata).not.toContain("04182769");
+    expect(metadata).not.toContain(VALID_DUI.slice(0, 8));
   });
 
   it("releases a Wompi provider claim when parent persistence fails", async () => {
@@ -413,14 +413,14 @@ describe("donation intents", () => {
   it("creates a NIT (36) intent with canonical document storage and the razón social", async () => {
     const db = migratedDatabase();
     const response = await worker.fetch(
-      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06142803901121", donorName: "Empresa Ejemplo, S.A. de C.V." })),
+      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06140000001121", donorName: "Empresa Ejemplo, S.A. de C.V." })),
       env(sqliteD1(db))
     );
 
     expect(response.status).toBe(201);
     const intent = storedRows(db, "donation_intents")[0];
     // Stored canonically as XXXX-XXXXXX-XXX-X regardless of input hyphenation.
-    expect(intent.donor_document).toBe("0614-280390-112-1");
+    expect(intent.donor_document).toBe("0614-000000-112-1");
     // The razón social rides in donor_name so the correlated CDE names the empresa,
     // not the Wompi cardholder.
     expect(intent.donor_name).toBe("Empresa Ejemplo, S.A. de C.V.");
@@ -429,7 +429,7 @@ describe("donation intents", () => {
   it("rejects an empresa NIT without exactly 14 digits", async () => {
     const db = migratedDatabase();
     const response = await worker.fetch(
-      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "0614-280390-112", donorName: "Empresa Ejemplo" })),
+      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "0614-000000-112", donorName: "Empresa Ejemplo" })),
       env(sqliteD1(db))
     );
 
@@ -445,14 +445,14 @@ describe("donation intents", () => {
 
   it("requires the razón social for NIT intents and caps it at 200 characters", async () => {
     const missing = await worker.fetch(
-      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06142803901121" })),
+      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06140000001121" })),
       env(sqliteD1(migratedDatabase()))
     );
     expect(missing.status).toBe(400);
     await expect(missing.json()).resolves.toMatchObject({ error: "invalid_razon_social" });
 
     const tooLong = await worker.fetch(
-      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06142803901121", donorName: "x".repeat(201) })),
+      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06140000001121", donorName: "x".repeat(201) })),
       env(sqliteD1(migratedDatabase()))
     );
     expect(tooLong.status).toBe(400);
@@ -1556,7 +1556,7 @@ describe("donation intents", () => {
       const db = migratedDatabase();
       await seedDraft(db);
       const response = await worker.fetch(
-        datosRequest("di_draft_1", { ...validDatos, donorDocumentType: "36", donorDocument: "06142803901121" }),
+        datosRequest("di_draft_1", { ...validDatos, donorDocumentType: "36", donorDocument: "06140000001121" }),
         env(sqliteD1(db))
       );
 

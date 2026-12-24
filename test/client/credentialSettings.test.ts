@@ -75,7 +75,7 @@ const stripeOrganization: StripeSettingsState["configuration"] = {
   timeZone: "America/Chicago",
   organizationPhone: "+1 555 0100",
   organizationWebsite: "https://example.org",
-  organizationMailingAddress: "1 Main St\nDallas, TX 75001",
+  organizationMailingAddress: "1 Example St\nExample City, TX 00000",
   signerName: "Pastor",
   signerTitle: "Tesorero"
 };

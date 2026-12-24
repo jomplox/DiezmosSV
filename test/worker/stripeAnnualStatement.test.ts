@@ -149,13 +149,13 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
       key: "ana@example.org",
       name: "Ana",
       email: "ana@example.org",
-      phone: "+1 281 974 9002",
+      phone: "+1 555 555 0192",
       address: {
-        line1: "332 Tangle Birch Court",
+        line1: "100 Nonexistent Street",
         line2: null,
-        city: "Montgomery",
+        city: "Sampletown",
         state: "TX",
-        postalCode: "77316",
+        postalCode: "00000",
         country: "US"
       }
     });
@@ -269,13 +269,13 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
   it("matches the supplied two-page annual giving statement composition", async () => {
     const drawText = vi.spyOn(PDFPage.prototype, "drawText");
     const drawSvgPath = vi.spyOn(PDFPage.prototype, "drawSvgPath");
-    const amounts = [34700, 17000, 21600, 17000, 18300, 18500, 28650, 85100, 17000, 22100, 21100, 38400, 21800, 14800, 33200, 16000, 22000];
-    const dates = ["01-03", "01-16", "02-02", "02-20", "03-01", "03-16", "04-05", "06-22", "07-03", "07-18", "08-01", "08-31", "09-16", "10-03", "11-06", "11-18", "12-04"];
+    const amounts = Array.from({ length: 17 }, (_, index) => 10_000 + index * 1_000);
+    const dates = ["01-10", "01-20", "02-10", "02-20", "03-10", "03-20", "04-10", "04-20", "05-10", "05-20", "06-10", "06-20", "07-10", "07-20", "08-10", "08-20", "09-10"];
     const snapshot = await buildStripeAnnualStatementSnapshot({
       year: 2025,
       livemode: false,
       donorKey: "annual@example.org",
-      donorName: "Herlinda Trejo",
+      donorName: "Elena Ficticia",
       donorEmail: "annual@example.org",
       document: statementDocument({
         legalName: "Friends of Misión Ejemplo Norte",
@@ -298,19 +298,19 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
       }),
       gifts: amounts.map((amount_cents, index) => gift({
         id: `gift_${index + 1}`,
-        source_id: String(32180 + index),
-        stripe_payment_intent_id: String(32180 + index),
+        source_id: String(90000 + index),
+        stripe_payment_intent_id: String(90000 + index),
         payment_method_type: index === 0 ? "card" : "us_bank_account",
         payment_method_wallet: index === 0 ? "google_pay" : null,
         settled_at: `2025-${dates[index]}T12:00:00.000Z`,
         amount_cents,
-        donor_phone: "+1 281 974 9002",
+        donor_phone: "+1 555 555 0192",
         donor_address_json: JSON.stringify({
-          line1: "332 Tangle Birch Court",
+          line1: "100 Nonexistent Street",
           line2: null,
-          city: "Montgomery",
+          city: "Sampletown",
           state: "TX",
-          postalCode: "77316",
+          postalCode: "00000",
           country: "US"
         })
       }))
@@ -358,14 +358,14 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
     expect(pageOne).toContain("us-support@example.org · +1 (555) 010-0100");
     expect(pageOne).toContain("https://www.example.org");
     expect(pageOne).toContain("100 Example Ave SW, PMB 10000");
-    expect(pageOne).toContain("332 Tangle Birch Court");
-    expect(pageOne).toContain("Montgomery, TX 77316, United States");
-    expect(pageOne).toContain("+1 281 974 9002");
-    expect(pageOne).toContain("32180");
+    expect(pageOne).toContain("100 Nonexistent Street");
+    expect(pageOne).toContain("Sampletown, TX 00000, United States");
+    expect(pageOne).toContain("+1 555 555 0192");
+    expect(pageOne).toContain("90000");
     expect(pageOne).toContain("Google Pay");
     expect(pageOne).toContain("ACH Direct Debit");
-    expect(pageOne).not.toContain("32185");
-    expect(pageTwo).toContain("32185");
+    expect(pageOne).not.toContain("90005");
+    expect(pageTwo).toContain("90005");
     expect(pageTwo).toContain("TOTAL — 17");
     expect(pageTwo).toContain("CONTRIBUTIONS");
     expect(pageTwo).toContain("Page 2 of 2");
@@ -393,7 +393,7 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
       expect.objectContaining({ x: 52.854, size: 9.9 })
     ]);
     expect(drawText.mock.calls).toContainEqual([
-      "$4,472.50",
+      "$3,060.00",
       expect.objectContaining({ x: 326.176, size: 20 })
     ]);
     expect(drawText.mock.calls).toContainEqual([
@@ -1648,14 +1648,14 @@ function gift(overrides: Partial<StripeAnnualStatementGift> & { id: string }): S
     currency: "usd",
     donor_name: overrides.donor_name ?? "Ana",
     donor_email: overrides.donor_email === undefined ? "ana@example.org" : overrides.donor_email,
-    donor_phone: overrides.donor_phone === undefined ? "+1 281 974 9002" : overrides.donor_phone,
+    donor_phone: overrides.donor_phone === undefined ? "+1 555 555 0192" : overrides.donor_phone,
     donor_address_json: overrides.donor_address_json === undefined
       ? JSON.stringify({
-          line1: "332 Tangle Birch Court",
+          line1: "100 Nonexistent Street",
           line2: null,
-          city: "Montgomery",
+          city: "Sampletown",
           state: "TX",
-          postalCode: "77316",
+          postalCode: "00000",
           country: "US"
         })
       : overrides.donor_address_json,

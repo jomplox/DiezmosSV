@@ -102,13 +102,13 @@ export function checkoutSession(input: {
     customer_details: {
       email: "donante@example.org",
       name: "Donante Ejemplo",
-      phone: "+1 281 974 9002",
+      phone: "+1 555 555 0192",
       address: {
-        line1: "332 Tangle Birch Court",
+        line1: "100 Nonexistent Street",
         line2: null,
-        city: "Montgomery",
+        city: "Sampletown",
         state: "TX",
-        postal_code: "77316",
+        postal_code: "00000",
         country: "US"
       }
     },

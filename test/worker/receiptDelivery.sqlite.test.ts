@@ -476,7 +476,7 @@ function buildRig(caller: Caller, kind: Kind, overrides: Partial<DteDocumentReco
     donor_email: DONOR,
     plain_json: JSON.stringify({
       identificacion: {
-        version: 2, ambiente: "00", codigoGeneracion: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4", numeroControl: CONTROL,
+        version: 2, ambiente: "00", codigoGeneracion: "6CAE0000-0000-4000-8000-0000000000C4", numeroControl: CONTROL,
         fecEmi: "2026-06-26", horEmi: "10:00:00", tipoMoneda: "USD"
       },
       emisor: { nombre: "Iglesia Demo", numDocumento: "10000003520015" },
@@ -496,7 +496,7 @@ function buildRig(caller: Caller, kind: Kind, overrides: Partial<DteDocumentReco
     }
     if (String(url) === MH_RECEPCION_URL) {
       if (mh.rejects) return jsonResponse({ estado: "RECHAZADO", codigoMsg: "096", descripcionMsg: "DATO INVALIDO" });
-      return jsonResponse({ estado: "PROCESADO", selloRecibido: "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE", codigoMsg: "001", descripcionMsg: "RECIBIDO" });
+      return jsonResponse({ estado: "PROCESADO", selloRecibido: "2026FACADE0000000000000000000000000000QE", codigoMsg: "001", descripcionMsg: "RECIBIDO" });
     }
     throw new Error(`Unexpected request to ${String(url)}`);
   }));

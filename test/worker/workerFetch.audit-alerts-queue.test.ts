@@ -505,7 +505,7 @@ describe("advanced DTE queue idempotency", () => {
       accepted_at: null
     });
     const persisted = JSON.parse(storedRows<DteDocumentRecord>(db, "dte_documents")[0].plain_json) as Record<string, any>;
-    persisted.emisor.numDocumento = "06142803901122";
+    persisted.emisor.numDocumento = "06140000001122";
     updateRow(db, "dte_documents", "doc_advanced_issuer_drift", { plain_json: JSON.stringify(persisted) });
     const mhFetch = vi.fn(async () => new Response("MH must not be called", { status: 500 }));
     vi.stubGlobal("fetch", mhFetch);

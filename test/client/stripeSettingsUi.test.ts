@@ -123,7 +123,7 @@ const savedOrganization: StripeSettingsState["configuration"] = {
   timeZone: "America/Chicago",
   organizationPhone: "+1 555 0100",
   organizationWebsite: "https://example.org",
-  organizationMailingAddress: "1 Main St, Dallas TX",
+  organizationMailingAddress: "1 Example St, Example City TX",
   signerName: "Pastor",
   signerTitle: "Tesorero"
 };
@@ -230,7 +230,7 @@ describe("Stripe organization propagation window", () => {
       timeZone: " America/Chicago ",
       organizationPhone: " +1 555 0100 ",
       organizationWebsite: " https://example.org ",
-      organizationMailingAddress: " 1 Main St, Dallas TX ",
+      organizationMailingAddress: " 1 Example St, Example City TX ",
       signerName: " Pastor ",
       signerTitle: " Tesorero "
     })).toEqual(savedOrganization);

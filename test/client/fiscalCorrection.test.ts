@@ -238,7 +238,7 @@ describe("fiscal correction dialog", () => {
     const businessHtml = renderDialog(data({
       ...domesticReceptor,
       tipoDocumento: "36",
-      numDocumento: "0614-010101-101-0",
+      numDocumento: "0614-000000-101-0",
       nrc: "2400001",
       codActividad: "94910",
       descActividad: "Actividades de organizaciones religiosas"

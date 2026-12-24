@@ -26,7 +26,7 @@ describe("auditContextFrom", () => {
   it("captures the client IP and the plan-included cf fields plus user-agent", () => {
     const request = requestWith({
       headers: {
-        "cf-connecting-ip": "190.86.1.2",
+        "cf-connecting-ip": "203.0.113.86",
         "user-agent": "Mozilla/5.0 (Macintosh) AppleWebKit/537.36"
       },
       cf: {
@@ -44,7 +44,7 @@ describe("auditContextFrom", () => {
 
     const { ip, context } = auditContextFrom(request);
 
-    expect(ip).toBe("190.86.1.2");
+    expect(ip).toBe("203.0.113.86");
     expect(context).toEqual({
       country: "SV",
       city: "San Salvador",

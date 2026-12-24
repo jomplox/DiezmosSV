@@ -19,14 +19,14 @@ describe("F960 CSV export", () => {
     const includedPayload = JSON.parse(includedDocument.plain_json) as {
       receptor: { nombre: string };
     };
-    includedPayload.receptor.nombre = "José Ángel Peña de León";
+    includedPayload.receptor.nombre = "José Ángel Peña de Ejemplo";
     includedDocument.plain_json = JSON.stringify(includedPayload);
     insertDocument(db, includedDocument);
     insertDocument(db, {
       ...testDocument(),
       id: "doc_may",
       wompi_event_id: "wompi_may",
-      codigo_generacion: "1E9A4B17-C473-4B75-B2C7-E5B06D076D3B",
+      codigo_generacion: "1E000000-0000-4000-8000-0000000000B1",
       numero_control: "DTE-15-M001P004-000000000000008",
       issued_at: "2026-05-31T23:30:00.000Z",
       accepted_at: "2026-05-31T23:31:00.000Z",
@@ -34,14 +34,14 @@ describe("F960 CSV export", () => {
         emisor: { nombre: "ExamplePerson1" },
         receptor: { nombre: "Outside Range", correo: "outside@example.org", tipoDocumento: "13", numDocumento: "100000043" },
         resumen: { valorTotal: 50 },
-        identificacion: { fecEmi: "2026-05-31", horEmi: "17:30:00", codigoGeneracion: "1E9A4B17-C473-4B75-B2C7-E5B06D076D3B" }
+        identificacion: { fecEmi: "2026-05-31", horEmi: "17:30:00", codigoGeneracion: "1E000000-0000-4000-8000-0000000000B1" }
       })
     });
     insertDocument(db, {
       ...testDocument(),
       id: "doc_failed",
       wompi_event_id: "wompi_failed",
-      codigo_generacion: "0E9A4B17-C473-4B75-B2C7-E5B06D076D3B",
+      codigo_generacion: "0E000000-0000-4000-8000-0000000000B2",
       numero_control: "DTE-15-M001P004-000000000000010",
       status: "FAILED",
       sello_recibido: null
@@ -58,7 +58,7 @@ describe("F960 CSV export", () => {
     expect(response.headers.get("Content-Type")).toBe("text/csv; charset=utf-8");
     expect(response.headers.get("Content-Disposition")).toBe('attachment; filename="f960-20260601-20260630.csv"');
     await expect(response.text()).resolves.toBe(
-      "1;;JOSÉ ÁNGEL PEÑA DE LEÓN;9300;4;20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE;6CAE5F7EA59045738EF2FE48B14796C4;100.00;100000001;062026\r\n"
+      "1;;JOSÉ ÁNGEL PEÑA DE EJEMPLO;9300;4;2026FACADE0000000000000000000000000000QE;6CAE00000000400080000000000000C4;100.00;100000001;062026\r\n"
     );
   });
 
@@ -90,7 +90,7 @@ describe("F960 CSV export", () => {
     // The uppercased =HYPERLINK name gets a leading apostrophe (then quoted for the
     // embedded "), the @PAYLOAD document gets one too; benign fields stay bare.
     await expect(response.text()).resolves.toBe(
-      `1;;"'=HYPERLINK(""HTTPS://EVIL.EXAMPLE"",A1)";9300;4;20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE;6CAE5F7EA59045738EF2FE48B14796C4;100.00;'@PAYLOAD;062026\r\n`
+      `1;;"'=HYPERLINK(""HTTPS://EVIL.EXAMPLE"",A1)";9300;4;2026FACADE0000000000000000000000000000QE;6CAE00000000400080000000000000C4;100.00;'@PAYLOAD;062026\r\n`
     );
   });
 
@@ -116,8 +116,8 @@ describe("F960 CSV export", () => {
           nombre: "Example Person",
           codigoActividad: "9300",
           tipoDonacion: "4",
-          sello: "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE",
-          codigoGeneracion: "6CAE5F7EA59045738EF2FE48B14796C4",
+          sello: "2026FACADE0000000000000000000000000000QE",
+          codigoGeneracion: "6CAE00000000400080000000000000C4",
           monto: "100.00",
           dui: "100000001",
           periodo: "062026"

@@ -343,12 +343,12 @@ describe("document email resend", () => {
       html: expect.stringContaining("DTE-15-M001P004-000000000000009"),
       attachments: [
         expect.objectContaining({
-          filename: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4.pdf",
+          filename: "6CAE0000-0000-4000-8000-0000000000C4.pdf",
           type: "application/pdf",
           disposition: "attachment"
         }),
         expect.objectContaining({
-          filename: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4.json",
+          filename: "6CAE0000-0000-4000-8000-0000000000C4.json",
           type: "application/json",
           disposition: "attachment"
         })
@@ -423,7 +423,7 @@ describe("document email resend", () => {
     expect(sentMessages).toHaveLength(1);
     expect(sentMessages[0]).toMatchObject({
       subject: "CDE DTE-15-M001P004-000000000000009 listo",
-      text: "Hola Example Person, recibimos $100.00 y adjuntamos 6CAE5F7E-A590-4573-8EF2-FE48B14796C4."
+      text: "Hola Example Person, recibimos $100.00 y adjuntamos 6CAE0000-0000-4000-8000-0000000000C4."
     });
   });
 
@@ -507,17 +507,17 @@ describe("document email resend", () => {
     };
     expect(sentMessage.attachments.map(({ filename, type }) => ({ filename, type }))).toEqual([
       {
-        filename: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4.pdf",
+        filename: "6CAE0000-0000-4000-8000-0000000000C4.pdf",
         type: "application/pdf"
       },
       {
-        filename: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4.json",
+        filename: "6CAE0000-0000-4000-8000-0000000000C4.json",
         type: "application/json"
       }
     ]);
     const jsonAttachment = sentMessage.attachments[1];
     expect(jsonAttachment).toMatchObject({
-      filename: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4.json",
+      filename: "6CAE0000-0000-4000-8000-0000000000C4.json",
       type: "application/json"
     });
     expect(jsonAttachment?.content).toBeInstanceOf(Uint8Array);

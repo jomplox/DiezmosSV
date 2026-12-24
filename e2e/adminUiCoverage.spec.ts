@@ -1072,7 +1072,7 @@ const LONG_DONOR_EMAIL = "maria.fernanda.hernandez.rodriguez@example.org";
 async function installDocumentList(page: Page): Promise<void> {
   const documents = [
     listedDocument(1),
-    listedDocument(2, { donor_name: "María Fernanda Hernández de Rodríguez", donor_email: LONG_DONOR_EMAIL }),
+    listedDocument(2, { donor_name: "María Ficticia Inventada de Rodríguez", donor_email: LONG_DONOR_EMAIL }),
     listedDocument(3, { status: "REJECTED", sello_recibido: null, mh_estado: "RECHAZADO", accepted_at: null })
   ];
   await installOwnerAdmin(page, async (route, url) => {
@@ -1114,7 +1114,7 @@ test("keeps the Documentos list compact and opens a CDE from the keyboard", asyn
   expect(await rows.nth(1).evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe("none");
 
   // The detail values share one size with the pinned email row.
-  const donorValue = page.locator(".detail-panel dd", { hasText: "María Fernanda Hernández de Rodríguez" });
+  const donorValue = page.locator(".detail-panel dd", { hasText: "María Ficticia Inventada de Rodríguez" });
   expect(await donorValue.evaluate((element) => getComputedStyle(element).fontSize)).toBe("14px");
 });
 
