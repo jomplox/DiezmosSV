@@ -1,5 +1,4 @@
 import type Stripe from "stripe";
-import { stripeUsConfiguredLegalNameForDisplay } from "../../shared/stripeUsConfiguration";
 import {
   checkUsEin,
   checkUsLegalName,
@@ -12,6 +11,7 @@ import {
 } from "../domain/usOrganizationRules";
 import type { StripeGiftFrequency, StripeGiftType } from "../storage/repository/stripeDonations";
 import { sha256Hex, utf8Bytes } from "../utils/encoding";
+import type { MockStripeAccount } from "./stripeClient";
 
 export const MIN_AMOUNT_CENTS = 100;
 export const MAX_AMOUNT_CENTS = 2_500_000;
@@ -57,6 +57,7 @@ export interface StripeRuntimeConfiguration {
   signerTitle: string;
   livemode: boolean;
   mock: boolean;
+  mockAccount?: MockStripeAccount;
 }
 
 export interface StripeConfigurationEnv {
@@ -76,6 +77,7 @@ export interface StripeConfigurationEnv {
   STRIPE_US_SIGNER_NAME?: string;
   STRIPE_US_SIGNER_TITLE?: string;
   STRIPE_MOCK_MODE?: string;
+  STRIPE_MOCK_ACCOUNT?: MockStripeAccount;
 }
 
 export function validateStripeCheckoutInput(body: unknown): ValidatedStripeCheckoutInput {
@@ -211,6 +213,7 @@ export function buildStripeCheckoutSessionParams(input: {
   return params;
 }
 
+/** `v3:<account asked>:<whole request>`. The account is told by its restricted key and address, as digests. */
 export async function stripeCheckoutRequestFingerprint(
   params: Stripe.Checkout.SessionCreateParams,
   configuration: StripeRuntimeConfiguration
@@ -225,7 +228,21 @@ export async function stripeCheckoutRequestFingerprint(
     mock: configuration.mock,
     params
   });
-  return `v2:${await sha256Hex(utf8Bytes(canonical))}`;
+  const account = await sha256Hex(utf8Bytes(stableJson({
+    account_key_sha256: accountKeyDigest,
+    api_proxy_url: configuration.apiProxyUrl
+  })));
+  return `v3:${account}:${await sha256Hex(utf8Bytes(canonical))}`;
+}
+
+/**
+ * Whether two requests certainly went to the same Stripe account. A rotated key of one
+ * account looks like another account, and a fingerprint older than `v3` never matches.
+ */
+export function isSameStripeAccount(fingerprint: string, other: string): boolean {
+  const [version, account] = fingerprint.split(":");
+  const [otherVersion, otherAccount] = other.split(":");
+  return version === "v3" && otherVersion === "v3" && account === otherAccount;
 }
 
 export function resolveStripeConfiguration(
@@ -256,7 +273,8 @@ export function resolveStripeConfiguration(
       signerName: "Authorized Representative",
       signerTitle: "Treasurer",
       livemode: false,
-      mock: true
+      mock: true,
+      mockAccount: env.STRIPE_MOCK_ACCOUNT
     };
   }
 
@@ -292,12 +310,11 @@ export function resolveStripeConfiguration(
   if (!billingPortalConfigurationId.startsWith("bpc_")) {
     throw new StripeConfigurationError("invalid_billing_portal_configuration");
   }
-  requiredField(
+  const legalName = requiredField(
     checkUsLegalName(env.STRIPE_US_LEGAL_NAME, { controlCharacters: "accept" }),
     "missing_legal_name",
     "invalid_legal_name"
   );
-  const legalName = stripeUsConfiguredLegalNameForDisplay(env.STRIPE_US_LEGAL_NAME);
   const ein = requiredField(checkUsEin(env.STRIPE_US_EIN), "missing_ein", "invalid_ein");
   const organizationPhone = requiredField(checkUsPhone(env.STRIPE_US_PHONE), "missing_us_phone", "invalid_us_phone");
   const organizationWebsite = requiredField(

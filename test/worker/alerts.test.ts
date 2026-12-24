@@ -1,7 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { sendOperationalAlert } from "../../src/worker/services/alerts";
 import { Repository } from "../../src/worker/storage/repository";
 import type { Env } from "../../src/worker/types";
+import { makeIntent } from "./fixtures";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { buildRig } from "./support/mhDispatchRig";
+import { insertRow, storedRows, updateRow } from "./support/rows";
+import { meeting, SqliteD1, sqliteD1 } from "./support/sqliteD1";
 
 describe("operational alert dispatch", () => {
   afterEach(() => {
@@ -10,11 +15,11 @@ describe("operational alert dispatch", () => {
   });
 
   it("sends an alert email to the configured recipient with kind, title, and detail", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const sent: Array<{ to: string; subject: string; text?: string; html?: string }> = [];
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -41,17 +46,17 @@ describe("operational alert dispatch", () => {
     expect(sent[0].to).toBe("owner@example.org");
     expect(sent[0].subject).toContain("Fallo al emitir DTE");
     expect(sent[0].html).toContain("El documento dte_1 falló: MH no disponible");
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_SENT:DTE_FAILED", entity_type: "dte_document", entity_id: "dte_1" })
     );
   });
 
   it("sends operational alerts to every comma-separated recipient", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org, admin@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org, admin@example.org" });
     const sent: Array<{ to: string; subject: string }> = [];
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -78,15 +83,15 @@ describe("operational alert dispatch", () => {
       "admin@example.org",
       "owner@example.org"
     ]);
-    expect(db.audits.filter((audit) => audit.action === "ALERT_SENT:DTE_FAILED")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "ALERT_SENT:DTE_FAILED")).toHaveLength(1);
   });
 
   it("uses the configured APP_ORIGIN in the alert email body", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const sent: Array<{ html?: string }> = [];
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -115,10 +120,10 @@ describe("operational alert dispatch", () => {
   });
 
   it("does nothing when alert_email is not configured", async () => {
-    const db = new InMemoryAlertD1();
+    const db = migratedDatabase();
     const sent: unknown[] = [];
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -136,15 +141,15 @@ describe("operational alert dispatch", () => {
     });
 
     expect(sent).toHaveLength(0);
-    expect(db.audits).toHaveLength(0);
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 
   it("does not use retired app-managed alert transport configuration", async () => {
-    const db = new InMemoryAlertD1();
+    const db = migratedDatabase();
     const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -165,9 +170,9 @@ describe("operational alert dispatch", () => {
   });
 
   it("emits a privacy-safe advanced CDE failure event without incident content", async () => {
-    const db = new InMemoryAlertD1();
+    const db = migratedDatabase();
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       APP_ENV: "staging",
@@ -198,11 +203,11 @@ describe("operational alert dispatch", () => {
   });
 
   it("emits exactly one native event when app email is configured", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const send = vi.fn(async () => ({ messageId: "alert-independent" }));
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       APP_ENV: "staging",
@@ -237,19 +242,11 @@ describe("operational alert dispatch", () => {
   });
 
   it("emits exactly one native event when the D1 recipient lookup fails", async () => {
-    const db = new InMemoryAlertD1();
-    const originalPrepare = db.prepare.bind(db);
-    db.prepare = (sql: string) => {
-      const statement = originalPrepare(sql);
-      if (sql.includes("SELECT value FROM app_settings WHERE key = ?")) {
-        statement.first = async () => {
-          throw new Error("D1 lookup failed for owner@example.org");
-        };
-      }
-      return statement;
-    };
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    d1.failOn("SELECT value FROM app_settings WHERE key = ?", { error: new Error("D1 lookup failed for owner@example.org") });
     const env = {
-      DB: db as unknown as D1Database,
+      DB: d1.database,
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       APP_ENV: "staging",
@@ -266,7 +263,7 @@ describe("operational alert dispatch", () => {
         entityId: "dte_lookup_failure",
         incidentId: "attempt_lookup_failure"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(true);
 
     expect(
       spy.mock.calls.filter(([entry]) =>
@@ -282,12 +279,37 @@ describe("operational alert dispatch", () => {
     ]]);
   });
 
+  it("leaves no unhandled rejection when the claim and the branding both fail", async () => {
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    const d1 = new SqliteD1(db);
+    // Everything after the recipients are read.
+    d1.failOn(() => d1.statements.length > 1, { times: Infinity });
+    const env = { DB: d1.database, MOCK_EXTERNAL_SERVICES: "false" } as Env;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    onTestFinished(() => { process.off("unhandledRejection", unhandled); });
+
+    await sendOperationalAlert(env, new Repository(env.DB), {
+      kind: "DTE_FAILED",
+      title: "Fallo al emitir DTE",
+      detail: "detalle",
+      entityType: "dte_document",
+      entityId: "dte_1",
+      incidentId: "attempt_1"
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
   it("suppresses a second alert for the same entity and kind", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const sent: unknown[] = [];
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -308,15 +330,15 @@ describe("operational alert dispatch", () => {
     await sendOperationalAlert(env, repo, alert);
 
     expect(sent).toHaveLength(1);
-    expect(db.audits.filter((audit) => audit.action === "ALERT_SENT:DTE_FAILED")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "ALERT_SENT:DTE_FAILED")).toHaveLength(1);
   });
 
   it("sends a new alert when the same entity has a different incident", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const sent: unknown[] = [];
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -336,22 +358,17 @@ describe("operational alert dispatch", () => {
     await sendOperationalAlert(env, repo, { ...alert, incidentId: "attempt_second" });
 
     expect(sent).toHaveLength(2);
-    expect(db.audits.filter((audit) => audit.action === "ALERT_SENT:DTE_FAILED")).toHaveLength(2);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "ALERT_SENT:DTE_FAILED")).toHaveLength(2);
   });
 
   it("atomically suppresses concurrent dispatches for the same incident and recipient", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    let releaseProvider!: () => void;
-    const providerGate = new Promise<void>((resolve) => {
-      releaseProvider = resolve;
-    });
-    const send = vi.fn(async () => {
-      await providerGate;
-      return { messageId: "concurrent-alert" };
-    });
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    d1.pauseBefore("INSERT INTO operational_alert_deliveries", meeting(2), { times: 2 });
+    const send = vi.fn(async () => ({ messageId: "concurrent-alert" }));
     const env = {
-      DB: db as unknown as D1Database,
+      DB: d1.database,
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -368,25 +385,19 @@ describe("operational alert dispatch", () => {
       incidentId: "attempt_concurrent"
     };
 
-    const first = sendOperationalAlert(env, repo, alert);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const second = sendOperationalAlert(env, repo, alert);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const callsBeforeRelease = send.mock.calls.length;
-    releaseProvider();
-    await Promise.all([first, second]);
+    await Promise.all([sendOperationalAlert(env, repo, alert), sendOperationalAlert(env, repo, alert)]);
 
-    expect(callsBeforeRelease).toBe(1);
     expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("does not resend after a successful provider call whose audit write fails", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    db.failNextAuditInsert = true;
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    d1.failOn("INSERT INTO audit_logs");
     const send = vi.fn(async () => ({ messageId: "sent-before-audit-failure" }));
     const env = {
-      DB: db as unknown as D1Database,
+      DB: d1.database,
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -410,12 +421,12 @@ describe("operational alert dispatch", () => {
   });
 
   it("retries only the recipient proven not sent after a partial multi-recipient failure", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org, admin@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org, admin@example.org" });
     const attempts: string[] = [];
     let rejectAdminOnce = true;
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -452,13 +463,13 @@ describe("operational alert dispatch", () => {
   });
 
   it("does not audit a channel as sent while another recipient remains ambiguous", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org, admin@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org, admin@example.org" });
     const attempts: string[] = [];
     let ownerAttempt = 0;
     let adminAttempt = 0;
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -494,16 +505,16 @@ describe("operational alert dispatch", () => {
 
     expect(attempts.filter((recipient) => recipient === "owner@example.org")).toHaveLength(1);
     expect(attempts.filter((recipient) => recipient === "admin@example.org")).toHaveLength(2);
-    expect(db.audits.filter((audit) => audit.action === "ALERT_SENT:DTE_FAILED")).toHaveLength(0);
-    expect(db.audits.filter((audit) => audit.action === "ALERT_FAILED:DTE_FAILED")).toHaveLength(2);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "ALERT_SENT:DTE_FAILED")).toHaveLength(0);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "ALERT_FAILED:DTE_FAILED")).toHaveLength(2);
   });
 
   it("redacts addresses, URLs, and bearer tokens from alert channels and audits", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const emails: unknown[] = [];
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -528,17 +539,17 @@ describe("operational alert dispatch", () => {
       incidentId: "attempt_redaction"
     });
 
-    const durable = JSON.stringify({ emails, audits: db.audits });
+    const durable = JSON.stringify({ emails, audits: storedRows(db, "audit_logs") });
     expect(durable).not.toContain("ana@example.org");
     expect(durable).not.toContain("https://private.example/token/abc");
     expect(durable).not.toContain("secret-token");
   });
 
   it("records ALERT_FAILED and does not throw when the email provider fails", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const env = {
-      DB: db as unknown as D1Database,
+      DB: sqliteD1(db),
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -560,29 +571,20 @@ describe("operational alert dispatch", () => {
         entityId: "wompi_1",
         incidentId: "wompi_attempt_1"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
 
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_FAILED:WOMPI_EVENT_STALLED", entity_type: "wompi_event", entity_id: "wompi_1" })
     );
   });
 
   it("never throws even if recording the ALERT_FAILED audit also fails", async () => {
-    const db = new InMemoryAlertD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    let auditAttempts = 0;
-    const originalPrepare = db.prepare.bind(db);
-    db.prepare = (sql: string) => {
-      if (sql.includes("INSERT INTO audit_logs")) {
-        auditAttempts += 1;
-        if (auditAttempts === 1) {
-          throw new Error("db unavailable");
-        }
-      }
-      return originalPrepare(sql);
-    };
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    d1.failOn("INSERT INTO audit_logs");
     const env = {
-      DB: db as unknown as D1Database,
+      DB: d1.database,
       ISSUANCE_QUEUE: {} as Queue,
       ASSETS: {} as Fetcher,
       MOCK_EXTERNAL_SERVICES: "false",
@@ -604,215 +606,93 @@ describe("operational alert dispatch", () => {
         entityId: "wompi_2",
         incidentId: "wompi_attempt_2"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
+  });
+
+  describe("when the mail provider never answers", () => {
+    afterEach(() => vi.useRealTimers());
+
+    const alert = {
+      kind: "MH_UNAVAILABLE",
+      title: "Hacienda no disponible",
+      detail: "detalle",
+      entityType: "dte_document",
+      entityId: "dte_1",
+      incidentId: "incident_1"
+    };
+    const never = () => new Promise<never>(() => undefined);
+
+    it("gives up after 20 seconds, still tells the others, and does not send that alert again", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const db = migratedDatabase();
+      insertRow(db, "app_settings", { key: "alert_email", value: "stuck@example.org, owner@example.org" });
+      const send = vi.fn((message: unknown) =>
+        (message as { to: string }).to === "stuck@example.org" ? never() : Promise.resolve({ messageId: "alert-1" })
+      );
+      const env = {
+        DB: sqliteD1(db),
+        ISSUANCE_QUEUE: {} as Queue,
+        ASSETS: {} as Fetcher,
+        MOCK_EXTERNAL_SERVICES: "false",
+        EMAIL_FROM: "alerts@example.org",
+        EMAIL: { send } as unknown as SendEmail
+      } as Env;
+      let settled = false;
+      const sending = sendOperationalAlert(env, new Repository(env.DB), alert).then(() => { settled = true; });
+
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2), { interval: 1 });
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(settled).toBe(true), { interval: 1 });
+      await sending;
+
+      // The provider may have taken it, so its outcome is unknown and nobody sends it twice.
+      const deliveries = storedRows(db, "operational_alert_deliveries");
+      expect(deliveries).toHaveLength(2);
+      expect(deliveries).toContainEqual(expect.objectContaining({ status: "SENT" }));
+      expect(deliveries).toContainEqual(expect.objectContaining({
+        status: "FAILED", outcome_class: "UNKNOWN", failure_code: "EMAIL_SEND_TIMEOUT", retry_safe: 0
+      }));
+      await sendOperationalAlert(env, new Repository(env.DB), alert);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("lets the scheduled job reach its later sweeps", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const rig = await buildRig("Wompi correction, no CDE yet");
+      rig.database.exec("DELETE FROM fiscal_corrections");
+      insertRow(rig.database, "app_settings", { key: "alert_email", value: "owner@example.org" });
+      updateRow(rig.database, "wompi_events", "wompi_1", {
+        received_at: "2026-01-01T00:00:00.000Z",
+        issuance_last_attempt_at: "2026-01-01T00:00:00.000Z"
+      });
+      for (const number of [1, 2, 3]) {
+        insertRow(rig.database, "audit_logs", {
+          id: `audit_${number}`,
+          actor_type: "SYSTEM",
+          action: "WOMPI_EVENT_REQUEUED",
+          entity_type: "wompi_event",
+          entity_id: "wompi_1",
+          summary: "Reencolado",
+          metadata_json: "{}",
+          created_at: `2026-01-02T0${number}:00:00.000Z`
+        });
+      }
+      insertRow(rig.database, "donation_intents", {
+        ...makeIntent({ id: "di_1", wompi_id_enlace: null }),
+        expires_at: "2026-01-01T00:00:00.000Z"
+      });
+      const intentStatus = () => storedRows(rig.database, "donation_intents")[0].status;
+      const send = vi.mocked((rig.runtime.EMAIL as SendEmail).send);
+      send.mockImplementation(never);
+
+      void rig.run["scheduled job"]();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { interval: 1 });
+      expect(intentStatus()).not.toBe("EXPIRED");
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => expect(intentStatus()).toBe("EXPIRED"), { interval: 1 });
+    });
   });
 });
-
-class InMemoryAlertD1 {
-  readonly settings: Array<Record<string, unknown>> = [];
-  readonly audits: Array<Record<string, unknown>> = [];
-  readonly alertDeliveries: Array<Record<string, unknown>> = [];
-  failNextAuditInsert = false;
-
-  prepare(sql: string): AlertStatement {
-    return new AlertStatement(this, sql);
-  }
-}
-
-class AlertStatement {
-  private args: unknown[] = [];
-
-  constructor(
-    private readonly db: InMemoryAlertD1,
-    private readonly sql: string
-  ) {}
-
-  bind(...args: unknown[]): this {
-    this.args = args;
-    return this;
-  }
-
-  async first<T>(): Promise<T | null> {
-    if (this.sql.includes("SELECT value FROM app_settings WHERE key = ?")) {
-      return (this.db.settings.find((setting) => setting.key === this.args[0]) ?? null) as T | null;
-    }
-    if (
-      this.sql.includes("INSERT INTO operational_alert_deliveries") &&
-      this.sql.includes("RETURNING id, claim_token")
-    ) {
-      const [
-        id,
-        kind,
-        entityType,
-        entityKeyHash,
-        incidentId,
-        channel,
-        targetKeyHash,
-        claimToken,
-        claimAttemptedAt,
-        staleBefore
-      ] = this.args;
-      const existing = this.db.alertDeliveries.find(
-        (row) =>
-          row.kind === kind &&
-          row.entity_type === entityType &&
-          row.entity_key_hash === entityKeyHash &&
-          row.incident_id === incidentId &&
-          row.channel === channel &&
-          row.target_key_hash === targetKeyHash
-      );
-      if (!existing) {
-        this.db.alertDeliveries.push({
-          id,
-          kind,
-          entity_type: entityType,
-          entity_key_hash: entityKeyHash,
-          incident_id: incidentId,
-          channel,
-          target_key_hash: targetKeyHash,
-          status: "PENDING",
-          claim_token: claimToken,
-          claim_attempted_at: claimAttemptedAt,
-          provider_dispatch_started_at: null,
-          finalized_at: null,
-          outcome_class: null,
-          failure_code: null,
-          retry_safe: 0
-        });
-        return { id, claim_token: claimToken } as T;
-      }
-      const reclaimable =
-        (existing.status === "FAILED" && Number(existing.retry_safe ?? 0) === 1) ||
-        (
-          existing.status === "PENDING" &&
-          existing.provider_dispatch_started_at == null &&
-          String(existing.claim_attempted_at) < String(staleBefore)
-        );
-      if (!reclaimable) return null;
-      existing.status = "PENDING";
-      existing.claim_token = claimToken;
-      existing.claim_attempted_at = claimAttemptedAt;
-      existing.provider_dispatch_started_at = null;
-      existing.finalized_at = null;
-      existing.outcome_class = null;
-      existing.failure_code = null;
-      existing.retry_safe = 0;
-      return { id: existing.id, claim_token: claimToken } as T;
-    }
-    if (
-      this.sql.includes("SELECT id, status, outcome_class") &&
-      this.sql.includes("FROM operational_alert_deliveries")
-    ) {
-      const [kind, entityType, entityKeyHash, incidentId, channel, targetKeyHash] = this.args;
-      return (this.db.alertDeliveries.find(
-        (row) =>
-          row.kind === kind &&
-          row.entity_type === entityType &&
-          row.entity_key_hash === entityKeyHash &&
-          row.incident_id === incidentId &&
-          row.channel === channel &&
-          row.target_key_hash === targetKeyHash
-      ) ?? null) as T | null;
-    }
-    if (
-      this.sql.includes("UPDATE operational_alert_deliveries") &&
-      this.sql.includes("SET provider_dispatch_started_at = ?") &&
-      this.sql.includes("RETURNING id")
-    ) {
-      const [startedAt, id, claimToken] = this.args;
-      const row = this.db.alertDeliveries.find(
-        (delivery) =>
-          delivery.id === id &&
-          delivery.status === "PENDING" &&
-          delivery.claim_token === claimToken &&
-          delivery.provider_dispatch_started_at == null
-      );
-      if (!row) return null;
-      row.provider_dispatch_started_at = startedAt;
-      return { id } as T;
-    }
-    if (this.sql.includes("SELECT 1 AS found") && this.sql.includes("json_extract(metadata_json")) {
-      const [action, entityType, entityId, incidentId, channel] = this.args.map(String);
-      const found = this.db.audits.some((audit) => {
-        const metadata = JSON.parse(String(audit.metadata_json ?? "{}")) as Record<string, unknown>;
-        return audit.action === action
-          && audit.entity_type === entityType
-          && audit.entity_id === entityId
-          && metadata.incidentId === incidentId
-          && metadata.channel === channel;
-      });
-      return (found ? { found: 1 } : null) as T | null;
-    }
-    if (this.sql.includes("SELECT COUNT(*) AS count FROM audit_logs")) {
-      const [action, entityId] = this.args.map(String);
-      return { count: this.db.audits.filter((audit) => audit.action === action && audit.entity_id === entityId).length } as T;
-    }
-    return null;
-  }
-
-  async all<T>(): Promise<{ results: T[] }> {
-    return { results: [] };
-  }
-
-  async run(): Promise<Record<string, never>> {
-    if (this.sql.includes("INSERT INTO app_settings")) {
-      const [key, value] = this.args;
-      const setting = this.db.settings.find((row) => row.key === key);
-      if (setting) {
-        setting.value = value;
-      } else {
-        this.db.settings.push({ key, value });
-      }
-    }
-    if (this.sql.includes("INSERT INTO audit_logs")) {
-      if (this.db.failNextAuditInsert) {
-        this.db.failNextAuditInsert = false;
-        throw new Error("injected alert audit failure");
-      }
-      const [id, actorType, actorId, action, entityType, entityId, summary, metadataJson] = this.args;
-      this.db.audits.push({
-        id,
-        actor_type: actorType,
-        actor_id: actorId,
-        action,
-        entity_type: entityType,
-        entity_id: entityId,
-        summary,
-        metadata_json: metadataJson,
-        created_at: "2026-07-04T00:00:00.000Z"
-      });
-    }
-    if (
-      this.sql.includes("UPDATE operational_alert_deliveries") &&
-      this.sql.includes("SET status = ?, finalized_at = ?")
-    ) {
-      const [
-        status,
-        finalizedAt,
-        outcomeClass,
-        failureCode,
-        retrySafe,
-        id,
-        claimToken
-      ] = this.args;
-      const row = this.db.alertDeliveries.find(
-        (delivery) =>
-          delivery.id === id &&
-          delivery.status === "PENDING" &&
-          delivery.claim_token === claimToken
-      );
-      if (row) {
-        row.status = status;
-        row.finalized_at = finalizedAt;
-        row.outcome_class = outcomeClass;
-        row.failure_code = failureCode;
-        row.retry_safe = retrySafe;
-      }
-      return {
-        success: true,
-        meta: { changes: row ? 1 : 0 }
-      } as unknown as Record<string, never>;
-    }
-    return {};
-  }
-}

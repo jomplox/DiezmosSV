@@ -10,19 +10,19 @@ import {
   Repository,
   type FiscalCorrectionDocumentEvidence
 } from "../storage/repository";
+import { OLD_TRANSMISSION_CLAIM_MS } from "../storage/repository/dteDocuments";
 import type { DonationIntentRecord, DteDocumentRecord, Env, FiscalCorrectionRecord, WompiWebhook } from "../types";
 import { nowIso } from "../utils/dates";
 import { newId } from "../utils/ids";
 import { sendOperationalAlert } from "./alerts";
-import { loadEmailBranding } from "./branding";
-import { classifyEmailDispatchError, emailDeliveryAuditEvidence, EmailService, type EmailDeliveryResult } from "./email";
-import { EMAIL_TEMPLATES_SETTING_KEY, parseEmailTemplates } from "./emailTemplates";
-import { campaignEmailTemplates } from "./giftPurpose";
+import { receiptEmailType } from "./email";
 import { resolveDonationIntentBinding } from "./donationIntentBinding";
 import type { DonationIntentBinding } from "./donationIntentBinding";
 import { logWorkerError } from "./observability";
 import { stagingSmokeRunIdFromTransaction } from "./stagingSmoke";
-import { MhClient, MhPreDispatchError } from "./mhClient";
+import { MhPreDispatchError } from "./mhClient";
+import { dispatchToMh } from "./mhDispatch";
+import { deliverReceipt } from "./receiptDelivery";
 import {
   assertDeploymentAllowsAmbiente,
   deploymentEnvironmentPolicy,
@@ -34,7 +34,9 @@ import {
   buildCorrectedWompiCandidate,
   sameFiscalContent
 } from "./fiscalCorrection";
+import { isTransmissionDeferred } from "../../shared/documentActions";
 import type { FiscalReceptorCorrection } from "../../shared/fiscalCorrection";
+import { formatElSalvadorDateTime } from "../../shared/legalWindows";
 
 type IntentCorrelation =
   | { kind: "legacy" }
@@ -81,6 +83,7 @@ const MAX_WOMPI_EVENT_REQUEUES = 3;
 // Un CDE diferido que sigue sin transmitirse una hora después de emitido dispara
 // una alerta operativa MH_UNAVAILABLE (una sola vez por episodio diferido y canal).
 const DEFERRED_ALERT_AGE_MS = 60 * 60 * 1000;
+const OLD_CLAIM_ALERT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 const TERMINAL_FISCAL_CORRECTION_STATUSES = new Set([
   "ACCEPTED",
@@ -125,11 +128,9 @@ class FiscalCorrectionDispatchInFlightError extends Error {
 
 export class IssuancePipeline {
   private readonly repo: Repository;
-  private readonly mh: MhClient;
 
   constructor(private readonly env: Env) {
     this.repo = new Repository(env.DB);
-    this.mh = new MhClient(env);
   }
 
   // Red de seguridad para el peor fallo del sistema: una donación aprobada cuyo
@@ -1153,6 +1154,7 @@ export class IssuancePipeline {
     const wompiBacked = Boolean(record.wompi_event_id);
     assertDeploymentAllowsAmbiente(this.env, summary.environment);
     let claimId: string | null = null;
+    let unsent: MhPreDispatchError;
     try {
       let signedJws = record.signed_jws;
       let expectedStatus = record.status;
@@ -1205,78 +1207,62 @@ export class IssuancePipeline {
         && record.fiscal_operation_claim_id === claimId
         && record.fiscal_operation_kind === "TRANSMISSION"
       );
-      if (
-        !alreadyClaimedByCorrection
-        && !(await this.repo.claimDocumentTransmission(record.id, expectedStatus, signedJws, claimId))
-      ) {
-        return (await this.repo.getDteDocument(record.id)) ?? record;
-      }
-      if (correctionContext) {
-        const marked = await this.repo.markFiscalCorrectionMhDispatchStarted({
-          correctionId: correctionContext.correctionId,
-          processingClaimId: correctionContext.processingClaimId,
-          documentId: record.id,
-          documentClaimId: claimId,
-          signedJws
-        });
-        if (!marked) {
-          throw new FiscalCorrectionDispatchInFlightError();
-        }
-      }
-      const mhResult = await this.mh.transmitDte({
+      const cde = {
+        id: record.id,
         ambiente: summary.environment,
-        version: 2,
         tipoDte: "15",
         codigoGeneracion: summary.codigoGeneracion,
         signedJws
+      };
+      const dispatch = await dispatchToMh(this.env, this.repo, {
+        cde,
+        claim: alreadyClaimedByCorrection
+          ? { id: claimId, alreadyHeld: true }
+          : { id: claimId, expectedStatus },
+        beforeDispatch: correctionContext && (async () => {
+          const marked = await this.repo.markFiscalCorrectionMhDispatchStarted({
+            correctionId: correctionContext.correctionId,
+            processingClaimId: correctionContext.processingClaimId,
+            documentId: cde.id,
+            documentClaimId: correctionContext.claimId,
+            signedJws: cde.signedJws
+          });
+          if (!marked) {
+            throw new FiscalCorrectionDispatchInFlightError();
+          }
+        })
       });
-      const completed = await this.repo.completeDocumentTransmission(record.id, claimId, {
-        status: mhResult.accepted ? "ACCEPTED" : "REJECTED",
-        sello: mhResult.selloRecibido,
-        mhEstado: mhResult.estado,
-        observaciones: mhResult.observaciones,
-        acceptedAt: mhResult.accepted ? nowIso() : null
-      });
-      if (!completed) {
+      if (dispatch.outcome === "unknown") {
+        throw dispatch.error;
+      }
+      if (dispatch.outcome === "claimLost") {
         return (await this.repo.getDteDocument(record.id)) ?? record;
       }
-      record = (await this.repo.getDteDocument(record.id)) ?? record;
-      if (mhResult.accepted) {
-        await this.finalizeAcceptedDocument(record, {
-          auditAction: wompiBacked ? "DTE_ACCEPTED" : "ADVANCED_CDE_ACCEPTED",
-          auditSummary: `${record.numero_control} ${mhResult.estado}`,
-          auditMetadata: mhResult.raw
-        });
+      if (dispatch.outcome === "notSent") {
+        unsent = dispatch.error;
       } else {
-        await this.repo.createAudit({
-          action: wompiBacked ? "DTE_REJECTED" : "ADVANCED_CDE_REJECTED",
-          entityType: "dte_document",
-          entityId: record.id,
-          summary: `${record.numero_control} ${mhResult.estado}`,
-          metadata: mhResult.raw
-        });
+        const { outcome, result } = dispatch;
+        record = (await this.repo.getDteDocument(record.id)) ?? record;
+        if (outcome === "accepted") {
+          await this.finalizeAcceptedDocument(record, {
+            auditAction: wompiBacked ? "DTE_ACCEPTED" : "ADVANCED_CDE_ACCEPTED",
+            auditSummary: `${record.numero_control} ${result.estado}`,
+            auditMetadata: result.raw
+          });
+        } else {
+          await this.repo.createAudit({
+            action: wompiBacked ? "DTE_REJECTED" : "ADVANCED_CDE_REJECTED",
+            entityType: "dte_document",
+            entityId: record.id,
+            summary: `${record.numero_control} ${result.estado}`,
+            metadata: result.raw
+          });
+        }
+        return (await this.repo.getDteDocument(record.id)) ?? record;
       }
-      return (await this.repo.getDteDocument(record.id)) ?? record;
     } catch (error) {
       if (error instanceof FiscalCorrectionDispatchInFlightError) {
         throw error;
-      }
-      if (error instanceof MhPreDispatchError && claimId) {
-        if (correctionContext) {
-          if (correctionContext.preserveSignedOnPreDispatchFailure) {
-            throw error;
-          }
-          const failed = await this.repo.markDocumentFailed(record.id, claimId, {
-            mhEstado: "MH_PRE_DISPATCH_ERROR",
-            observaciones: [String(error.message)]
-          });
-          if (!failed) {
-            await this.repo.releaseDocumentFiscalOperation(record.id, claimId);
-          }
-          throw error;
-        }
-        // Firmado pero sin poder transmitir: se difiere (no es un fallo del CDE).
-        return this.deferTransmission(record.id, claimId, String(error.message));
       }
       // Entre nuestra lectura y este fallo, MH pudo haber sellado el documento
       // (ACCEPTED/REJECTED) o pudo invalidarse: si ya es TERMINAL, un fallo posterior de
@@ -1300,7 +1286,7 @@ export class IssuancePipeline {
       // A deferred row whose local validation/signing still cannot proceed must
       // remain in the deferred sweep. Configuration can be corrected without
       // converting the recoverable CDE into an operator-facing FAILED record.
-      if (record.status === "SIGNED" && record.transmission_deferred_at) {
+      if (isTransmissionDeferred(record)) {
         throw error;
       }
       const failed = await this.repo.markDocumentFailed(record.id, null, {
@@ -1330,6 +1316,21 @@ export class IssuancePipeline {
       });
       throw error;
     }
+    // Outside the try: a failure while putting the CDE aside is not a failure to issue it.
+    if (correctionContext) {
+      if (!correctionContext.preserveSignedOnPreDispatchFailure) {
+        const failed = await this.repo.markDocumentFailed(record.id, claimId, {
+          mhEstado: "MH_PRE_DISPATCH_ERROR",
+          observaciones: [unsent.message]
+        });
+        if (!failed) {
+          await this.repo.releaseDocumentFiscalOperation(record.id, claimId);
+        }
+      }
+      throw unsent;
+    }
+    // Firmado pero sin poder transmitir: se difiere (no es un fallo del CDE).
+    return this.deferTransmission(record.id, claimId, unsent.message);
   }
 
   // Normativa: el Anexo de validaciones del evento de contingencia (campo 35) solo
@@ -1347,7 +1348,7 @@ export class IssuancePipeline {
     let rejected = 0;
     let pending = 0;
     for (const record of docs) {
-      let claimId: string | null = null;
+      const claimId = newId("fiscal");
       // Cada documento se reintenta aislado: un fallo no debe abortar el barrido.
       try {
         assertDeploymentAllowsAmbiente(this.env, record.environment);
@@ -1363,70 +1364,68 @@ export class IssuancePipeline {
           pending += 1;
           continue;
         }
-        claimId = newId("fiscal");
-        if (!(await this.repo.claimDocumentTransmission(record.id, "SIGNED", signedJws, claimId))) {
+        const dispatch = await dispatchToMh(this.env, this.repo, {
+          cde: {
+            id: record.id,
+            ambiente: record.environment,
+            tipoDte: record.tipo_dte || "15",
+            codigoGeneracion: record.codigo_generacion,
+            signedJws
+          },
+          claim: { id: claimId, expectedStatus: "SIGNED" }
+        });
+        if (dispatch.outcome === "unknown") {
+          throw dispatch.error;
+        }
+        if (dispatch.outcome === "claimLost") {
           pending += 1;
           continue;
         }
-        const mhResult = await this.mh.transmitDte({
-          ambiente: record.environment,
-          version: 2,
-          tipoDte: record.tipo_dte || "15",
-          codigoGeneracion: record.codigo_generacion,
-          signedJws
-        });
-        // El status sale de SIGNED (ACCEPTED/REJECTED) y con eso el documento deja de
-        // aparecer en listDeferredTransmissionDocuments; transmission_deferred_at se
-        // conserva a propósito como evidencia histórica de que estuvo diferido.
-        const completed = await this.repo.completeDocumentTransmission(record.id, claimId, {
-          status: mhResult.accepted ? "ACCEPTED" : "REJECTED",
-          sello: mhResult.selloRecibido,
-          mhEstado: mhResult.estado,
-          observaciones: mhResult.observaciones,
-          acceptedAt: mhResult.accepted ? nowIso() : null
-        });
-        if (!completed) {
-          pending += 1;
+        if (dispatch.outcome !== "notSent") {
+          // El status sale de SIGNED (ACCEPTED/REJECTED) y con eso el documento deja de
+          // aparecer en listDeferredTransmissionDocuments; transmission_deferred_at se
+          // conserva a propósito como evidencia histórica de que estuvo diferido.
+          const { outcome, result } = dispatch;
+          if (outcome === "accepted") transmitted += 1;
+          else rejected += 1;
+          const updated = (await this.repo.getDteDocument(record.id)) ?? record;
+          if (outcome === "accepted") {
+            await this.finalizeAcceptedDocument(updated, {
+              auditAction: "DTE_ACCEPTED",
+              auditSummary: `${updated.numero_control} ${result.estado} (transmisión diferida)`,
+              auditMetadata: result.raw
+            });
+          } else {
+            await this.repo.createAudit({
+              action: "DTE_REJECTED",
+              entityType: "dte_document",
+              entityId: updated.id,
+              summary: `${updated.numero_control} ${result.estado} (transmisión diferida)`,
+              metadata: result.raw
+            });
+          }
           continue;
-        }
-        if (mhResult.accepted) transmitted += 1;
-        else rejected += 1;
-        const updated = (await this.repo.getDteDocument(record.id)) ?? record;
-        if (mhResult.accepted) {
-          await this.finalizeAcceptedDocument(updated, {
-            auditAction: "DTE_ACCEPTED",
-            auditSummary: `${updated.numero_control} ${mhResult.estado} (transmisión diferida)`,
-            auditMetadata: mhResult.raw
-          });
-        } else {
-          await this.repo.createAudit({
-            action: "DTE_REJECTED",
-            entityType: "dte_document",
-            entityId: updated.id,
-            summary: `${updated.numero_control} ${mhResult.estado} (transmisión diferida)`,
-            metadata: mhResult.raw
-          });
         }
       } catch (error) {
-        if (claimId && error instanceof MhPreDispatchError) {
-          // Authentication failed before the fiscal POST, so this claim is safe to
-          // release. Every failure after dispatch starts remains claimed because MH
-          // may already have processed the document.
-          await this.repo.releaseDocumentFiscalOperation(record.id, claimId);
-        }
+        // Whatever claim is held stays held: MH may already have processed the document.
         const latest = await this.repo.getDteDocument(record.id);
         if (latest && isTerminalDteStatus(latest.status)) {
           continue;
         }
-        // MH sigue sin responder (u otro fallo transitorio): el documento permanece
-        // diferido (SIGNED + marcador) sin auditoría por tick — auditar cada reintento de un
-        // cron de 15 minutos sería puro ruido. La visibilidad la da la alerta de
-        // backlog de alertOnDeferredBacklog.
-        if (!(error instanceof MhPreDispatchError)) {
-          logWorkerError(this.env, "deferred_transmission_retry_failed", error);
-        }
+        logWorkerError(this.env, "deferred_transmission_retry_failed", error);
         pending += 1;
+        continue;
       }
+      // MH never got it, so the claim is safe to release.
+      await this.repo.releaseDocumentFiscalOperation(record.id, claimId);
+      const latest = await this.repo.getDteDocument(record.id);
+      if (latest && isTerminalDteStatus(latest.status)) {
+        continue;
+      }
+      // MH sigue sin responder: el documento permanece diferido (SIGNED + marcador) sin
+      // auditoría por tick — auditar cada reintento de un cron de 15 minutos sería puro
+      // ruido. La visibilidad la da la alerta de backlog de alertOnDeferredBacklog.
+      pending += 1;
     }
     await this.alertOnDeferredBacklog();
     return { transmitted, rejected, pending };
@@ -1489,10 +1488,42 @@ export class IssuancePipeline {
     });
   }
 
+  // Tells a person about each CDE that an old claim holds, once a day while it stands. It never
+  // releases the claim nor sends the CDE: MH may already have it.
+  async alertOnOldTransmissionClaims(): Promise<void> {
+    const { allowedAmbiente } = deploymentEnvironmentPolicy(this.env);
+    if (!allowedAmbiente) return;
+    for (const record of await this.repo.listOldTransmissionClaims(allowedAmbiente)) {
+      const claimedAt = String(record.fiscal_operation_claimed_at);
+      const daysOld = Math.floor((Date.now() - Date.parse(claimedAt) - OLD_TRANSMISSION_CLAIM_MS) / OLD_CLAIM_ALERT_INTERVAL_MS);
+      const cde = `CDE ${record.numero_control} (código de generación ${record.codigo_generacion})`;
+      // An ordinary dispatch takes its claim just before it sends. A correction takes it earlier
+      // and marks the moment it begins to send.
+      const sendingSince = record.correction_id ? record.correction_dispatch_started_at : claimedAt;
+      const [title, known] = sendingSince
+        ? [
+            "CDE sin resultado de Hacienda",
+            `El ${cde} se empezó a enviar a Hacienda el ${formatElSalvadorDateTime(sendingSince)}, hora de El Salvador, y no tiene un resultado registrado. Hacienda pudo haberlo recibido, por eso el sistema no lo enviará de nuevo.`
+          ]
+        : [
+            "Corrección de CDE sin enviar a Hacienda",
+            `La corrección del ${cde} está sin terminar desde el ${formatElSalvadorDateTime(claimedAt)}, hora de El Salvador, y todavía no se ha enviado a Hacienda.`
+          ];
+      await sendOperationalAlert(this.env, this.repo, {
+        kind: "MH_RESULT_PENDING",
+        title: `${title}: ${record.numero_control}`,
+        detail: `${known} El CDE aparece en Fallos. No lo reintente ni lo invalide: anote el código de generación y contacte a la persona que despliega la aplicación, quien debe conciliarlo según docs/fiscal-claim-reconciliation.md.`,
+        entityType: "dte_document",
+        entityId: record.id,
+        incidentId: `${record.fiscal_operation_claim_id}:${daysOld}`
+      });
+    }
+  }
+
   // Difiere la transmisión de un CDE ya firmado (forma normal). El donante recibe de
   // inmediato el comprobante TRANSITORIO — pdf.ts imprime "TRANSITORIO" como sello
   // cuando sello_recibido es null — y el cron reintenta la transmisión.
-  private async deferTransmission(documentId: string, claimId: string, reason: string): Promise<DteDocumentRecord> {
+  async deferTransmission(documentId: string, claimId: string, reason: string): Promise<DteDocumentRecord> {
     const deferred = await this.repo.markDocumentTransmissionDeferred(documentId, claimId, reason);
     const updated = await this.repo.getDteDocument(documentId);
     if (!updated) {
@@ -1730,7 +1761,7 @@ export class IssuancePipeline {
 
   private async emailReceipt(
     record: DteDocumentRecord,
-    beforeProviderDispatch?: () => void | Promise<void>
+    beforeDispatch?: () => Promise<void>
   ): Promise<boolean> {
     if (!record.donor_email) {
       await this.repo.createAuditIfAbsent({
@@ -1741,10 +1772,7 @@ export class IssuancePipeline {
       });
       return true;
     }
-    const emailType =
-      record.status === "SIGNED" && record.transmission_deferred_at
-        ? "dteReceiptTransitorio"
-        : "dteReceipt";
+    const emailType = receiptEmailType(record);
     const deliveryClaim = await this.repo.claimEmailDelivery({
       documentId: record.id,
       toEmail: record.donor_email,
@@ -1755,45 +1783,17 @@ export class IssuancePipeline {
       return this.repo.hasSentEmail(record.id, emailType);
     }
 
-    let response: EmailDeliveryResult;
-    let providerDispatchStarted = false;
-    try {
-      const templates = campaignEmailTemplates(
-        this.env,
-        (await this.repo.getCompletedIntentForDocument(record.id))?.gift_purpose,
-        parseEmailTemplates(await this.repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
-      );
-      const branding = await loadEmailBranding(this.repo, this.env);
-      response = await new EmailService(this.env, templates, branding).sendReceipt(
-        record,
-        record.donor_email,
-        deliveryClaim.idempotencyKey,
-        async () => {
-          await beforeProviderDispatch?.();
-          const marked = await this.repo.markEmailDeliveryDispatchStarted(
-            deliveryClaim.id,
-            deliveryClaim.claimToken
-          );
-          if (!marked) {
-            throw new Error("La reserva de correo perdió propiedad antes del envío");
-          }
-          providerDispatchStarted = true;
-        }
-      );
-    } catch (error) {
-      if (error instanceof PostAcceptFinalizationOwnershipError) {
-        throw error;
-      }
-      const failure = classifyEmailDispatchError(error, providerDispatchStarted);
-      await this.repo.finalizeEmailDeliveryClaim(deliveryClaim.id, deliveryClaim.claimToken, {
-        status: "FAILED",
-        providerResponse: failure.providerResponse,
-        emailType,
-        documentStatusAtSend: record.status,
-        outcomeClass: failure.outcomeClass,
-        failureCode: failure.code,
-        retrySafe: failure.retrySafe
-      });
+    const delivery = await deliverReceipt(this.env, this.repo, {
+      document: record,
+      toEmail: record.donor_email,
+      claim: deliveryClaim,
+      beforeDispatch
+    });
+    if (delivery.outcome === "superseded") {
+      return true;
+    }
+    if (delivery.outcome === "failed") {
+      const { failure } = delivery;
       await this.repo.createAudit({
         action: "EMAIL_FAILED",
         entityType: "dte_document",
@@ -1811,24 +1811,13 @@ export class IssuancePipeline {
       return false;
     }
 
-    await this.repo.finalizeEmailDeliveryClaim(deliveryClaim.id, deliveryClaim.claimToken, {
-      status: "SENT",
-      providerResponse: response.providerResponse,
-      emailType: response.emailType,
-      documentStatusAtSend: response.documentStatusAtSend,
-      templateVersion: response.templateVersion,
-      pdfRendererVersion: response.pdfRendererVersion,
-      pdfSha256: response.pdfSha256,
-      dteJsonSha256: response.dteJsonSha256,
-      providerDeliveryId: response.providerDeliveryId
-    });
     try {
       await this.repo.createAudit({
         action: "EMAIL_SENT",
         entityType: "dte_document",
         entityId: record.id,
         summary: "Comprobante enviado al correo registrado.",
-        metadata: emailDeliveryAuditEvidence(response)
+        metadata: delivery.evidence
       });
     } catch (error) {
       // The durable SENT delivery is the side-effect authority. A secondary audit

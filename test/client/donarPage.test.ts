@@ -74,6 +74,7 @@ const stripeDonationFormSource = readFileSync(resolve(import.meta.dirname, "../.
 const stripeResultPageSource = readFileSync(resolve(import.meta.dirname, "../../src/client/stripeResultPage.tsx"), "utf8");
 const stripeAcknowledgmentSource = readFileSync(resolve(import.meta.dirname, "../../src/worker/services/stripeAcknowledgment.ts"), "utf8");
 const stripeAnnualStatementSource = readFileSync(resolve(import.meta.dirname, "../../src/worker/services/stripeAnnualStatement.ts"), "utf8");
+const workerSource = readFileSync(resolve(import.meta.dirname, "../../src/worker/index.ts"), "utf8");
 const stylesSource = readFileSync(resolve(import.meta.dirname, "../../src/client/styles.css"), "utf8");
 const mainSource = readFileSync(resolve(import.meta.dirname, "../../src/client/main.tsx"), "utf8");
 
@@ -410,7 +411,14 @@ describe("donar step labels", () => {
   // Wompi API field names (EnlacePago, formaPago) are external vocabulary and exempt —
   // neither appears in this file. See AGENTS.md → Donor-facing language.
   it("keeps transactional vocabulary out of every donor-facing Stripe and wizard surface", () => {
+    // The Worker words its refusals itself and the page shows them as they come.
+    const refusals = workerSource.split("const STRIPE_CHECKOUT_REFUSALS")[1].split("\n};")[0];
+    const refusalMessages = [...refusals.matchAll(/message: "(.+)"/g)].map(([, message]) => message);
+    expect(refusalMessages).toContain(
+      "Su entrega no llegó a iniciarse y no se ha recibido nada. Puede comenzar de nuevo."
+    );
     const donorFacingSources = [
+      ["Stripe refusals", refusalMessages.join("\n")],
       ["donation helpers", donationSource],
       ["donor wizard", donarSource],
       ["Stripe embedded form", stripeDonationFormSource],

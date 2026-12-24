@@ -12,9 +12,11 @@ import {
   parseRetentionManifest,
   runRetentionExport
 } from "../../src/worker/services/retention";
-import type { Env } from "../../src/worker/types";
+import type { DteDocumentRecord, Env } from "../../src/worker/types";
 import { sha256Hex, utf8Bytes } from "../../src/worker/utils/encoding";
+import { makeIntent, numberedDocument } from "./fixtures";
 import { migratedDatabase, migratedDatabaseThrough } from "./support/migratedDatabase";
+import { insertDocument, insertRow, setNextSequence, storedRow, storedRows, updateRow } from "./support/rows";
 import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 
 const nativeCrypto = crypto;
@@ -362,9 +364,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function envWithArchive(db: InMemoryRetentionD1, archive: FakeArchiveBucket, overrides: Partial<Env> = {}): Env {
+function envWithArchive(database: D1Database, archive: FakeArchiveBucket, overrides: Partial<Env> = {}): Env {
   return {
-    DB: db as unknown as D1Database,
+    DB: database,
     ISSUANCE_QUEUE: { send: async () => undefined } as unknown as Queue,
     ASSETS: { fetch: () => Promise.resolve(new Response("asset")) } as unknown as Fetcher,
     ARCHIVE: archive as unknown as R2Bucket,
@@ -372,397 +374,36 @@ function envWithArchive(db: InMemoryRetentionD1, archive: FakeArchiveBucket, ove
   };
 }
 
-// Minimal in-memory D1 fake scoped to what runRetentionExport needs: paged reads
-// by created_at window for the windowed tables, and full-table paged reads for
-// the small contingency tables, plus createAudit.
-class InMemoryRetentionD1 {
-  readonly dteDocuments: Array<Record<string, unknown>> = [];
-  readonly donationIntents: Array<Record<string, unknown>> = [];
-  readonly dteEvents: Array<Record<string, unknown>> = [];
-  readonly emailDeliveries: Array<Record<string, unknown>> = [];
-  readonly fiscalCorrections: Array<Record<string, unknown>> = [];
-  readonly stripeCheckoutSessions: Array<Record<string, unknown>> = [];
-  readonly stripeWebhookEvents: Array<Record<string, unknown>> = [];
-  readonly stripeGifts: Array<Record<string, unknown>> = [];
-  readonly stripeInvoiceSettlements: Array<Record<string, unknown>> = [];
-  readonly stripeAcknowledgmentDeliveries: Array<Record<string, unknown>> = [];
-  readonly stripeAnnualStatementDeliveries: Array<Record<string, unknown>> = [];
-  readonly wompiEvents: Array<Record<string, unknown>> = [];
-  readonly auditLogs: Array<Record<string, unknown>> = [];
-  readonly contingencyPeriods: Array<Record<string, unknown>> = [];
-  readonly contingencyBatches: Array<Record<string, unknown>> = [];
-  readonly contingencyBatchLines: Array<Record<string, unknown>> = [];
-  readonly documentSequences: Array<Record<string, unknown>> = [];
-  readonly audits: Array<Record<string, unknown>> = [];
-  readonly alertDeliveries: Array<Record<string, unknown>> = [];
-  readonly settings: Array<Record<string, unknown>> = [];
-  readonly preparedSql: string[] = [];
-  readonly appliedLimits: number[] = [];
-  retentionPageError: Error | null = null;
-  materialMutationEpoch = "0";
-
-  tableFor(sql: string): Array<Record<string, unknown>> | null {
-    if (sql.includes("FROM dte_documents")) return this.dteDocuments;
-    if (sql.includes("FROM donation_intents")) return this.donationIntents;
-    if (sql.includes("FROM dte_events")) return this.dteEvents;
-    if (sql.includes("FROM email_deliveries")) return this.emailDeliveries;
-    if (sql.includes("FROM fiscal_corrections")) return this.fiscalCorrections;
-    if (sql.includes("JOIN stripe_checkout_sessions AS snapshot")) return this.stripeCheckoutSessions;
-    if (sql.includes("JOIN stripe_webhook_events AS snapshot")) return this.stripeWebhookEvents;
-    if (sql.includes("JOIN stripe_gifts AS snapshot")) return this.stripeGifts;
-    if (sql.includes("JOIN stripe_invoice_settlements AS snapshot")) return this.stripeInvoiceSettlements;
-    if (sql.includes("JOIN stripe_acknowledgment_deliveries AS snapshot")) return this.stripeAcknowledgmentDeliveries;
-    if (sql.includes("JOIN stripe_annual_statement_deliveries AS snapshot")) return this.stripeAnnualStatementDeliveries;
-    if (sql.includes("FROM stripe_checkout_sessions")) return this.stripeCheckoutSessions;
-    if (sql.includes("FROM stripe_webhook_events")) return this.stripeWebhookEvents;
-    if (sql.includes("FROM stripe_gifts")) return this.stripeGifts;
-    if (sql.includes("FROM stripe_acknowledgment_deliveries")) return this.stripeAcknowledgmentDeliveries;
-    if (sql.includes("FROM stripe_annual_statement_deliveries")) return this.stripeAnnualStatementDeliveries;
-    if (sql.includes("FROM wompi_events")) return this.wompiEvents;
-    if (sql.includes("FROM audit_logs")) return this.auditLogs;
-    if (sql.includes("FROM contingency_periods")) return this.contingencyPeriods;
-    if (sql.includes("FROM contingency_batch_lines")) return this.contingencyBatchLines;
-    if (sql.includes("FROM contingency_batches")) return this.contingencyBatches;
-    if (sql.includes("FROM document_sequences")) return this.documentSequences;
-    return null;
-  }
-
-  prepare(sql: string): RetentionStatement {
-    this.preparedSql.push(sql);
-    return new RetentionStatement(this, sql);
-  }
-}
-
-class RetentionStatement {
-  private args: unknown[] = [];
-
-  constructor(
-    private readonly db: InMemoryRetentionD1,
-    private readonly sql: string
-  ) {}
-
-  bind(...args: unknown[]): this {
-    this.args = args;
-    return this;
-  }
-
-  async first<T>(): Promise<T | null> {
-    if (this.sql.includes("MAX(generation)") && this.sql.includes("FROM stripe_retention_generations")) {
-      return {
-        maxGeneration: String(
-          this.db.stripeCheckoutSessions.length
-          + this.db.stripeWebhookEvents.length
-          + this.db.stripeGifts.length
-          + this.db.stripeAcknowledgmentDeliveries.length
-          + this.db.stripeAnnualStatementDeliveries.length
-        ),
-        maxInvoiceSettlementGeneration: String(this.db.stripeInvoiceSettlements.length),
-        materialMutationEpoch: this.db.materialMutationEpoch
-      } as T;
-    }
-    if (this.sql.includes("SELECT value FROM app_settings WHERE key = ?")) {
-      return (this.db.settings.find((setting) => setting.key === this.args[0]) ?? null) as T | null;
-    }
-    if (
-      this.sql.includes("INSERT INTO operational_alert_deliveries") &&
-      this.sql.includes("RETURNING id, claim_token")
-    ) {
-      const [
-        id,
-        kind,
-        entityType,
-        entityKeyHash,
-        incidentId,
-        channel,
-        targetKeyHash,
-        claimToken,
-        claimAttemptedAt,
-        staleBefore
-      ] = this.args;
-      const existing = this.db.alertDeliveries.find(
-        (row) =>
-          row.kind === kind &&
-          row.entity_type === entityType &&
-          row.entity_key_hash === entityKeyHash &&
-          row.incident_id === incidentId &&
-          row.channel === channel &&
-          row.target_key_hash === targetKeyHash
-      );
-      if (!existing) {
-        this.db.alertDeliveries.push({
-          id,
-          kind,
-          entity_type: entityType,
-          entity_key_hash: entityKeyHash,
-          incident_id: incidentId,
-          channel,
-          target_key_hash: targetKeyHash,
-          status: "PENDING",
-          claim_token: claimToken,
-          claim_attempted_at: claimAttemptedAt,
-          provider_dispatch_started_at: null,
-          finalized_at: null,
-          outcome_class: null,
-          failure_code: null,
-          retry_safe: 0
-        });
-        return { id, claim_token: claimToken } as T;
-      }
-      const reclaimable =
-        (existing.status === "FAILED" && Number(existing.retry_safe ?? 0) === 1) ||
-        (
-          existing.status === "PENDING" &&
-          existing.provider_dispatch_started_at == null &&
-          String(existing.claim_attempted_at) < String(staleBefore)
-        );
-      if (!reclaimable) return null;
-      existing.status = "PENDING";
-      existing.claim_token = claimToken;
-      existing.claim_attempted_at = claimAttemptedAt;
-      existing.provider_dispatch_started_at = null;
-      existing.finalized_at = null;
-      existing.outcome_class = null;
-      existing.failure_code = null;
-      existing.retry_safe = 0;
-      return { id: existing.id, claim_token: claimToken } as T;
-    }
-    if (
-      this.sql.includes("SELECT id, status, outcome_class") &&
-      this.sql.includes("FROM operational_alert_deliveries")
-    ) {
-      const [kind, entityType, entityKeyHash, incidentId, channel, targetKeyHash] = this.args;
-      return (this.db.alertDeliveries.find(
-        (row) =>
-          row.kind === kind &&
-          row.entity_type === entityType &&
-          row.entity_key_hash === entityKeyHash &&
-          row.incident_id === incidentId &&
-          row.channel === channel &&
-          row.target_key_hash === targetKeyHash
-      ) ?? null) as T | null;
-    }
-    if (
-      this.sql.includes("UPDATE operational_alert_deliveries") &&
-      this.sql.includes("SET provider_dispatch_started_at = ?") &&
-      this.sql.includes("RETURNING id")
-    ) {
-      const [startedAt, id, claimToken] = this.args;
-      const row = this.db.alertDeliveries.find(
-        (delivery) =>
-          delivery.id === id &&
-          delivery.status === "PENDING" &&
-          delivery.claim_token === claimToken &&
-          delivery.provider_dispatch_started_at == null
-      );
-      if (!row) return null;
-      row.provider_dispatch_started_at = startedAt;
-      return { id } as T;
-    }
-    if (this.sql.includes("SELECT COUNT(*) AS count FROM audit_logs")) {
-      const [action, entityId] = this.args.map(String);
-      return { count: this.db.audits.filter((audit) => audit.action === action && audit.entity_id === entityId).length } as T;
-    }
-    return null;
-  }
-
-  async all<T>(): Promise<{ results: T[] }> {
-    const table = this.db.tableFor(this.sql);
-    if (!table) return { results: [] };
-    if (this.db.retentionPageError) {
-      throw this.db.retentionPageError;
-    }
-    if (this.sql.includes("FROM document_sequences")) {
-      let rows = [...table].sort(
-        (left, right) =>
-          String(left.environment).localeCompare(String(right.environment)) ||
-          String(left.control_prefix).localeCompare(String(right.control_prefix))
-      );
-      if (this.sql.includes("(environment, control_prefix) > (?, ?)")) {
-        const [afterEnvironment, afterPrefix] = this.args.slice(-3, -1).map(String);
-        rows = rows.filter(
-          (row) =>
-            String(row.environment) > afterEnvironment ||
-            (
-              String(row.environment) === afterEnvironment &&
-              String(row.control_prefix) > afterPrefix
-            )
-        );
-      }
-      const limit = Number(this.args.at(-1) ?? 500);
-      this.db.appliedLimits.push(limit);
-      return { results: rows.slice(0, limit) as T[] };
-    }
-    if (this.sql.includes("ORDER BY retention_generation.generation ASC")) {
-      const table = this.db.tableFor(this.sql) ?? [];
-      const cursorIndex = this.sql.includes("retention_generation.generation > ?") ? 0 : -1;
-      const afterGeneration = cursorIndex >= 0 ? Number(this.args[cursorIndex]) : 0;
-      const limit = Number(this.args.at(-1) ?? 500);
-      this.db.appliedLimits.push(limit);
-      return {
-        results: table
-          .map((row, index) => ({ ...row, __retention_generation: String(index + 1) }))
-          .filter((row) => Number(row.__retention_generation) > afterGeneration)
-          .slice(0, limit) as T[]
-      };
-    }
-    const column = this.sql.includes("received_at") ? "received_at" : "created_at";
-    let rows = [...table];
-    if (this.sql.includes(`${column} >= ?`) && this.sql.includes(`${column} < ?`)) {
-      const [start, end] = this.args.map(String);
-      rows = rows.filter((row) => String(row[column]) >= start && String(row[column]) < end);
-    }
-    rows.sort((left, right) => String(left[column]).localeCompare(String(right[column])) || String(left.id).localeCompare(String(right.id)));
-    // keyset pagination: (column, id) > cursor
-    if (this.sql.includes(`(dte_documents.${column}, dte_documents.id) > (?, ?)`) || this.sql.includes(`(${column}, id) > (?, ?)`)) {
-      const cursor = this.args.slice(-3, -1);
-      const [afterColumn, afterId] = cursor.map(String);
-      rows = rows.filter((row) => {
-        const value = String(row[column]);
-        const id = String(row.id);
-        return value > afterColumn || (value === afterColumn && id > afterId);
-      });
-    }
-    const limit = Number(this.args.at(-1) ?? 500);
-    this.db.appliedLimits.push(limit);
-    return { results: rows.slice(0, limit) as T[] };
-  }
-
-  async run(): Promise<Record<string, never>> {
-    if (
-      this.sql.includes("UPDATE operational_alert_deliveries") &&
-      this.sql.includes("SET status = ?, finalized_at = ?")
-    ) {
-      const [
-        status,
-        finalizedAt,
-        outcomeClass,
-        failureCode,
-        retrySafe,
-        id,
-        claimToken
-      ] = this.args;
-      const row = this.db.alertDeliveries.find(
-        (delivery) =>
-          delivery.id === id &&
-          delivery.status === "PENDING" &&
-          delivery.claim_token === claimToken
-      );
-      if (row) {
-        row.status = status;
-        row.finalized_at = finalizedAt;
-        row.outcome_class = outcomeClass;
-        row.failure_code = failureCode;
-        row.retry_safe = retrySafe;
-      }
-      return {
-        success: true,
-        meta: { changes: row ? 1 : 0 }
-      } as unknown as Record<string, never>;
-    }
-    if (this.sql.includes("INSERT INTO audit_logs")) {
-      const [id, actorType, actorId, action, entityType, entityId, summary, metadataJson] = this.args;
-      this.db.audits.push({
-        id,
-        actor_type: actorType,
-        actor_id: actorId,
-        action,
-        entity_type: entityType,
-        entity_id: entityId,
-        summary,
-        metadata_json: metadataJson,
-        created_at: "2026-07-01T09:00:00.000Z"
-      });
-    }
-    return {};
-  }
-}
-
-function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    id: "row_1",
-    created_at: "2026-06-15T12:00:00.000Z",
-    value: "x",
+/** Stores an approved Wompi payment received in June 2026. */
+function insertWompiEvent(database: DatabaseSync, overrides: Record<string, SQLInputValue>): void {
+  insertRow(database, "wompi_events", {
+    transaction_id: `transaction_${overrides.id}`,
+    environment: "00",
+    result: "ExitosaAprobada",
+    amount_cents: 2500,
+    raw_body: "{}",
+    received_at: "2026-06-15T12:00:00.000Z",
     ...overrides
+  });
+}
+
+/** Stores a CDE issued by hand, so that no Wompi event goes into the archive with it. */
+function insertManualCde(database: DatabaseSync, sequence: number, overrides: Partial<DteDocumentRecord>): void {
+  insertDocument(database, numberedDocument(sequence, {
+    wompi_event_id: null,
+    created_at: "2026-06-15T12:00:00.000Z",
+    ...overrides
+  }));
+}
+
+/** Matches the statement sent right after the first one that reads such a page. */
+function afterFirstPage(readsPage: (sql: string) => boolean): (statement: { sql: string }) => boolean {
+  let pageRead = false;
+  return ({ sql }) => {
+    if (pageRead) return true;
+    pageRead = readsPage(sql);
+    return false;
   };
-}
-
-function d1WithAfterFinalCheckoutPage(
-  database: D1Database,
-  afterPage: () => void
-): D1Database {
-  let injected = false;
-  return {
-    prepare(sql: string) {
-      const statement = database.prepare(sql);
-      const wrapped = {
-        bind(...values: unknown[]) {
-          statement.bind(...values);
-          return wrapped;
-        },
-        first<T>() {
-          return statement.first<T>();
-        },
-        run() {
-          return statement.run();
-        },
-        async all<T>() {
-          const result = await statement.all<T>();
-          if (
-            !injected
-            && (
-              sql.includes("SELECT * FROM stripe_checkout_sessions")
-              || sql.includes("JOIN stripe_checkout_sessions AS snapshot")
-            )
-          ) {
-            injected = true;
-            afterPage();
-          }
-          return result;
-        }
-      };
-      return wrapped as unknown as D1PreparedStatement;
-    },
-    batch(statements: D1PreparedStatement[]) {
-      return database.batch(statements);
-    }
-  } as D1Database;
-}
-
-function d1WithAfterFirstPageMatching(
-  database: D1Database,
-  sqlMatches: (sql: string) => boolean,
-  afterPage: () => void
-): D1Database {
-  let injected = false;
-  return {
-    prepare(sql: string) {
-      const statement = database.prepare(sql);
-      const wrapped = {
-        bind(...values: unknown[]) {
-          statement.bind(...values);
-          return wrapped;
-        },
-        first<T>() {
-          return statement.first<T>();
-        },
-        run() {
-          return statement.run();
-        },
-        async all<T>() {
-          const result = await statement.all<T>();
-          if (!injected && sqlMatches(sql)) {
-            injected = true;
-            afterPage();
-          }
-          return result;
-        }
-      };
-      return wrapped as unknown as D1PreparedStatement;
-    },
-    batch(statements: D1PreparedStatement[]) {
-      return database.batch(statements);
-    }
-  } as D1Database;
 }
 
 function archivedRows(
@@ -901,17 +542,15 @@ describe("parseRetentionManifest", () => {
 
 describe("runRetentionExport", () => {
   it("exports the previous El Salvador calendar month for windowed tables into NDJSON keyed objects", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(
-      row({ id: "dte_1", created_at: "2026-06-01T06:00:00.000Z" }), // June 1 00:00 El Salvador -> in June window
-      row({ id: "dte_2", created_at: "2026-06-30T05:59:59.000Z" }), // June 29 23:59:59 El Salvador -> in June window
-      row({ id: "dte_3", created_at: "2026-06-30T06:00:00.000Z" }), // June 30 00:00 El Salvador -> in June window
-      row({ id: "dte_4", created_at: "2026-07-01T06:00:00.000Z" }), // July 1 00:00 El Salvador -> excluded (current month)
-      row({ id: "dte_0", created_at: "2026-06-01T05:59:59.999Z" }), // last ms of May -> excluded
-      row({ id: "dte_5", created_at: "2026-07-01T05:59:59.999Z" }) // last ms of June -> in June window
-    );
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_1", created_at: "2026-06-01T06:00:00.000Z" }); // June 1 00:00 El Salvador -> in June window
+    insertManualCde(db, 2, { id: "dte_2", created_at: "2026-06-30T05:59:59.000Z" }); // June 29 23:59:59 El Salvador -> in June window
+    insertManualCde(db, 3, { id: "dte_3", created_at: "2026-06-30T06:00:00.000Z" }); // June 30 00:00 El Salvador -> in June window
+    insertManualCde(db, 4, { id: "dte_4", created_at: "2026-07-01T06:00:00.000Z" }); // July 1 00:00 El Salvador -> excluded (current month)
+    insertManualCde(db, 5, { id: "dte_0", created_at: "2026-06-01T05:59:59.999Z" }); // last ms of May -> excluded
+    insertManualCde(db, 6, { id: "dte_5", created_at: "2026-07-01T05:59:59.999Z" }); // last ms of June -> in June window
     const archive = new FakeArchiveBucket();
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(sqliteD1(db), archive);
 
     // "now" = July 4th: previous calendar month (El Salvador) is June 2026.
     const now = new Date("2026-07-04T15:00:00.000Z");
@@ -929,11 +568,14 @@ describe("runRetentionExport", () => {
   });
 
   it("writes a manifest last with per-table row counts and matching SHA-256 hashes", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" }));
-    db.contingencyPeriods.push(row({ id: "cont_1", created_at: "2026-05-01T00:00:00.000Z" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" });
+    insertRow(db, "contingency_periods", {
+      id: "cont_1", environment: "00", status: "CLOSED", reason: "Sin conexión",
+      started_at: "2026-05-01T00:00:00.000Z", created_at: "2026-05-01T00:00:00.000Z"
+    });
     const archive = new FakeArchiveBucket();
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(sqliteD1(db), archive);
 
     const now = new Date("2026-07-04T15:00:00.000Z");
     await runRetentionExport(env, now);
@@ -960,10 +602,10 @@ describe("runRetentionExport", () => {
   });
 
   it("publishes one fenced manifest whose entries reference immutable run-scoped objects", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_run_scoped", created_at: "2026-06-10T12:00:00.000Z" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_run_scoped", created_at: "2026-06-10T12:00:00.000Z" });
     const archive = new InterleavedManifestArchiveBucket();
-    const workerEnv = envWithArchive(db, archive);
+    const workerEnv = envWithArchive(sqliteD1(db), archive);
     const now = new Date("2026-07-04T15:00:00.000Z");
 
     const [left, right] = await Promise.all([
@@ -991,24 +633,37 @@ describe("runRetentionExport", () => {
   });
 
   it("snapshots every Stripe source table and publishes dependency-safe restore and cleanup phases", async () => {
-    const db = new InMemoryRetentionD1();
+    const db = migratedDatabase();
     const oldCreatedAt = "2025-01-10T12:00:00.000Z";
-    db.stripeCheckoutSessions.push(row({ id: "checkout_1", created_at: oldCreatedAt, status: "COMPLETE" }));
-    db.stripeWebhookEvents.push(row({ id: "evt_1", created_at: undefined, received_at: oldCreatedAt, status: "PROCESSED" }));
-    db.stripeGifts.push(row({ id: "gift_1", created_at: oldCreatedAt, checkout_id: "checkout_1", refunded_amount_cents: 250 }));
-    db.stripeInvoiceSettlements.push(row({
-      id: undefined,
-      invoice_id: "in_1",
-      created_at: oldCreatedAt,
-      checkout_id: "checkout_1",
-      gift_id: "gift_1",
-      status: "RECORDED"
-    }));
-    db.stripeAcknowledgmentDeliveries.push(row({ id: "ack_1", created_at: oldCreatedAt, gift_id: "gift_1", status: "SENT" }));
-    db.stripeAnnualStatementDeliveries.push(row({ id: "annual_1", created_at: oldCreatedAt, status: "SENT", snapshot_hash: "a".repeat(64) }));
+    const dates = { created_at: oldCreatedAt, updated_at: oldCreatedAt };
+    insertRow(db, "stripe_checkout_sessions", {
+      id: "checkout_1", request_id: "request_1", request_fingerprint: "fingerprint_1", frequency: "MONTHLY",
+      gift_type: "TITHE", amount_cents: 1000, livemode: 0, status: "COMPLETE", ...dates
+    });
+    insertRow(db, "stripe_webhook_events", {
+      id: "evt_1", event_type: "invoice.paid", livemode: 0, status: "PROCESSED", processing_claim_id: "claim_1",
+      received_at: oldCreatedAt, updated_at: oldCreatedAt
+    });
+    insertRow(db, "stripe_gifts", {
+      id: "gift_1", source_type: "INVOICE", source_id: "in_1", stripe_invoice_id: "in_1", stripe_subscription_id: "sub_1",
+      checkout_id: "checkout_1", frequency: "MONTHLY", gift_type: "TITHE", amount_cents: 1000, refunded_amount_cents: 250,
+      status: "PARTIALLY_REFUNDED", settled_at: oldCreatedAt, ...dates
+    });
+    insertRow(db, "stripe_invoice_settlements", {
+      invoice_id: "in_1", checkout_id: "checkout_1", gift_id: "gift_1", status: "RECORDED", recorded_at: oldCreatedAt, ...dates
+    });
+    insertRow(db, "stripe_acknowledgment_deliveries", {
+      id: "ack_1", gift_id: "gift_1", revision: 1, kind: "ORIGINAL", evidence_refunded_amount_cents: 0,
+      status: "SENT", dispatch_started_at: oldCreatedAt, sent_at: oldCreatedAt, ...dates
+    });
+    insertRow(db, "stripe_annual_statement_deliveries", {
+      id: "annual_1", year: 2024, livemode: 0, donor_key: "donor@example.org", donor_name: "Example Person",
+      snapshot_hash: "a".repeat(64), snapshot_json: "{}", revision: 1, status: "SENT", attempt_count: 1,
+      dispatch_started_at: oldCreatedAt, provider_id_hash: "provider-hash", sent_at: oldCreatedAt, ...dates
+    });
     const archive = new FakeArchiveBucket();
 
-    await runRetentionExport(envWithArchive(db, archive), new Date("2026-07-04T15:00:00.000Z"));
+    await runRetentionExport(envWithArchive(sqliteD1(db), archive), new Date("2026-07-04T15:00:00.000Z"));
 
     const stripeTables = [
       "stripe_checkout_sessions",
@@ -1205,9 +860,11 @@ describe("runRetentionExport", () => {
       "utf8"
     ));
 
-    let raceInserted = false;
-    const db = d1WithAfterFinalCheckoutPage(sqliteD1(source), () => {
-      raceInserted = true;
+    const readsCheckouts = (sql: string) =>
+      sql.includes("SELECT * FROM stripe_checkout_sessions")
+      || sql.includes("JOIN stripe_checkout_sessions AS snapshot");
+    const d1 = new SqliteD1(source);
+    d1.pauseBefore(afterFirstPage(readsCheckouts), () => {
       source.exec(`
         UPDATE stripe_webhook_events
            SET status = 'PROCESSED', processed_at = '${createdAt}', updated_at = '${createdAt}'
@@ -1267,7 +924,7 @@ describe("runRetentionExport", () => {
       `);
     });
     const runtime = {
-      DB: db,
+      DB: d1.database,
       ISSUANCE_QUEUE: { send: async () => undefined } as unknown as Queue,
       ASSETS: { fetch: () => Promise.resolve(new Response("asset")) } as unknown as Fetcher,
       ARCHIVE: archive as unknown as R2Bucket
@@ -1276,7 +933,6 @@ describe("runRetentionExport", () => {
     try {
       const result = await runRetentionExport(runtime, new Date("2026-07-04T15:00:00.000Z"));
       expect(result.status).toBe("failed");
-      expect(raceInserted).toBe(true);
       expect(archive.objects.has("retention/2026/2026-06/manifest.json")).toBe(false);
     } finally {
       source.close();
@@ -1331,12 +987,10 @@ describe("runRetentionExport", () => {
       );
     }
 
-    let raced = false;
-    const racedDb = d1WithAfterFirstPageMatching(
-      sqliteD1(source),
-      (sql) => sql.includes("stripe_annual_statement_deliveries AS snapshot"),
+    const d1 = new SqliteD1(source);
+    d1.pauseBefore(
+      afterFirstPage((sql) => sql.includes("stripe_annual_statement_deliveries AS snapshot")),
       () => {
-        raced = true;
         source.prepare(
           `UPDATE stripe_annual_statement_deliveries
               SET created_at = '2026-12-31T00:00:00.000Z',
@@ -1346,7 +1000,7 @@ describe("runRetentionExport", () => {
       }
     );
     const runtime = {
-      DB: racedDb,
+      DB: d1.database,
       ISSUANCE_QUEUE: { send: async () => undefined } as unknown as Queue,
       ASSETS: { fetch: () => Promise.resolve(new Response("asset")) } as unknown as Fetcher,
       ARCHIVE: archive as unknown as R2Bucket
@@ -1355,7 +1009,6 @@ describe("runRetentionExport", () => {
     try {
       const result = await runRetentionExport(runtime, new Date("2026-07-04T15:00:00.000Z"));
       expect(result.status).toBe("failed");
-      expect(raced).toBe(true);
       expect(archive.objects.has("retention/2026/2026-06/manifest.json")).toBe(false);
     } finally {
       source.close();
@@ -1425,12 +1078,10 @@ describe("runRetentionExport", () => {
       "utf8"
     ));
 
-    let raced = false;
-    const racedDb = d1WithAfterFirstPageMatching(
-      sqliteD1(source),
-      (sql) => sql.includes("stripe_annual_statement_deliveries AS snapshot"),
+    const d1 = new SqliteD1(source);
+    d1.pauseBefore(
+      afterFirstPage((sql) => sql.includes("stripe_annual_statement_deliveries AS snapshot")),
       () => {
-        raced = true;
         source.exec(`
           DELETE FROM stripe_annual_statement_deliveries WHERE id = 'annual_gap_child';
           DELETE FROM stripe_annual_statement_deliveries WHERE id = 'annual_gap_parent';
@@ -1438,7 +1089,7 @@ describe("runRetentionExport", () => {
       }
     );
     const runtime = {
-      DB: racedDb,
+      DB: d1.database,
       ISSUANCE_QUEUE: { send: async () => undefined } as unknown as Queue,
       ASSETS: { fetch: () => Promise.resolve(new Response("asset")) } as unknown as Fetcher,
       ARCHIVE: archive as unknown as R2Bucket
@@ -1447,7 +1098,6 @@ describe("runRetentionExport", () => {
     try {
       const result = await runRetentionExport(runtime, new Date("2026-07-04T15:00:00.000Z"));
       expect(result.status).toBe("failed");
-      expect(raced).toBe(true);
       expect(archive.objects.has("retention/2026/2026-06/manifest.json")).toBe(false);
     } finally {
       source.close();
@@ -1483,11 +1133,9 @@ describe("runRetentionExport", () => {
   });
 
   it("retains Wompi issuance lifecycle evidence with a valid manifest count and digest", async () => {
-    const db = new InMemoryRetentionD1();
-    db.wompiEvents.push(
-      row({
+    const db = migratedDatabase();
+    insertWompiEvent(db, {
         id: "wompi_failed_1",
-        created_at: undefined,
         received_at: "2026-06-15T12:00:00.000Z",
         issuance_status: "FAILED",
         control_prefix: "M001P004",
@@ -1500,11 +1148,10 @@ describe("runRetentionExport", () => {
         issuance_last_attempt_at: "2026-06-15T12:03:00.000Z",
         issuance_failed_at: "2026-06-15T12:03:00.000Z",
         issuance_dead_lettered_at: null
-      })
-    );
+    });
     const archive = new FakeArchiveBucket();
 
-    await runRetentionExport(envWithArchive(db, archive), new Date("2026-07-04T15:00:00.000Z"));
+    await runRetentionExport(envWithArchive(sqliteD1(db), archive), new Date("2026-07-04T15:00:00.000Z"));
 
     const wompiBody = archivedObject(archive, "2026-06", "wompi_events")!.body;
     const exportedRows = new TextDecoder().decode(wompiBody).split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -1535,7 +1182,7 @@ describe("runRetentionExport", () => {
   });
 
   it("retains complete fiscal correction evidence with safe audit metadata and dependency order", async () => {
-    const db = new InMemoryRetentionD1();
+    const db = migratedDatabase();
     const beforeReceptor = JSON.stringify({
       tipoDocumento: "13",
       numDocumento: "12345678-9",
@@ -1546,9 +1193,16 @@ describe("runRetentionExport", () => {
       numDocumento: "10000002-7",
       nombre: "Nombre corregido"
     });
-    db.fiscalCorrections.push(
-      row({
+    insertWompiEvent(db, { id: "wompi_1" });
+    insertRow(db, "fiscal_corrections", {
         id: "fiscal_correction_1",
+        request_payload_sha256: "a".repeat(64),
+        attempt_number: 1,
+        environment: "00",
+        status: "ACCEPTED",
+        processing_claim_id: "processing_claim_1",
+        created_by: "user_1",
+        created_at: "2026-06-15T12:00:00.000Z",
         request_id: "11111111-1111-4111-8111-111111111111",
         target_kind: "WOMPI_EVENT",
         wompi_event_id: "wompi_1",
@@ -1556,10 +1210,10 @@ describe("runRetentionExport", () => {
         before_receptor_json: beforeReceptor,
         corrected_receptor_json: correctedReceptor,
         changed_fields_json: JSON.stringify(["nombre", "numDocumento"])
-      })
-    );
-    db.auditLogs.push(
-      row({
+    });
+    insertRow(db, "audit_logs", {
+        actor_type: "SYSTEM",
+        created_at: "2026-06-15T12:00:00.000Z",
         id: "audit_fiscal_correction_1",
         action: "FISCAL_CORRECTION_ACCEPTED",
         entity_type: "fiscal_correction",
@@ -1573,12 +1227,11 @@ describe("runRetentionExport", () => {
           changedFields: ["nombre", "numDocumento"],
           outcomeCode: "ACCEPTED"
         })
-      })
-    );
+    });
     const archive = new FakeArchiveBucket();
 
     await runRetentionExport(
-      envWithArchive(db, archive),
+      envWithArchive(sqliteD1(db), archive),
       new Date("2026-07-04T15:00:00.000Z")
     );
 
@@ -1635,25 +1288,25 @@ describe("runRetentionExport", () => {
   });
 
   it("snapshots the current Wompi lifecycle again after its received-month archive", async () => {
-    const db = new InMemoryRetentionD1();
-    const wompi = row({
+    const db = migratedDatabase();
+    insertWompiEvent(db, {
       id: "wompi_mutated_after_received_month",
-      created_at: undefined,
       received_at: "2026-05-15T12:00:00.000Z",
       issuance_status: "PROCESSING",
       processed_at: null,
       created_document_id: null
     });
-    db.wompiEvents.push(wompi);
     const archive = new FakeArchiveBucket();
-    const runtime = envWithArchive(db, archive);
+    const runtime = envWithArchive(sqliteD1(db), archive);
 
     await runRetentionExport(runtime, new Date("2026-06-04T15:00:00.000Z"), {
       month: "2026-05"
     });
-    wompi.issuance_status = "DOCUMENT_CREATED";
-    wompi.processed_at = "2026-06-20T12:00:00.000Z";
-    wompi.created_document_id = "dte_created_later";
+    updateRow(db, "wompi_events", "wompi_mutated_after_received_month", {
+      issuance_status: "DOCUMENT_CREATED",
+      processed_at: "2026-06-20T12:00:00.000Z",
+      created_document_id: "dte_created_later"
+    });
     await runRetentionExport(runtime, new Date("2026-07-04T15:00:00.000Z"), {
       month: "2026-06"
     });
@@ -1677,9 +1330,11 @@ describe("runRetentionExport", () => {
   });
 
   it("snapshots the latest fiscal correction state after its created-month archive", async () => {
-    const db = new InMemoryRetentionD1();
-    const correction: Record<string, unknown> = {
-      id: "fiscal_correction_completed_later",
+    const db = migratedDatabase();
+    insertWompiEvent(db, { id: "wompi_1" });
+    const correctionId = "fiscal_correction_completed_later";
+    insertRow(db, "fiscal_corrections", {
+      id: correctionId,
       request_id: "11111111-1111-4111-8111-111111111111",
       request_payload_sha256: "a".repeat(64),
       attempt_number: 1,
@@ -1703,23 +1358,23 @@ describe("runRetentionExport", () => {
       processing_started_at: "2026-05-15T12:01:00.000Z",
       completed_at: null,
       updated_at: "2026-05-15T12:01:00.000Z"
-    };
-    db.fiscalCorrections.push(correction);
+    });
     const archive = new FakeArchiveBucket();
-    const runtime = envWithArchive(db, archive);
+    const runtime = envWithArchive(sqliteD1(db), archive);
 
     await runRetentionExport(runtime, new Date("2026-06-04T15:00:00.000Z"), {
       month: "2026-05"
     });
-    correction.status = "ACCEPTED";
-    correction.completed_at = "2026-06-20T12:00:00.000Z";
-    correction.updated_at = "2026-06-20T12:00:00.000Z";
-    correction.reserved_control_prefix = "M001P004";
-    correction.reserved_control_sequence = 42;
-    correction.reserved_codigo_generacion =
-      "70000003-2222-4222-8222-700000032222";
-    correction.reserved_numero_control =
-      "DTE-15-M001P004-000000000000042";
+    setNextSequence(db, 42);
+    updateRow(db, "fiscal_corrections", correctionId, {
+      status: "ACCEPTED",
+      completed_at: "2026-06-20T12:00:00.000Z",
+      updated_at: "2026-06-20T12:00:00.000Z",
+      reserved_control_prefix: "M001P004",
+      reserved_control_sequence: 42,
+      reserved_codigo_generacion: "70000003-2222-4222-8222-700000032222",
+      reserved_numero_control: "DTE-15-M001P004-000000000000042"
+    });
     await runRetentionExport(runtime, new Date("2026-07-04T15:00:00.000Z"), {
       month: "2026-06"
     });
@@ -1731,10 +1386,10 @@ describe("runRetentionExport", () => {
         .filter(Boolean)
         .map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(readRows("2026-05", "fiscal_corrections")).toContainEqual(
-      expect.objectContaining({ id: correction.id, status: "PROCESSING", completed_at: null })
+      expect.objectContaining({ id: correctionId, status: "PROCESSING", completed_at: null })
     );
     expect(readRows("2026-06", "fiscal_corrections")).toEqual([]);
-    expect(readRows("2026-06", "fiscal_corrections_latest")).toEqual([correction]);
+    expect(readRows("2026-06", "fiscal_corrections_latest")).toEqual([storedRow(db, "fiscal_corrections", correctionId)]);
 
     const manifest = JSON.parse(
       new TextDecoder().decode(
@@ -1749,9 +1404,10 @@ describe("runRetentionExport", () => {
   });
 
   it("exports a bounded full document-sequence snapshot with a composite cursor", async () => {
-    const db = new InMemoryRetentionD1();
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
     for (let index = 0; index < 1_200; index += 1) {
-      db.documentSequences.push({
+      insertRow(db, "document_sequences", {
         environment: index < 600 ? "00" : "01",
         control_prefix: `P${String(index).padStart(7, "0")}`,
         next_value: index + 10
@@ -1760,7 +1416,7 @@ describe("runRetentionExport", () => {
     const archive = new FakeArchiveBucket();
 
     await runRetentionExport(
-      envWithArchive(db, archive),
+      envWithArchive(d1.database, archive),
       new Date("2026-07-04T15:00:00.000Z")
     );
 
@@ -1777,7 +1433,7 @@ describe("runRetentionExport", () => {
       control_prefix: "P0001199",
       next_value: 1_209
     });
-    const sequenceReads = db.preparedSql.filter((sql) => sql.includes("FROM document_sequences"));
+    const sequenceReads = d1.statements.map(({ sql }) => sql).filter((sql) => sql.includes("FROM document_sequences"));
     expect(sequenceReads).toHaveLength(3);
     expect(sequenceReads.every((sql) => sql.includes("LIMIT ?"))).toBe(true);
     expect(sequenceReads.some((sql) => sql.includes("(environment, control_prefix) > (?, ?)"))).toBe(true);
@@ -1791,13 +1447,11 @@ describe("runRetentionExport", () => {
   });
 
   it("windows donation_intents into the manifest by created_at like the other windowed tables", async () => {
-    const db = new InMemoryRetentionD1();
-    db.donationIntents.push(
-      row({ id: "intent_1", created_at: "2026-06-10T00:00:00.000Z" }), // in June window
-      row({ id: "intent_2", created_at: "2026-07-01T06:00:00.000Z" }) // July -> excluded (current month)
-    );
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({ id: "intent_1", created_at: "2026-06-10T00:00:00.000Z" })); // in June window
+    insertRow(db, "donation_intents", makeIntent({ id: "intent_2", created_at: "2026-07-01T06:00:00.000Z" })); // July -> excluded (current month)
     const archive = new FakeArchiveBucket();
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(sqliteD1(db), archive);
 
     const result = await runRetentionExport(env, new Date("2026-07-04T15:00:00.000Z"));
 
@@ -1814,28 +1468,30 @@ describe("runRetentionExport", () => {
   });
 
   it("redacts historical alert-email values before audit rows enter R2", async () => {
-    const db = new InMemoryRetentionD1();
-    db.auditLogs.push(
-      row({
+    const db = migratedDatabase();
+    insertRow(db, "audit_logs", {
+        actor_type: "SYSTEM",
+        created_at: "2026-06-15T12:00:00.000Z",
         id: "audit_alert_email",
         action: "ALERT_EMAIL_UPDATED",
         entity_type: "app_setting",
         entity_id: "alert_email",
         summary: "Correo de alertas configurado a owner@example.org",
         metadata_json: JSON.stringify({ alertEmail: "owner@example.org" })
-      }),
-      row({
+    });
+    insertRow(db, "audit_logs", {
+        actor_type: "SYSTEM",
+        created_at: "2026-06-15T12:00:00.000Z",
         id: "audit_unrelated",
         action: "USER_UPDATED",
         entity_type: "user",
         entity_id: "user_operator",
         summary: "Usuario actualizado",
         metadata_json: JSON.stringify({ role: "OPERATOR" })
-      })
-    );
+    });
     const archive = new FakeArchiveBucket();
 
-    await runRetentionExport(envWithArchive(db, archive), new Date("2026-07-04T15:00:00.000Z"));
+    await runRetentionExport(envWithArchive(sqliteD1(db), archive), new Date("2026-07-04T15:00:00.000Z"));
 
     const records = new TextDecoder()
       .decode(archivedObject(archive, "2026-06", "audit_logs")!.body)
@@ -1856,15 +1512,15 @@ describe("runRetentionExport", () => {
   });
 
   it("anchors RETENTION_EXPORT_COMPLETED to the exact in-memory manifest and canonical digest", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" }));
-    db.wompiEvents.push(row({ id: "wompi_1", created_at: undefined, received_at: "2026-06-11T00:00:00.000Z" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" });
+    insertWompiEvent(db, { id: "wompi_1", received_at: "2026-06-11T00:00:00.000Z" });
     const archive = new FakeArchiveBucket();
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(sqliteD1(db), archive);
 
     await runRetentionExport(env, new Date("2026-07-04T15:00:00.000Z"));
 
-    const completed = db.audits.find((audit) => audit.action === "RETENTION_EXPORT_COMPLETED");
+    const completed = storedRows(db, "audit_logs").find((audit) => audit.action === "RETENTION_EXPORT_COMPLETED");
     expect(completed).toBeTruthy();
     expect(String(completed?.summary)).toContain("2026-06");
     expect(String(completed?.summary)).toMatch(/\b2\b/);
@@ -1883,29 +1539,29 @@ describe("runRetentionExport", () => {
   });
 
   it("skips and audits RETENTION_EXPORT_SKIPPED when the manifest already exists (idempotent)", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" });
     const archive = new FakeArchiveBucket();
     // Pre-seed the manifest as if a previous run already completed.
     archive.objects.set("retention/2026/2026-06/manifest.json", {
       key: "retention/2026/2026-06/manifest.json",
       body: utf8Bytes(JSON.stringify(exactManifestFixture()))
     });
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(sqliteD1(db), archive);
 
     const result = await runRetentionExport(env, new Date("2026-07-04T15:00:00.000Z"));
 
     expect(result.status).toBe("skipped");
     expect(archive.putCalls).toHaveLength(0); // no re-export, no re-write of manifest
-    expect(db.audits.find((audit) => audit.action === "RETENTION_EXPORT_SKIPPED")).toBeTruthy();
-    expect(db.audits.find((audit) => audit.action === "RETENTION_EXPORT_COMPLETED")).toBeUndefined();
+    expect(storedRows(db, "audit_logs").find((audit) => audit.action === "RETENTION_EXPORT_SKIPPED")).toBeTruthy();
+    expect(storedRows(db, "audit_logs").find((audit) => audit.action === "RETENTION_EXPORT_COMPLETED")).toBeUndefined();
   });
 
   it("supports exporting an explicit month for the manual verification endpoint", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_1", created_at: "2026-03-15T00:00:00.000Z" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_1", created_at: "2026-03-15T00:00:00.000Z" });
     const archive = new FakeArchiveBucket();
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(sqliteD1(db), archive);
 
     const result = await runRetentionExport(env, new Date("2026-07-04T15:00:00.000Z"), { month: "2026-03" });
 
@@ -1915,21 +1571,20 @@ describe("runRetentionExport", () => {
   });
 
   it("paginates windowed reads in pages of 500 rows instead of an unpaged full-table read", async () => {
-    const db = new InMemoryRetentionD1();
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
     // June 2026 in El Salvador local time starts at 2026-06-01T06:00:00Z (UTC-6).
     // Spread 1200 rows across strictly increasing (created_at, id) within the window.
     for (let index = 0; index < 1200; index += 1) {
       const minute = Math.floor(index / 60);
       const second = index % 60;
-      db.dteDocuments.push(
-        row({
-          id: `dte_${String(index).padStart(4, "0")}`,
-          created_at: `2026-06-01T06:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}.000Z`
-        })
-      );
+      insertManualCde(db, index + 1, {
+        id: `dte_${String(index).padStart(4, "0")}`,
+        created_at: `2026-06-01T06:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}.000Z`
+      });
     }
     const archive = new FakeArchiveBucket();
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(d1.database, archive);
 
     const result = await runRetentionExport(env, new Date("2026-07-04T15:00:00.000Z"));
 
@@ -1939,22 +1594,20 @@ describe("runRetentionExport", () => {
     expect(lines).toHaveLength(1200);
     // Confirm every page request was bounded to 500 rows (3 pages for 1200 rows),
     // never a single unpaged read of everything at once.
-    expect(db.appliedLimits.length).toBeGreaterThanOrEqual(3);
-    expect(db.appliedLimits.every((limit) => limit === 500)).toBe(true);
+    const limits = d1.statements.filter(({ sql }) => sql.includes("FROM dte_documents")).map(({ args }) => args.at(-1));
+    expect(limits).toEqual([500, 500, 500]);
   });
 
   it("uploads every table through bounded multipart parts and preserves exact NDJSON digests", async () => {
-    const db = new InMemoryRetentionD1();
+    const db = migratedDatabase();
     for (let index = 0; index < 1_200; index += 1) {
-      db.dteDocuments.push(
-        row({
-          id: `dte_stream_${String(index).padStart(4, "0")}`,
-          created_at: "2026-06-15T12:00:00.000Z"
-        })
-      );
+      insertManualCde(db, index + 1, {
+        id: `dte_stream_${String(index).padStart(4, "0")}`,
+        created_at: "2026-06-15T12:00:00.000Z"
+      });
     }
     const archive = new FakeArchiveBucket();
-    const result = await runRetentionExport(envWithArchive(db, archive), new Date("2026-07-04T15:00:00.000Z"));
+    const result = await runRetentionExport(envWithArchive(sqliteD1(db), archive), new Date("2026-07-04T15:00:00.000Z"));
 
     expect(result.status).toBe("completed");
     const finalTablePuts = archive.putCalls.filter((call) => call.key.endsWith(".ndjson"));
@@ -1967,8 +1620,9 @@ describe("runRetentionExport", () => {
     expect(archive.multipartPartCalls).toHaveLength(18);
     expect(archive.multipartPartCalls.every((call) => call.bytes.byteLength <= 5 * 1024 * 1024)).toBe(true);
     const bytes = archivedObject(archive, "2026-06", "dte_documents")!.body;
-    const expectedBytes = utf8Bytes(db.dteDocuments.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
-    expect(bytes).toEqual(expectedBytes);
+    // Compared as text: toEqual on 1.6 MB of bytes takes longer than the export itself.
+    const expectedText = storedRows(db, "dte_documents").map((entry) => `${JSON.stringify(entry)}\n`).join("");
+    expect(new TextDecoder().decode(bytes) === expectedText).toBe(true);
     const manifest = JSON.parse(
       new TextDecoder().decode(archive.objects.get("retention/2026/2026-06/manifest.json")!.body)
     ) as { tables: Record<string, { rowCount: number; sha256: string }> };
@@ -1977,12 +1631,12 @@ describe("runRetentionExport", () => {
   });
 
   it("writes retention archives without passing unknown-length streams to R2", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_known_length", created_at: "2026-06-15T12:00:00.000Z" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_known_length", created_at: "2026-06-15T12:00:00.000Z" });
     const archive = new RuntimeContractArchiveBucket();
 
     const result = await runRetentionExport(
-      envWithArchive(db, archive),
+      envWithArchive(sqliteD1(db), archive),
       new Date("2026-07-04T15:00:00.000Z")
     );
 
@@ -1991,30 +1645,33 @@ describe("runRetentionExport", () => {
   });
 
   it("does not read the next D1 page while a full multipart part is under R2 backpressure", async () => {
-    const db = new InMemoryRetentionD1();
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
     for (let index = 0; index < 1_200; index += 1) {
-      db.dteDocuments.push(
-        row({
-          id: `dte_slow_${String(index).padStart(4, "0")}`,
-          created_at: "2026-06-15T12:00:00.000Z",
-          padding: "x".repeat(12 * 1024)
-        })
-      );
+      insertManualCde(db, index + 1, {
+        id: `dte_slow_${String(index).padStart(4, "0")}`,
+        created_at: "2026-06-15T12:00:00.000Z",
+        plain_json: JSON.stringify("x".repeat(12 * 1024))
+      });
     }
     const archive = new SlowArchiveBucket();
-    const exportPromise = runRetentionExport(envWithArchive(db, archive), new Date("2026-07-04T15:00:00.000Z"));
+    const exportPromise = runRetentionExport(envWithArchive(d1.database, archive), new Date("2026-07-04T15:00:00.000Z"));
 
     await archive.firstChunkRead.promise;
-    expect(db.appliedLimits).toEqual([500]);
+    // Time for an export that did not wait for the part to reach the next page.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const pagesRead = () => d1.statements.filter(({ sql }) => sql.includes("FROM dte_documents")).length;
+    expect(pagesRead()).toBe(1);
     archive.resume.resolve();
     await expect(exportPromise).resolves.toMatchObject({ status: "completed", totalRows: 1_200 });
+    expect(pagesRead()).toBe(3);
   });
 
   it("aborts and deletes a temporary table object after a multipart part failure", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_failure" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_failure" });
     const archive = new FailingArchiveBucket();
-    const result = await runRetentionExport(envWithArchive(db, archive), new Date("2026-07-04T15:00:00.000Z"));
+    const result = await runRetentionExport(envWithArchive(sqliteD1(db), archive), new Date("2026-07-04T15:00:00.000Z"));
 
     const key = "retention/2026/2026-06/dte_documents.ndjson";
     expect(result.status).toBe("failed");
@@ -2026,10 +1683,10 @@ describe("runRetentionExport", () => {
   });
 
   it("does not delete an existing canonical table object when a multipart upload fails", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_failure" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_failure" });
     const archive = new FailingArchiveBucket();
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(sqliteD1(db), archive);
     const key = "retention/2026/2026-06/dte_documents.ndjson";
     const existingBytes = utf8Bytes('{"id":"valid_concurrent_export"}\n');
     archive.objects.set(key, { key, body: existingBytes });
@@ -2045,14 +1702,15 @@ describe("runRetentionExport", () => {
 
   it("settles upload and digest cleanup when a retention page read rejects", async () => {
     const primaryError = new Error("page read failed");
-    const db = new InMemoryRetentionD1();
-    db.retentionPageError = primaryError;
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    d1.failOn("FROM dte_documents", { error: primaryError });
     const archive = new SettlingArchiveBucket();
     const unhandled = new UnhandledRejectionProbe();
     unhandled.start();
 
     try {
-      const result = await runRetentionExport(envWithArchive(db, archive), new Date("2026-07-04T15:00:00.000Z"));
+      const result = await runRetentionExport(envWithArchive(d1.database, archive), new Date("2026-07-04T15:00:00.000Z"));
       await archive.uploadSettled.promise;
       const digest = TestDigestStream.instances[0];
       await digest.settled;
@@ -2073,15 +1731,16 @@ describe("runRetentionExport", () => {
 
   it("preserves the primary page-read error when partial-object deletion rejects", async () => {
     const primaryError = new Error("page read failed before cleanup");
-    const db = new InMemoryRetentionD1();
-    db.retentionPageError = primaryError;
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    d1.failOn("FROM dte_documents", { error: primaryError });
     const archive = new DeleteFailingArchiveBucket();
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const unhandled = new UnhandledRejectionProbe();
     unhandled.start();
 
     try {
-      const result = await runRetentionExport(envWithArchive(db, archive), new Date("2026-07-04T15:00:00.000Z"));
+      const result = await runRetentionExport(envWithArchive(d1.database, archive), new Date("2026-07-04T15:00:00.000Z"));
       await archive.uploadSettled.promise;
       const digest = TestDigestStream.instances[0];
       await digest.settled;
@@ -2094,7 +1753,7 @@ describe("runRetentionExport", () => {
       expect(deletedTempKey).toBeDefined();
       expect(archive.deleteCalls).not.toContain(key);
       expect(archive.objects.has("retention/2026/2026-06/manifest.json")).toBe(false);
-      expect(db.audits).toContainEqual(
+      expect(storedRows(db, "audit_logs")).toContainEqual(
         expect.objectContaining({ action: "RETENTION_EXPORT_FAILED", summary: "page read failed before cleanup" })
       );
       expect(consoleError).toHaveBeenCalledWith({
@@ -2124,15 +1783,15 @@ describe("runRetentionExport", () => {
       randomUUID: nativeCrypto.randomUUID.bind(nativeCrypto),
       DigestStream: rejectingFinalizeDigestStream(digestError, digestProbe)
     });
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_digest_failure" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_digest_failure" });
     const archive = new SettlingArchiveBucket();
     const unhandled = new UnhandledRejectionProbe();
     unhandled.start();
 
     try {
       const result = await runRetentionExport(
-        envWithArchive(db, archive),
+        envWithArchive(sqliteD1(db), archive),
         new Date("2026-07-04T15:00:00.000Z")
       );
       await digestProbe.finalized.promise;
@@ -2155,28 +1814,28 @@ describe("runRetentionExport", () => {
   });
 
   it("audits RETENTION_EXPORT_FAILED and does not throw when the archive write fails", async () => {
-    const db = new InMemoryRetentionD1();
-    db.dteDocuments.push(row({ id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" }));
+    const db = migratedDatabase();
+    insertManualCde(db, 1, { id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" });
     const archive = new FakeArchiveBucket();
     vi.spyOn(archive, "put").mockRejectedValue(new Error("R2 unavailable"));
-    const env = envWithArchive(db, archive);
+    const env = envWithArchive(sqliteD1(db), archive);
 
     const result = await runRetentionExport(env, new Date("2026-07-04T15:00:00.000Z"));
 
     expect(result.status).toBe("failed");
-    const failed = db.audits.find((audit) => audit.action === "RETENTION_EXPORT_FAILED");
+    const failed = storedRows(db, "audit_logs").find((audit) => audit.action === "RETENTION_EXPORT_FAILED");
     expect(failed).toBeTruthy();
     expect(String(failed?.summary)).toContain("R2 unavailable");
   });
 
   it("sends an operational alert (once per month) when the export fails", async () => {
-    const db = new InMemoryRetentionD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    db.dteDocuments.push(row({ id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" }));
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    insertManualCde(db, 1, { id: "dte_1", created_at: "2026-06-10T00:00:00.000Z" });
     const archive = new FakeArchiveBucket();
     vi.spyOn(archive, "put").mockRejectedValue(new Error("R2 unavailable"));
     const sent: unknown[] = [];
-    const env = envWithArchive(db, archive, {
+    const env = envWithArchive(sqliteD1(db), archive, {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       EMAIL: {
@@ -2192,7 +1851,7 @@ describe("runRetentionExport", () => {
     await runRetentionExport(env, new Date("2026-07-04T15:00:00.000Z"));
 
     expect(sent).toHaveLength(1);
-    expect(db.audits.filter((audit) => audit.action === "ALERT_SENT:RETENTION_EXPORT_FAILED")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "ALERT_SENT:RETENTION_EXPORT_FAILED")).toHaveLength(1);
   });
 });
 

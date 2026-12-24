@@ -1,4 +1,5 @@
 import { newId } from "../../utils/ids";
+import { adoptedStripePaymentMethod, fillStripeGiftsFromCharges } from "./stripeGiftEvidence";
 
 export type StripeGiftFrequency = "ONCE" | "MONTHLY";
 export type StripeGiftType = "TITHE" | "OFFERING" | "UNSPECIFIED";
@@ -171,6 +172,7 @@ export class StripeGiftConflictError extends Error {
   }
 }
 
+/** Stores the reservation, or returns the one the request already has under another id. */
 export async function reserveStripeCheckout(
   db: D1Database,
   input: {
@@ -185,10 +187,7 @@ export async function reserveStripeCheckout(
     providerCreationClaimId: string;
     now: string;
   }
-): Promise<{
-  kind: "CREATED" | "EXISTING" | "CONFLICT";
-  record: StripeCheckoutRecord;
-}> {
+): Promise<StripeCheckoutRecord> {
   await db.prepare(
     `INSERT OR IGNORE INTO stripe_checkout_sessions (
        id, request_id, request_fingerprint, frequency, gift_type, amount_cents, currency,
@@ -212,15 +211,7 @@ export async function reserveStripeCheckout(
   if (!record) {
     throw new Error("Stripe Checkout reservation could not be read");
   }
-  if (record.id === input.id) {
-    return { kind: "CREATED", record };
-  }
-  const matches = record.request_fingerprint === input.requestFingerprint
-    && record.frequency === input.frequency
-    && record.gift_type === input.giftType
-    && record.amount_cents === input.amountCents
-    && record.livemode === (input.livemode ? 1 : 0);
-  return { kind: matches ? "EXISTING" : "CONFLICT", record };
+  return record;
 }
 
 export async function getStripeCheckoutByRequestId(
@@ -328,19 +319,6 @@ export async function getStripeCheckoutByPortalEmailLink(
   ).bind(input.tokenHash, input.now).first<StripeCheckoutRecord>();
 }
 
-export async function revokeStripePortalCapability(
-  db: D1Database,
-  input: { checkoutId: string; now: string }
-): Promise<boolean> {
-  const result = await db.prepare(
-    `UPDATE stripe_checkout_sessions
-        SET portal_capability_revoked_at = ?, updated_at = ?
-      WHERE id = ? AND portal_capability_hash IS NOT NULL
-        AND portal_capability_revoked_at IS NULL`
-  ).bind(input.now, input.now, input.checkoutId).run();
-  return Number(result.meta?.changes ?? 0) > 0;
-}
-
 export async function attachStripeCheckoutSession(
   db: D1Database,
   input: {
@@ -357,19 +335,15 @@ export async function attachStripeCheckoutSession(
   }
   await db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET stripe_session_id = ?,
-            status = CASE WHEN status = 'CREATING' THEN 'OPEN' ELSE status END,
-            expires_at = ?,
-            error_code = CASE WHEN status = 'CREATING' THEN NULL ELSE error_code END,
-            creation_outcome_class = CASE
-              WHEN status = 'CREATING' THEN NULL ELSE creation_outcome_class END,
-            updated_at = ?
+        SET stripe_session_id = ?, status = 'OPEN', expires_at = ?,
+            error_code = NULL, creation_outcome_class = NULL, updated_at = ?
       WHERE id = ? AND stripe_session_id IS NULL`
   ).bind(input.stripeSessionId, input.expiresAt, input.now, input.id).run();
   const attached = await getStripeCheckoutById(db, input.id);
   return attached?.stripe_session_id === input.stripeSessionId ? attached : null;
 }
 
+/** Once one attempt under a key was unclear, a later rejection cannot show that it opened no session. */
 export async function failStripeCheckoutCreation(
   db: D1Database,
   input: {
@@ -381,10 +355,37 @@ export async function failStripeCheckoutCreation(
 ): Promise<boolean> {
   const result = await db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET status = 'FAILED', error_code = ?, creation_outcome_class = ?, updated_at = ?
+        SET status = 'FAILED', error_code = ?,
+            creation_outcome_class = CASE
+              WHEN creation_outcome_class = 'AMBIGUOUS' THEN 'AMBIGUOUS' ELSE ? END,
+            updated_at = ?
       WHERE id = ? AND status = 'CREATING' AND stripe_session_id IS NULL`
   ).bind(input.errorCode, input.outcomeClass, input.now, input.id).run();
   return Number(result.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * Records that Stripe has no session for a reservation, so that its next attempt moves to a
+ * new key. Null when an attempt or a session came after the row that was looked up.
+ * `updated_at` stays: it says when the last attempt was, and a later look needs that.
+ */
+export async function ruleOutStripeCheckoutSession(
+  db: D1Database,
+  lookedUp: Pick<StripeCheckoutRecord, "id" | "status" | "creation_attempt_count" | "updated_at">
+): Promise<StripeCheckoutRecord | null> {
+  return db.prepare(
+    `UPDATE stripe_checkout_sessions
+        SET status = 'FAILED', creation_outcome_class = 'DEFINITE_FAILURE',
+            error_code = 'stripe_checkout_not_opened'
+      WHERE id = ? AND status = ? AND creation_attempt_count = ? AND updated_at = ?
+        AND stripe_session_id IS NULL
+      RETURNING *`
+  ).bind(
+    lookedUp.id,
+    lookedUp.status,
+    lookedUp.creation_attempt_count,
+    lookedUp.updated_at
+  ).first<StripeCheckoutRecord>();
 }
 
 export async function reclaimStripeCheckoutCreation(
@@ -425,16 +426,8 @@ export async function reclaimStripeCheckoutCreation(
   }
   return db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET request_fingerprint = CASE
-              WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN ?
-              ELSE request_fingerprint END,
-            status = 'CREATING', creation_attempt_count = creation_attempt_count + 1,
-            idempotency_generation = idempotency_generation
-              + CASE WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN 1 ELSE 0 END,
-            creation_outcome_class = CASE
-              WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN NULL
-              ELSE creation_outcome_class END,
-            error_code = NULL, updated_at = ?
+        SET status = 'CREATING', creation_attempt_count = creation_attempt_count + 1,
+            creation_outcome_class = 'AMBIGUOUS', error_code = NULL, updated_at = ?
       WHERE id = ? AND stripe_session_id IS NULL
         AND creation_attempt_count < 3
         AND creation_outcome_class IS NOT 'DEFINITE_FAILURE'
@@ -445,7 +438,6 @@ export async function reclaimStripeCheckoutCreation(
         )
       RETURNING *`
   ).bind(
-    input.requestFingerprint,
     input.now,
     input.id,
     input.requestFingerprint,
@@ -751,16 +743,6 @@ export interface StripeWebhookHealthRecord {
   eventType: string;
   status: "PROCESSING" | "PROCESSED" | "FAILED";
   livemode: boolean;
-}
-
-export interface StripeChargePaymentMethodRecord {
-  event_id: string;
-  stripe_payment_intent_id: string;
-  payment_method_type: string;
-  payment_method_wallet: string | null;
-  payment_method_charge_id: string | null;
-  payment_method_amount_cents: number;
-  livemode: 0 | 1;
 }
 
 export async function getLatestStripeWebhookHealth(
@@ -1165,248 +1147,13 @@ function stripeGiftMatches(
     && record.amount_cents === input.amountCents;
 }
 
-export async function recordStripePaymentMethodForCheckout(
-  db: D1Database,
-  input: {
-    checkoutId: string;
-    paymentIntentId: string;
-    amountCents: number;
-    livemode: boolean;
-    methodType: string;
-    methodWallet: string | null;
-    chargeId: string | null;
-    eventId: string;
-    now: string;
-  }
-): Promise<{ checkout: StripeCheckoutRecord; gift: StripeGiftRecord | null }> {
-  const checkout = await db.prepare(
-    `UPDATE stripe_checkout_sessions
-        SET stripe_payment_intent_id = COALESCE(stripe_payment_intent_id, ?),
-            payment_method_type = ?, payment_method_wallet = ?,
-            payment_method_charge_id = ?, payment_method_event_id = ?, updated_at = ?
-      WHERE id = ? AND frequency = 'ONCE' AND amount_cents = ? AND livemode = ?
-        AND (stripe_payment_intent_id IS NULL OR stripe_payment_intent_id = ?)
-        AND (payment_method_type IS NULL OR payment_method_type = 'legacy_stripe'
-          OR (payment_method_type = ?
-            AND payment_method_wallet IS ?
-            AND payment_method_charge_id IS ?
-            AND payment_method_event_id = ?))
-      RETURNING *`
-  ).bind(
-    input.paymentIntentId,
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.eventId,
-    input.now,
-    input.checkoutId,
-    input.amountCents,
-    input.livemode ? 1 : 0,
-    input.paymentIntentId,
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.eventId
-  ).first<StripeCheckoutRecord>();
-  if (!checkout) throw new Error("Stripe one-time payment method identity conflicts");
-  const gift = await db.prepare(
-    `UPDATE stripe_gifts
-        SET payment_method_type = ?, payment_method_wallet = ?,
-            payment_method_charge_id = ?, payment_method_event_id = ?, updated_at = ?
-      WHERE stripe_payment_intent_id = ?
-        AND (payment_method_type IS NULL OR payment_method_type = 'legacy_stripe'
-          OR (payment_method_type = ?
-            AND payment_method_wallet IS ?
-            AND payment_method_charge_id IS ?
-            AND payment_method_event_id = ?))
-      RETURNING *`
-  ).bind(
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.eventId,
-    input.now,
-    input.paymentIntentId,
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.eventId
-  ).first<StripeGiftRecord>();
-  return { checkout, gift: gift ?? null };
-}
-
-export async function recordStripeWebhookPaymentMethodEvidence(
-  db: D1Database,
-  input: {
-    eventId: string;
-    paymentIntentId: string;
-    amountCents: number;
-    livemode: boolean;
-    methodType: string;
-    methodWallet: string | null;
-    chargeId: string | null;
-    now: string;
-  }
-): Promise<StripeChargePaymentMethodRecord> {
-  const evidence = await db.prepare(
-    `UPDATE stripe_webhook_events
-        SET stripe_payment_intent_id = ?, payment_method_type = ?,
-            payment_method_wallet = ?, payment_method_charge_id = ?,
-            payment_method_amount_cents = ?, updated_at = ?
-      WHERE id = ? AND event_type IN ('charge.succeeded', 'charge.refunded')
-        AND livemode = ? AND status = 'PROCESSING'
-        AND (payment_method_type IS NULL OR (
-          stripe_payment_intent_id = ? AND payment_method_type = ?
-          AND payment_method_wallet IS ? AND payment_method_charge_id IS ?
-          AND payment_method_amount_cents = ?
-        ))
-      RETURNING id AS event_id, stripe_payment_intent_id,
-                payment_method_type, payment_method_wallet,
-                payment_method_charge_id, payment_method_amount_cents, livemode`
-  ).bind(
-    input.paymentIntentId,
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.amountCents,
-    input.now,
-    input.eventId,
-    input.livemode ? 1 : 0,
-    input.paymentIntentId,
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.amountCents
-  ).first<StripeChargePaymentMethodRecord>();
-  if (!evidence) throw new Error("Stripe webhook payment method identity conflicts");
-  return evidence;
-}
-
-export async function getStripeChargePaymentMethodByPaymentIntent(
-  db: D1Database,
-  paymentIntentId: string
-): Promise<StripeChargePaymentMethodRecord | null> {
-  return db.prepare(
-    `SELECT id AS event_id, stripe_payment_intent_id,
-            payment_method_type, payment_method_wallet,
-            payment_method_charge_id, payment_method_amount_cents, livemode
-       FROM stripe_webhook_events
-      WHERE event_type = 'charge.succeeded'
-        AND status IN ('PROCESSING', 'PROCESSED')
-        AND stripe_payment_intent_id = ?
-        AND payment_method_type IS NOT NULL
-      LIMIT 1`
-  ).bind(paymentIntentId).first<StripeChargePaymentMethodRecord>();
-}
-
-export async function recordStripePaymentMethodForInvoiceByPaymentIntent(
-  db: D1Database,
-  input: {
-    paymentIntentId: string;
-    amountCents: number;
-    livemode: boolean;
-    methodType: string;
-    methodWallet: string | null;
-    chargeId: string | null;
-    eventId: string;
-    now: string;
-  }
-): Promise<{ settlement: StripeInvoiceSettlementRecord; gift: StripeGiftRecord | null } | null> {
-  const settlement = await db.prepare(
-    `UPDATE stripe_invoice_settlements
-        SET payment_method_type = ?, payment_method_wallet = ?,
-            payment_method_charge_id = ?,
-            payment_method_event_id = COALESCE(payment_method_event_id, ?),
-            payment_method_payment_intent_id = ?,
-            payment_method_amount_cents = ?, payment_method_livemode = ?,
-            updated_at = ?
-      WHERE payment_intent_id = ? AND status <> 'REVIEW'
-        AND (amount_cents IS NULL OR amount_cents = ?)
-        AND (payment_amount_cents IS NULL OR payment_amount_cents = ?)
-        AND (invoice_livemode IS NULL OR invoice_livemode = ?)
-        AND (payment_livemode IS NULL OR payment_livemode = ?)
-        AND (payment_method_type IS NULL OR payment_method_type = 'legacy_stripe'
-          OR (payment_method_type = ?
-            AND payment_method_wallet IS ?
-            AND payment_method_charge_id IS ?
-            AND payment_method_payment_intent_id = ?
-            AND payment_method_amount_cents = ?
-            AND payment_method_livemode = ?))
-      RETURNING *`
-  ).bind(
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.eventId,
-    input.paymentIntentId,
-    input.amountCents,
-    input.livemode ? 1 : 0,
-    input.now,
-    input.paymentIntentId,
-    input.amountCents,
-    input.amountCents,
-    input.livemode ? 1 : 0,
-    input.livemode ? 1 : 0,
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.paymentIntentId,
-    input.amountCents,
-    input.livemode ? 1 : 0
-  ).first<StripeInvoiceSettlementRecord>();
-  if (!settlement) {
-    const existing = await db.prepare(
-      "SELECT 1 AS found FROM stripe_invoice_settlements WHERE payment_intent_id = ?"
-    ).bind(input.paymentIntentId).first<{ found: number }>();
-    if (existing) throw new Error("Stripe invoice payment method identity conflicts");
-    return null;
-  }
-  const gift = await db.prepare(
-    `UPDATE stripe_gifts
-        SET payment_method_type = ?, payment_method_wallet = ?,
-            payment_method_charge_id = ?,
-            payment_method_event_id = COALESCE(payment_method_event_id, ?), updated_at = ?
-      WHERE stripe_payment_intent_id = ?
-        AND (payment_method_type IS NULL OR payment_method_type = 'legacy_stripe'
-          OR (payment_method_type = ?
-            AND payment_method_wallet IS ?
-            AND payment_method_charge_id IS ?))
-      RETURNING *`
-  ).bind(
-    input.methodType,
-    input.methodWallet,
-    input.chargeId,
-    input.eventId,
-    input.now,
-    input.paymentIntentId,
-    input.methodType,
-    input.methodWallet,
-    input.chargeId
-  ).first<StripeGiftRecord>();
-  return { settlement, gift: gift ?? null };
-}
-
 export async function claimNextStripeAcknowledgment(
   db: D1Database,
   input: { claimId: string; now: string }
 ): Promise<StripeAcknowledgmentClaim | null> {
   const staleBefore = stripeClaimStaleBefore(input.now);
-  // Charge and Checkout events can overlap: Charge finds no gift to fill while Checkout
-  // is still recording it without a method. Such a gift would never become claimable.
-  await db.prepare(
-    `UPDATE stripe_gifts
-        SET payment_method_type = charge.payment_method_type,
-            payment_method_wallet = charge.payment_method_wallet,
-            payment_method_charge_id = charge.payment_method_charge_id,
-            payment_method_event_id = charge.id, updated_at = ?
-       FROM stripe_webhook_events AS charge
-      WHERE stripe_gifts.payment_method_type IS NULL
-        AND charge.event_type = 'charge.succeeded'
-        AND charge.status IN ('PROCESSING', 'PROCESSED')
-        AND charge.stripe_payment_intent_id = stripe_gifts.stripe_payment_intent_id
-        AND charge.payment_method_type IS NOT NULL
-        AND charge.payment_method_amount_cents = stripe_gifts.amount_cents`
-  ).bind(input.now).run();
+  // The backstop: a gift left without the method its charge named would never be claimed.
+  await fillStripeGiftsFromCharges(db, { now: input.now });
   await db.prepare(
     `UPDATE stripe_acknowledgment_deliveries
         SET status = 'REVIEW', processing_claim_id = NULL,
@@ -1732,24 +1479,6 @@ export async function getStripeGiftBySourceId(
   ).bind(sourceId).first<StripeGiftRecord>();
 }
 
-export async function attachStripeInvoicePaymentIntent(
-  db: D1Database,
-  input: { stripeInvoiceId: string; stripePaymentIntentId: string; now: string }
-): Promise<StripeGiftRecord | null> {
-  return db.prepare(
-    `UPDATE stripe_gifts
-        SET stripe_payment_intent_id = ?, updated_at = ?
-      WHERE stripe_invoice_id = ?
-        AND (stripe_payment_intent_id IS NULL OR stripe_payment_intent_id = ?)
-      RETURNING *`
-  ).bind(
-    input.stripePaymentIntentId,
-    input.now,
-    input.stripeInvoiceId,
-    input.stripePaymentIntentId
-  ).first<StripeGiftRecord>();
-}
-
 export async function adoptLegacyStripeCheckout(
   db: D1Database,
   input: {
@@ -1821,18 +1550,7 @@ export async function recordSuppressedStripeInvoiceGift(
   )) {
     throw new StripeGiftConflictError();
   }
-  const evidence = settlement?.payment_method_type
-    && settlement.payment_method_event_id
-    && settlement.payment_method_payment_intent_id === input.paymentIntentId
-    && settlement.payment_method_amount_cents === input.amountCents
-    ? settlement
-    : null;
-  const method = {
-    type: evidence?.payment_method_type ?? "legacy_stripe",
-    wallet: evidence?.payment_method_wallet ?? null,
-    chargeId: evidence?.payment_method_charge_id ?? null,
-    eventId: evidence?.payment_method_event_id ?? null
-  };
+  const method = adoptedStripePaymentMethod(settlement, input);
   const [giftResult] = await db.batch([
     db.prepare(
       `INSERT OR IGNORE INTO stripe_gifts (

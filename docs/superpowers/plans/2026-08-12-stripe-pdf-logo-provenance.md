@@ -2,17 +2,17 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make the U.S. immediate-gift receipt and year-end statement demonstrably originate from the production render/delivery paths, populate every displayed field from durable gift or deployment evidence, and use the approved Elim and FMCE artwork at crisp, readable sizes on U.S. Letter pages.
+**Goal:** Make the U.S. immediate-gift receipt and year-end statement demonstrably originate from the production render/delivery paths, populate every displayed field from durable gift or deployment evidence, and use the approved receipt and statement artwork at crisp, readable sizes on U.S. Letter pages.
 
-**Architecture:** Keep the existing `pdf-lib` renderers and immutable evidence flow. Strengthen integration tests at the email-provider boundary so they extract the actual attached PDFs produced by the production services. Pin the Elim artwork to the immediate receipt and the exact owner-supplied FMCE PNG to the annual statement, rather than accepting a runtime branding substitution for these legal documents.
+**Architecture:** Keep the existing `pdf-lib` renderers and immutable evidence flow. Strengthen integration tests at the email-provider boundary so they extract the actual attached PDFs produced by the production services. Pin the receipt artwork to the immediate receipt and the exact owner-supplied statement PNG to the annual statement, rather than accepting a runtime branding substitution for these legal documents.
 
 **Tech Stack:** TypeScript, Cloudflare Workers, D1/SQLite, `pdf-lib`, Vitest, Poppler (`pdftotext`, `pdftoppm`, `pdfinfo`).
 
 ## Global Constraints
 
 - Both PDFs use U.S. Letter pages: exactly `612 x 792` PDF points (`8.5 x 11` inches), never A4.
-- The immediate receipt uses the approved Elim mark already carried in the repository's Stripe PDF asset source, rendered substantially larger and with preserved aspect ratio.
-- The annual statement uses the exact bytes of owner-supplied `FMCE_Brand.png`; its SHA-256 is `ac235e246a9d15381b32501f49eec7e8f8fb60a52214e0fde9a6595e5c67e19c` and its intrinsic dimensions are `2393 x 672`.
+- The immediate receipt uses the approved receipt mark already carried in the repository's Stripe PDF asset source, rendered substantially larger and with preserved aspect ratio.
+- The annual statement uses the exact bytes of the owner-supplied statement mark; its SHA-256 is `ac235e246a9d15381b32501f49eec7e8f8fb60a52214e0fde9a6595e5c67e19c` and its intrinsic dimensions are `2393 x 672`.
 - The tracked `Sources/Logo.svg` is explicitly a neutral placeholder and must not replace either approved U.S. legal-document mark.
 - A runtime branding upload must not silently substitute another logo in the U.S. annual legal statement.
 - Every donor, gift, legal, contact, signer, date, identifier, and total visible in the PDFs must come from the production service's durable gift/snapshot/configuration inputs; no preview-only field path may exist.
@@ -89,18 +89,18 @@
 
 **Interfaces:**
 - Consumes: the Task 1 production preview command and existing render inputs.
-- Produces: two immutable PNG byte exports with explicit names and SHA-256 constants, a larger aspect-ratio-preserving Elim receipt header, and a fixed FMCE annual-statement header.
+- Produces: two immutable PNG byte exports with explicit names and SHA-256 constants, a larger aspect-ratio-preserving receipt header, and a fixed annual-statement header.
 
 - [ ] **Step 1: Write failing asset, sizing, and media-box tests**
 
   Add literal assertions that:
 
   - the annual embedded PNG has SHA-256 `ac235e246a9d15381b32501f49eec7e8f8fb60a52214e0fde9a6595e5c67e19c` and intrinsic dimensions `2393 x 672`;
-  - the receipt asset is the repository-carried Elim mark (not the old narrow Friends/FMCE mark and not `Sources/Logo.svg`);
-  - the receipt `drawImage` call preserves the Elim asset's aspect ratio and occupies at least `180` points of width and `60` points of height without overlapping the salutation;
-  - the annual `drawImage` call preserves the supplied FMCE asset's aspect ratio and is large enough to read while remaining left of the title;
+  - the receipt asset is the repository-carried receipt mark (not the old narrow mark and not `Sources/Logo.svg`);
+  - the receipt `drawImage` call preserves the receipt asset's aspect ratio and occupies at least `180` points of width and `60` points of height without overlapping the salutation;
+  - the annual `drawImage` call preserves the supplied statement asset's aspect ratio and is large enough to read while remaining left of the title;
   - both renderers create only `612 x 792` point pages;
-  - passing a configured runtime raster to the annual renderer cannot substitute the fixed FMCE legal-statement mark.
+  - passing a configured runtime raster to the annual renderer cannot substitute the fixed legal-statement mark.
 
 - [ ] **Step 2: Run focused asset/render tests and capture RED**
 
@@ -114,7 +114,7 @@
 
 - [ ] **Step 3: Implement the minimal asset and renderer correction**
 
-  Replace the confusing generic asset exports with explicit receipt-Elim and annual-FMCE exports. Embed the exact owner-supplied FMCE PNG bytes without recompression. Reuse the existing approved Elim PNG bytes from the repository source for the receipt, preserving aspect ratio. Increase the receipt header slot and move the salutation down only as much as needed to guarantee clearance. Fit the FMCE annual mark into a wider header slot without colliding with the right-aligned statement title. Remove the annual renderer's runtime logo substitution path while retaining email branding separately. Bump renderer evidence versions so immutable snapshots identify the changed art; continue accepting older immediate-receipt evidence versions on retry.
+  Replace the confusing generic asset exports with explicit receipt and annual exports. Embed the exact owner-supplied statement PNG bytes without recompression. Reuse the existing approved receipt PNG bytes from the repository source for the receipt, preserving aspect ratio. Increase the receipt header slot and move the salutation down only as much as needed to guarantee clearance. Fit the annual mark into a wider header slot without colliding with the right-aligned statement title. Remove the annual renderer's runtime logo substitution path while retaining email branding separately. Bump renderer evidence versions so immutable snapshots identify the changed art; continue accepting older immediate-receipt evidence versions on retry.
 
 - [ ] **Step 4: Run focused tests and mutation checks**
 

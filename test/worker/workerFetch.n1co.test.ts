@@ -5,9 +5,9 @@ import { bytesToBase64, utf8Bytes } from "../../src/worker/utils/encoding";
 import { validateStripeCheckoutInput } from "../../src/worker/services/stripeDonations";
 import type { Env } from "../../src/worker/types";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
-import { migratedDatabase } from "./support/migratedDatabase";
+import { env } from "./support/env";
 import { sqliteD1 } from "./support/sqliteD1";
+import { migratedDatabase } from "./support/migratedDatabase";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { signWompiBody } from "./support/workerFetchHelpers";
 
@@ -31,7 +31,7 @@ function harness(): Harness {
     database,
     queued,
     env: (values = {}) => ({
-      ...env(new InMemoryD1()),
+      ...env(sqliteD1(migratedDatabase())),
       DB: sqliteD1(database),
       ISSUANCE_QUEUE: { send: async (message: unknown) => { queued.push(message); } } as unknown as Env["ISSUANCE_QUEUE"],
       ...values

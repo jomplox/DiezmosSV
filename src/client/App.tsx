@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -30,8 +29,8 @@ import {
   X,
   Users
 } from "lucide-react";
-import { Fragment, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import type { AlertEmailState, AuditRow, BackupMonth, BackupsGrid, BackupVerifyResult, CredentialStatus, DocumentListPage, DonationLedgerPage, DteDocument, EmailSenderState, EmailTemplateScope, EmailTemplateSettings, EmailTemplateValue, EmissionEnvironmentState, FiscalCorrectionData, FiscalCorrectionProtectedContext, FiscalReconciliationState, ReceiptEmailDeliveryState, StripeAcknowledgmentReconciliationItem, StripeAnnualStatementPreview, StripeAnnualStatementPreviewDonor, StripeAnnualStatementSendResult, StripeSettingsState, User, WompiIssuanceFailureItem, WompiNotificationSettings } from "./types";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import type { AuditRow, BackupMonth, BackupsGrid, BackupVerifyResult, DocumentListPage, DonationLedgerPage, DteDocument, EmissionEnvironmentState, FiscalCorrectionData, FiscalCorrectionProtectedContext, FiscalReconciliationState, ReceiptEmailDeliveryState, User, WompiIssuanceFailureItem } from "./types";
 import {
   resolveAuthBootstrapStatus,
   shouldShowBootstrapMode,
@@ -40,7 +39,6 @@ import {
 import { AccountStateGuard, StaleAccountStateError } from "./accountState";
 import { createAdminRequest, isApiError, isSessionExpired, type JsonRequestOptions } from "./adminRequest";
 import { applyBranding, brandingDonorLogoSrc, brandingLogoSrc, CLIENT_BRANDING_DEFAULTS, parseBrandingResponse, type Branding } from "./branding";
-import { filterAuditEntries } from "./auditFilter";
 import { createLatestRequestGate, filterPreCdeFailures } from "./preCdeFailures";
 import { defaultInvalidationForm, invalidationFormValidationMessage, invalidationRequestBody, type InvalidationFormInput } from "./invalidationForm";
 import { passwordResetConfirmValidationMessage } from "./passwordReset";
@@ -49,25 +47,15 @@ import { isDonarGraciasPath, isDonarPath, isStripeManagePath, isStripeResultPath
 import { DonarGraciasPage, DonarPage } from "./donarPage";
 import { StripeManagePage } from "./stripeManagePage";
 import { StripeResultPage } from "./stripeResultPage";
-import {
-  STRIPE_ORGANIZATION_PENDING_WRITE_TTL_MS,
-  createStripeSettingsRequestGate,
-  reconcileEmailTemplateDraft,
-  reconcileStripeOrganizationDraft,
-  resolveStripeOrganizationHydration,
-  stripeOrganizationDirtyPatch,
-  stripeOrganizationPendingWrite,
-  type CredentialSettingsSectionId,
-  type StripeOrganizationConfiguration,
-  type StripeOrganizationPendingWrite
-} from "./credentialSettings";
-import { AnalyticsView } from "./analyticsView";
-import { analyticsRangePresets, type AnalyticsRangePreset, type AttentionCounts, type GiftTypeFilter } from "./analytics";
+import type { CredentialSettingsSectionId } from "./credentialSettings";
+import { AnalyticsSection } from "./analyticsSection";
+import { useAnnualRuns, type LandPreview } from "./annualRun";
+import { AuditSection } from "./auditSection";
+import { CredentialsSection } from "./credentialsSection";
 import { DonorsView } from "./donorsView";
 import type { DonorExplorerPage } from "./donors";
 import { DonationsView } from "./donationsView";
-import type { AnalyticsResponse } from "./types";
-import { auditActionLabel, auditActorLabel, auditLocationLabel, auditProtocolLabel, AUDIT_CONTEXT_LABELS, auditSummaryLabel, catalogOptionLabel, documentDisplayStatus, entityLabel, environmentLabel, parseAuditContext, roleLabel, statusLabel, userFacingErrorMessage } from "./displayText";
+import { catalogOptionLabel, documentDisplayStatus, environmentLabel, roleLabel, statusLabel, userFacingErrorMessage } from "./displayText";
 import {
   FiscalCorrectionDialog,
   fiscalCorrectionDraftForTarget,
@@ -112,19 +100,16 @@ import {
 import { cleanDui, isDuiDocumentType, isValidDui } from "../shared/dui";
 import { MANUAL_PAYMENT_PROVIDERS, parseManualPaymentReference } from "../shared/manualPaymentReference";
 import { formatElSalvadorDateTime } from "../shared/legalWindows";
-import { cloneEmailTemplates, CredentialsPanel, scopedEmailTemplates } from "./credentialsPanel";
 import {
   AnnualCertificatePanel,
   BackupsPanel,
   CONTACT_EXPORT_COLUMNS,
-  certificatePreviewRequest,
   certificateYearOptions,
   ContactsExportPanel,
   type ContactsPeriod,
   contactsPeriodRange,
   ExportPanel,
-  StripeAnnualStatementPanel,
-  stripeStatementPreviewRequest
+  StripeAnnualStatementPanel
 } from "./exportsPanel";
 import {
   DetailPanel,
@@ -141,37 +126,12 @@ export type FiscalCorrectionTarget =
   | { kind: "WOMPI_EVENT"; id: string }
   | { kind: "DTE_DOCUMENT"; id: string };
 
-const DOCUMENT_PAGE_SIZE = 50;
+export const DOCUMENT_PAGE_SIZE = 50;
 const DOCUMENT_SEARCH_DEBOUNCE_MS = 300;
 const TOAST_DISMISS_MS = 6000;
 
 // The requests made before anyone has signed in.
 const signedOutRequest = createAdminRequest("");
-
-interface CertificatePreviewRequest {
-  generation: number;
-  year: string;
-  search: string;
-  cursor: string | null;
-}
-
-interface CertificateBulkRequest {
-  generation: number;
-  year: string;
-  cursor: string | null;
-}
-
-interface CertificateBulkTraversal extends CertificateBulkRequest {
-  started: boolean;
-  hasMore: boolean;
-}
-
-interface StripeStatementPreviewRequest extends CertificatePreviewRequest {}
-interface StripeStatementBulkRequest extends CertificateBulkRequest {}
-interface StripeStatementBulkTraversal extends StripeStatementBulkRequest {
-  started: boolean;
-  hasMore: boolean;
-}
 
 interface RunActionControl {
   isOwner: () => boolean;
@@ -184,12 +144,6 @@ interface AutomaticRefreshFlight {
   state: "pending" | "completed";
   followerQueued: boolean;
   retryUsed: boolean;
-}
-
-interface StripeSettingsRefresh {
-  settings: StripeSettingsState;
-  baseline: StripeOrganizationConfiguration | null;
-  commit: (operation: () => void) => boolean;
 }
 
 // The general Documents status picker keeps a combined fiscal failure option. The
@@ -379,27 +333,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [preCdeFailuresLoading, setPreCdeFailuresLoading] = useState(false);
   const preCdeFailureRequests = useRef(createLatestRequestGate());
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [audit, setAudit] = useState<AuditRow[]>([]);
-  // Keyset cursor for the audit trail ("<created_at>|<id>"); null = no older pages.
-  const [auditCursor, setAuditCursor] = useState<string | null>(null);
-  const [auditLoadingMore, setAuditLoadingMore] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
-  const [credentials, setCredentials] = useState<CredentialStatus | null>(null);
-  const [stripeSettings, setStripeSettings] = useState<StripeSettingsState | null>(null);
-  const [stripeRotationStatusStale, setStripeRotationStatusStale] = useState(false);
-  const [stripeAcknowledgmentReconciliation, setStripeAcknowledgmentReconciliation] = useState<StripeAcknowledgmentReconciliationItem[]>([]);
   const [emissionEnvironment, setEmissionEnvironment] = useState<EmissionEnvironmentState | null>(null);
-  const [emailTemplates, setEmailTemplates] = useState<EmailTemplateSettings | null>(null);
-  const [emailTemplateDraft, setEmailTemplateDraft] = useState<Record<string, EmailTemplateValue>>({});
-  const [emailSender, setEmailSender] = useState<EmailSenderState | null>(null);
-  const [emailSenderDraft, setEmailSenderDraft] = useState("");
-  const [emailReplyToDraft, setEmailReplyToDraft] = useState("");
-  const [wompiNotificationsDraft, setWompiNotificationsDraft] = useState<WompiNotificationSettings>({
-    emailsNotificacion: "",
-    telefonosNotificacion: "",
-    notificarTransaccionCliente: false
-  });
-  const [alertEmailDraft, setAlertEmailDraft] = useState("");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem("diezmos_sidebar_collapsed") === "true");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -408,11 +343,9 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [documentsHasMore, setDocumentsHasMore] = useState(false);
   const [documentsLoadingMore, setDocumentsLoadingMore] = useState(false);
   const [toast, setToast] = useState("");
-  const [auditQuery, setAuditQuery] = useState("");
   const [authNotice, setAuthNotice] = useState("");
   const [authBootstrapStatus, setAuthBootstrapStatus] = useState<AuthBootstrapStatus | null>(null);
   const [busy, setBusy] = useState("");
-  const [actionBusyDomains, setActionBusyDomains] = useState<ReadonlySet<string>>(() => new Set());
   const [annualReportAction, setAnnualReportAction] = useState("");
   const [now, setNow] = useState(() => new Date());
   const [pendingInvalidationId, setPendingInvalidationId] = useState<string | null>(null);
@@ -435,53 +368,13 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [exportsLoaded, setExportsLoaded] = useState(false);
   // Exportar's last load failed: an empty panel says so instead of "Cargando…".
   const [exportsLoadFailed, setExportsLoadFailed] = useState(false);
-  const [certificateYear, setCertificateYear] = useState(() => String(new Date().getFullYear()));
-  const [certificateSearch, setCertificateSearch] = useState("");
-  const [debouncedCertificateSearch, setDebouncedCertificateSearch] = useState("");
-  const [settledCertificateSearchRevision, setSettledCertificateSearchRevision] = useState(0);
-  const [certificatePreview, setCertificatePreview] = useState<AnnualCertificatePreview | null>(null);
-  const [certificatePreviewCursor, setCertificatePreviewCursor] = useState<string | null>(null);
-  const [bulkHasMore, setBulkHasMore] = useState(false);
-  const [bulkTraversalStarted, setBulkTraversalStarted] = useState(false);
-  const certificatePreviewRequestRef = useRef<CertificatePreviewRequest>({
-    generation: 0,
-    year: certificateYear,
-    search: debouncedCertificateSearch,
-    cursor: null
+  const annualRuns = useAnnualRuns({
+    request: accountApi,
+    runAction,
+    confirm: (question) => window.confirm(question),
+    notify: setToast
   });
-  const certificateBulkTraversalRef = useRef<CertificateBulkTraversal>({
-    generation: 0,
-    year: certificateYear,
-    cursor: null,
-    started: false,
-    hasMore: false
-  });
-  const certificateOperationClaimsRef = useRef(new Map<string, symbol>());
-  const certificateSearchInputGenerationRef = useRef(0);
-  const [stripeStatementYear, setStripeStatementYear] = useState(() => String(new Date().getFullYear()));
-  const [stripeStatementSearch, setStripeStatementSearch] = useState("");
-  const [debouncedStripeStatementSearch, setDebouncedStripeStatementSearch] = useState("");
-  const [settledStripeStatementSearchRevision, setSettledStripeStatementSearchRevision] = useState(0);
-  const [stripeStatementPreview, setStripeStatementPreview] = useState<StripeAnnualStatementPreview | null>(null);
-  const [stripeStatementPreviewCursor, setStripeStatementPreviewCursor] = useState<string | null>(null);
-  const [stripeStatementBulkHasMore, setStripeStatementBulkHasMore] = useState(false);
-  const [stripeStatementBulkTraversalStarted, setStripeStatementBulkTraversalStarted] = useState(false);
-  const stripeStatementPreviewRequestRef = useRef<StripeStatementPreviewRequest>({ generation: 0, year: stripeStatementYear, search: debouncedStripeStatementSearch, cursor: null });
-  const stripeStatementBulkTraversalRef = useRef<StripeStatementBulkTraversal>({ generation: 0, year: stripeStatementYear, cursor: null, started: false, hasMore: false });
-  const stripeStatementOperationClaimsRef = useRef(new Map<string, symbol>());
-  const stripeStatementSearchInputGenerationRef = useRef(0);
-  const annualReportOperationClaimsRef = useRef(new Map<string, symbol>());
   const automaticRefreshFlightRef = useRef<AutomaticRefreshFlight | null>(null);
-  // Guardar la organización de Stripe publica una versión nueva del Worker, así que
-  // durante la ventana de propagación un GET /api/settings/stripe puede atenderlo un
-  // isolate con el env anterior. Este registro guarda lo último que este cliente escribió
-  // con éxito, con su hora, para que ninguna rehidratación revierta el campo recién
-  // guardado mientras dura esa ventana.
-  const stripeOrganizationPendingWriteRef = useRef<StripeOrganizationPendingWrite | null>(null);
-  const stripeOrganizationPendingExpiryTimerRef = useRef<number | null>(null);
-  const stripeOrganizationBaselineRef = useRef<StripeOrganizationConfiguration | null>(null);
-  const stripeOrganizationLatestServerRef = useRef<StripeOrganizationConfiguration | null>(null);
-  const stripeSettingsRequestsRef = useRef(createStripeSettingsRequestGate());
   // CRM contacts export customization: period preset (with optional custom range), a
   // gift-type filter, and the selected CSV columns (all on by default).
   const [contactsPeriod, setContactsPeriod] = useState<ContactsPeriod>("todo");
@@ -512,22 +405,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   });
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [userSettings, setUserSettings] = useState<UserSettingsInput>(emptyUserSettings());
-  const [credentialInput, setCredentialInput] = useState<CredentialFormInput>(emptyCredentialInput("test"));
   const [branding, setBranding] = useState<Branding>({ ...CLIENT_BRANDING_DEFAULTS, logoVersion: null, donorLogoVersion: null });
   const [brandingReady, setBrandingReady] = useState(false);
-  // Analítica (carril Wompi): the view defaults its ambiente selector to the ACTIVE
-  // emission environment, loaded lazily the first time the view is opened. Presets are
-  // computed against `now` so "Este mes" tracks the calendar; the custom range seeds
-  // from the "Personalizado" preset (last 90 days).
-  const analyticsPresets = useMemo(() => analyticsRangePresets(now), [now]);
-  const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
-  const [analyticsLoading, setAnalyticsLoading] = useState(false);
-  const [analyticsEnvironment, setAnalyticsEnvironment] = useState<"00" | "01" | null>(null);
-  const [analyticsAttention, setAnalyticsAttention] = useState<AttentionCounts | null>(null);
-  const [analyticsPresetId, setAnalyticsPresetId] = useState<AnalyticsRangePreset["id"]>("trimestre");
-  const [analyticsFrom, setAnalyticsFrom] = useState(() => analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!.from);
-  const [analyticsTo, setAnalyticsTo] = useState(() => analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!.to);
-  const [analyticsGiftFilter, setAnalyticsGiftFilter] = useState<GiftTypeFilter>("todos");
 
   const selected = useMemo(() => documents.find((document) => document.id === selectedId) ?? documents[0], [documents, selectedId]);
   const selectedUser = useMemo(() => users.find((candidate) => candidate.id === selectedUserId) ?? null, [users, selectedUserId]);
@@ -545,50 +424,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }, []);
 
   useEffect(() => () => {
-    const previewRequest = certificatePreviewRequestRef.current;
-    certificatePreviewRequestRef.current = {
-      ...previewRequest,
-      generation: previewRequest.generation + 1,
-      cursor: null
-    };
-    const bulkTraversal = certificateBulkTraversalRef.current;
-    certificateBulkTraversalRef.current = {
-      ...bulkTraversal,
-      generation: bulkTraversal.generation + 1,
-      cursor: null,
-      started: false,
-      hasMore: false
-    };
-    certificateOperationClaimsRef.current.clear();
-    certificateSearchInputGenerationRef.current += 1;
-    const stripePreviewRequest = stripeStatementPreviewRequestRef.current;
-    stripeStatementPreviewRequestRef.current = { ...stripePreviewRequest, generation: stripePreviewRequest.generation + 1, cursor: null };
-    const stripeBulkTraversal = stripeStatementBulkTraversalRef.current;
-    stripeStatementBulkTraversalRef.current = { ...stripeBulkTraversal, generation: stripeBulkTraversal.generation + 1, cursor: null, started: false, hasMore: false };
-    stripeStatementOperationClaimsRef.current.clear();
-    stripeStatementSearchInputGenerationRef.current += 1;
-    annualReportOperationClaimsRef.current.clear();
     automaticRefreshFlightRef.current = null;
-    stripeSettingsRequestsRef.current.invalidate();
-    if (stripeOrganizationPendingExpiryTimerRef.current !== null) {
-      window.clearTimeout(stripeOrganizationPendingExpiryTimerRef.current);
-      stripeOrganizationPendingExpiryTimerRef.current = null;
-    }
     runActionOwnersRef.current.clear();
     runActionBusyNamesRef.current.clear();
   }, []);
-
-  useEffect(() => {
-    const allowed = emissionEnvironment?.allowedEnvironments[0];
-    if (!allowed) return;
-    const credentialEnvironment = allowed === "01" ? "production" : "test";
-    setCredentialInput((current) =>
-      current.environment === credentialEnvironment ? current : {
-        ...emptyCredentialInput(credentialEnvironment),
-        ...preservedStripeOrganizationInput(current)
-      }
-    );
-  }, [emissionEnvironment]);
 
   // White-label branding boots BEFORE (and independently of) the session check so the
   // login screen is already branded. A failed fetch keeps the historical defaults.
@@ -633,47 +472,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }, [view]);
 
   useEffect(() => {
-    const nextSearch = certificateSearch.trim();
-    const inputGeneration = certificateSearchInputGenerationRef.current;
-    const handle = window.setTimeout(() => {
-      if (certificateSearchInputGenerationRef.current !== inputGeneration) {
-        return;
-      }
-      const current = certificatePreviewRequestRef.current;
-      if (current.search !== nextSearch) {
-        certificatePreviewRequestRef.current = {
-          generation: current.generation + 1,
-          year: current.year,
-          search: nextSearch,
-          cursor: null
-        };
-        setCertificatePreview(null);
-        setCertificatePreviewCursor(null);
-      }
-      setDebouncedCertificateSearch(nextSearch);
-      setSettledCertificateSearchRevision(inputGeneration);
-    }, DOCUMENT_SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(handle);
-  }, [certificateSearch]);
-
-  useEffect(() => {
-    const nextSearch = stripeStatementSearch.trim();
-    const inputGeneration = stripeStatementSearchInputGenerationRef.current;
-    const handle = window.setTimeout(() => {
-      if (stripeStatementSearchInputGenerationRef.current !== inputGeneration) return;
-      const current = stripeStatementPreviewRequestRef.current;
-      if (current.search !== nextSearch) {
-        stripeStatementPreviewRequestRef.current = { generation: current.generation + 1, year: current.year, search: nextSearch, cursor: null };
-        setStripeStatementPreview(null);
-        setStripeStatementPreviewCursor(null);
-      }
-      setDebouncedStripeStatementSearch(nextSearch);
-      setSettledStripeStatementSearchRevision(inputGeneration);
-    }, DOCUMENT_SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(handle);
-  }, [stripeStatementSearch]);
-
-  useEffect(() => {
     document.querySelector(".sidebar nav button.active")?.scrollIntoView?.({ block: "nearest", inline: "center" });
   }, [view]);
 
@@ -688,12 +486,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       view,
       exportStartDate,
       exportEndDate,
-      certificateYear,
-      debouncedCertificateSearch,
-      certificateSearchInputGenerationRef.current,
-      stripeStatementYear,
-      debouncedStripeStatementSearch,
-      stripeStatementSearchInputGenerationRef.current
+      annualRuns.reloadKey()
     ]);
     const currentFlight = automaticRefreshFlightRef.current;
     if (currentFlight?.key === refreshKey) {
@@ -706,17 +499,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       return;
     }
     dispatchAutomaticRefresh(refreshKey, false);
-  }, [token, status, debouncedQuery, view, exportStartDate, exportEndDate, certificateYear, debouncedCertificateSearch, settledCertificateSearchRevision, stripeStatementYear, debouncedStripeStatementSearch, settledStripeStatementSearchRevision]);
-
-  // Effective analytics range: a non-custom preset supplies its own bounds; the custom
-  // preset uses the two date inputs. Keeps the fetch effect independent of which mode.
-  const analyticsRange = useMemo(() => {
-    if (analyticsPresetId === "personalizado") {
-      return { from: analyticsFrom, to: analyticsTo };
-    }
-    const preset = analyticsPresets.find((candidate) => candidate.id === analyticsPresetId);
-    return preset ? { from: preset.from, to: preset.to } : { from: analyticsFrom, to: analyticsTo };
-  }, [analyticsPresetId, analyticsPresets, analyticsFrom, analyticsTo]);
+  }, [token, status, debouncedQuery, view, exportStartDate, exportEndDate, annualRuns.view.settled]);
 
   // The header badge names the active emission environment on every view, so it loads
   // once per session. Best-effort: on failure the badge is simply not shown.
@@ -734,84 +517,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       cancelled = true;
     };
   }, [token, emissionEnvironment]);
-
-  // Default the ambiente selector to the ACTIVE emission environment the first time the
-  // Analítica view is opened (loaded lazily so the rest of the app never pays for it).
-  useEffect(() => {
-    if (view !== "analytics" || !token || analyticsEnvironment) {
-      return;
-    }
-    let cancelled = false;
-    void accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment")
-      .then((result) => {
-        if (!cancelled) setAnalyticsEnvironment(result.emissionEnvironment.environment);
-      })
-      .catch((error) => {
-        if (!cancelled && !(error instanceof StaleAccountStateError)) setAnalyticsEnvironment("00");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [view, token, analyticsEnvironment]);
-
-  // Fetch analytics whenever the view is active and the ambiente or range changes. A
-  // stale-guard drops out-of-order responses so quick filter changes never flicker.
-  useEffect(() => {
-    if (view !== "analytics" || !token || !analyticsEnvironment) {
-      return;
-    }
-    if (analyticsRange.from > analyticsRange.to) {
-      return;
-    }
-    let cancelled = false;
-    setAnalyticsLoading(true);
-    const params = new URLSearchParams({ from: analyticsRange.from, to: analyticsRange.to, environment: analyticsEnvironment });
-    void accountApi<{ analytics: AnalyticsResponse }>(`/api/analytics?${params.toString()}`)
-      .then((result) => {
-        if (!cancelled) setAnalytics(result.analytics);
-      })
-      .catch((error) => {
-        if (!cancelled && !(error instanceof StaleAccountStateError)) {
-          setAnalytics(null);
-          handleApiFailure(error);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setAnalyticsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [view, token, analyticsEnvironment, analyticsRange.from, analyticsRange.to]);
-
-  // Operator strip in Analítica: the same two requests the Fallos view makes, so the two
-  // cannot disagree about what is pending. Re-read every time the view is opened; on
-  // failure the strip stays hidden rather than claiming that all is well.
-  useEffect(() => {
-    if (view !== "analytics" || !token) {
-      return;
-    }
-    let cancelled = false;
-    void Promise.all([
-      accountApi<DocumentListPage>(`/api/documents?attention=failures&limit=${DOCUMENT_PAGE_SIZE}`),
-      accountApi<{ failures: WompiIssuanceFailureItem[] }>("/api/wompi-events/issuance-failures")
-    ])
-      .then(([page, result]) => {
-        if (!cancelled) {
-          setAnalyticsAttention({
-            failedDocuments: page.documents.length,
-            moreFailedDocuments: page.hasMore,
-            paymentsWithoutCde: result.failures.length
-          });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setAnalyticsAttention(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [view, token]);
 
   // The document list does not carry the donor-data-verified flag (it is a per-CDE
   // indexed lookup on the server), so fetch the selected document's detail to learn it.
@@ -933,17 +638,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     return accountRequest.json<T>(path, options);
   }
 
-  async function fetchStripeSettings(): Promise<StripeSettingsRefresh | null> {
-    const stripeSettingsRequest = stripeSettingsRequestsRef.current.start();
-    const baseline = stripeOrganizationBaselineRef.current;
-    const result = await accountApi<{ stripe: StripeSettingsState }>("/api/settings/stripe");
-    return {
-      settings: result.stripe,
-      baseline,
-      commit: stripeSettingsRequest.commit
-    };
-  }
-
   function commitRefreshState(control: RunActionControl | undefined, operation: () => void): boolean {
     if (control) {
       return control.commit(operation);
@@ -1025,13 +719,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     if (control && !control.isOwner()) {
       return;
     }
-    if (view === "audit") {
-      const auditPage = await accountApi<{ audit: AuditRow[]; nextCursor: string | null }>("/api/audit?limit=50");
-      commitRefreshState(control, () => {
-        setAudit(auditPage.audit);
-        setAuditCursor(auditPage.nextCursor);
-      });
-    }
     if (view === "users" && can(user, "ADMIN")) {
       const result = await accountApi<{ users: User[] }>("/api/users");
       commitRefreshState(control, () => setUsers(result.users));
@@ -1042,30 +729,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       );
       commitRefreshState(control, () => setEmissionEnvironment(environmentResult.emissionEnvironment));
     }
-    if (view === "credentials" && can(user, "OWNER")) {
-      const [credentialResult, stripeRefresh, acknowledgmentResult, environmentResult, emailTemplateResult, emailSenderResult, wompiNotificationResult, alertEmailResult] = await Promise.all([
-        accountApi<{ credentials: CredentialStatus }>("/api/credentials"),
-        fetchStripeSettings(),
-        accountApi<{ acknowledgments: StripeAcknowledgmentReconciliationItem[] }>("/api/settings/stripe/acknowledgments"),
-        accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment"),
-        accountApi<{ emailTemplates: EmailTemplateSettings }>("/api/settings/email-templates"),
-        accountApi<{ emailSender: EmailSenderState }>("/api/settings/email-sender"),
-        accountApi<{ wompiNotifications: WompiNotificationSettings }>("/api/settings/wompi-notifications"),
-        accountApi<AlertEmailState>("/api/settings/alert-email")
-      ]);
-      commitRefreshState(control, () => {
-        setCredentials(credentialResult.credentials);
-        if (stripeRefresh && applyStripeSettingsRefresh(stripeRefresh)) {
-          setStripeRotationStatusStale(false);
-        }
-        setStripeAcknowledgmentReconciliation(acknowledgmentResult.acknowledgments);
-        setEmissionEnvironment(environmentResult.emissionEnvironment);
-        applyEmailTemplates(emailTemplateResult.emailTemplates);
-        applyEmailSender(emailSenderResult.emailSender);
-        setWompiNotificationsDraft(wompiNotificationResult.wompiNotifications);
-        applyAlertEmail(alertEmailResult.alertEmail);
-      });
-    }
     if (view === "exports" && can(user, "ADMIN")) {
       if (exportStartDate && exportEndDate && exportStartDate > exportEndDate) {
         commitRefreshState(control, () => {
@@ -1075,98 +738,36 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         return;
       }
       const params = exportParams(exportStartDate, exportEndDate);
-      const currentCertificateInput = certificatePreviewRequestRef.current;
-      const certificateInputMatches = currentCertificateInput.year === certificateYear
-        && currentCertificateInput.search === debouncedCertificateSearch;
-      const certificateRequest = !certificateInputMatches
-        ? null
-        : certificatePreview === null
-          ? { ...currentCertificateInput }
-          : certificateOperationClaimsRef.current.size === 0
-            ? beginCertificatePreviewReplacement(certificateYear, debouncedCertificateSearch)
-            : null;
-      const certificateResultPromise = certificateRequest
-        ? accountApi<AnnualCertificatePreview>(...certificatePreviewRequest(
-            certificateRequest.year,
-            certificateRequest.search,
-            certificateRequest.cursor
-          )).then(
-            (value) => ({ status: "fulfilled" as const, value }),
-            (reason: unknown) => ({ status: "rejected" as const, reason })
-          )
-        : Promise.resolve(null);
-      const currentStripeStatementInput = stripeStatementPreviewRequestRef.current;
-      const stripeStatementInputMatches = currentStripeStatementInput.year === stripeStatementYear
-        && currentStripeStatementInput.search === debouncedStripeStatementSearch;
-      const stripeStatementRequest = !stripeStatementInputMatches
-        ? null
-        : stripeStatementPreview === null
-          ? { ...currentStripeStatementInput }
-          : stripeStatementOperationClaimsRef.current.size === 0
-            ? beginStripeStatementPreviewReplacement(stripeStatementYear, debouncedStripeStatementSearch)
-            : null;
-      const stripeStatementResultPromise = stripeStatementRequest
-        ? accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(
-            stripeStatementRequest.year,
-            stripeStatementRequest.search,
-            stripeStatementRequest.cursor
-          )).then(
-            (value) => ({ status: "fulfilled" as const, value }),
-            (reason: unknown) => ({ status: "rejected" as const, reason })
-          )
-        : Promise.resolve(null);
       commitRefreshState(control, () => setExportsLoadFailed(false));
       const [
         f960Preview,
-        certificateResult,
-        stripeStatementResult,
+        landSalvadoran,
+        landUnitedStates,
         backupsResult,
         environmentResult
       ] = await Promise.all([
         accountApi<F960Preview>(`/api/exports/f960?${params}`),
-        certificateResultPromise,
-        stripeStatementResultPromise,
+        annualRuns.salvadoran.reload(),
+        annualRuns.unitedStates.reload(),
         accountApi<BackupsGrid>("/api/admin/backups"),
         accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment")
       ]).catch((error: unknown) => {
         commitRefreshState(control, () => setExportsLoadFailed(true));
         throw error;
       });
-      const certificatePreviewFailure = (
-        certificateRequest
-        && certificateResult?.status === "rejected"
-        && isCurrentCertificatePreviewRequest(certificateRequest)
-        && (!control || control.isOwner())
-      );
-      const stripeStatementPreviewFailure = (
-        stripeStatementRequest
-        && stripeStatementResult?.status === "rejected"
-        && isCurrentStripeStatementPreviewRequest(stripeStatementRequest)
-        && (!control || control.isOwner())
-      );
-      const previewFailure = certificatePreviewFailure
-        ? certificateResult.reason
-        : stripeStatementPreviewFailure
-          ? stripeStatementResult.reason
-          : null;
+      let previewFailure = null as ReturnType<LandPreview>;
       commitRefreshState(control, () => {
         setExportPreview(f960Preview);
-        if (certificateRequest && certificateResult?.status === "fulfilled") {
-          commitCertificatePreview(certificateRequest, certificateResult.value, false);
-        }
-        if (stripeStatementRequest && stripeStatementResult?.status === "fulfilled") {
-          commitStripeStatementPreview(stripeStatementRequest, stripeStatementResult.value, false);
-        }
+        const salvadoranFailure = landSalvadoran();
+        const unitedStatesFailure = landUnitedStates();
+        previewFailure = salvadoranFailure ?? unitedStatesFailure;
         setBackups(backupsResult.months);
         setEmissionEnvironment(environmentResult.emissionEnvironment);
         setExportsLoaded(true);
-        setExportsLoadFailed(Boolean(certificatePreviewFailure || stripeStatementPreviewFailure));
+        setExportsLoadFailed(previewFailure !== null);
       });
       if (previewFailure) {
-        if (certificatePreviewFailure && certificateResult?.status === "rejected") {
-          throw certificateResult.reason;
-        }
-        throw previewFailure;
+        throw previewFailure.reason;
       }
     }
   }
@@ -1232,46 +833,14 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     accountStateGuardRef.current.advance();
     runActionOwnersRef.current.clear();
     runActionBusyNamesRef.current.clear();
-    certificateOperationClaimsRef.current.clear();
-    certificateSearchInputGenerationRef.current += 1;
-    stripeStatementOperationClaimsRef.current.clear();
-    stripeStatementSearchInputGenerationRef.current += 1;
-    annualReportOperationClaimsRef.current.clear();
     automaticRefreshFlightRef.current = null;
-    stripeSettingsRequestsRef.current.invalidate();
-    stripeOrganizationPendingWriteRef.current = null;
-    stripeOrganizationBaselineRef.current = null;
-    stripeOrganizationLatestServerRef.current = null;
-    if (stripeOrganizationPendingExpiryTimerRef.current !== null) {
-      window.clearTimeout(stripeOrganizationPendingExpiryTimerRef.current);
-      stripeOrganizationPendingExpiryTimerRef.current = null;
-    }
-    setSettledCertificateSearchRevision(certificateSearchInputGenerationRef.current);
-    setSettledStripeStatementSearchRevision(stripeStatementSearchInputGenerationRef.current);
-    const certificateResetYear = String(new Date().getFullYear());
-    invalidateCertificatePreview(certificateResetYear, "");
-    resetCertificateBulkTraversal(certificateResetYear);
-    invalidateStripeStatementPreview(certificateResetYear, "");
-    resetStripeStatementBulkTraversal(certificateResetYear);
+    annualRuns.reset();
     setView("documents");
     setDocuments([]);
     clearPreCdeFailures();
     setSelectedId(null);
-    setAudit([]);
-    setAuditCursor(null);
-    setAuditLoadingMore(false);
     setUsers([]);
-    setCredentials(null);
-    setStripeSettings(null);
-    setStripeRotationStatusStale(false);
-    setStripeAcknowledgmentReconciliation([]);
     setEmissionEnvironment(null);
-    setEmailTemplates(null);
-    setEmailTemplateDraft({});
-    setEmailSender(null);
-    setEmailSenderDraft("");
-    setEmailReplyToDraft("");
-    setAlertEmailDraft("");
     setQuery("");
     setDebouncedQuery("");
     setStatus("");
@@ -1279,9 +848,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setDocumentsHasMore(false);
     setDocumentsLoadingMore(false);
     setToast("");
-    setAuditQuery("");
     setBusy("");
-    setActionBusyDomains(new Set());
     setAnnualReportAction("");
     setPendingInvalidationId(null);
     setInvalidationForm(defaultInvalidationForm);
@@ -1295,12 +862,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setExportStartDate(currentMonthStartValue());
     setExportEndDate(todayDateValue());
     setExportPreview({ rows: [], rowCount: 0, amountTotal: "0.00" });
-    setCertificateYear(certificateResetYear);
-    setCertificateSearch("");
-    setDebouncedCertificateSearch("");
-    setStripeStatementYear(certificateResetYear);
-    setStripeStatementSearch("");
-    setDebouncedStripeStatementSearch("");
     setContactsPeriod("todo");
     setContactsFrom(currentMonthStartValue());
     setContactsTo(todayDateValue());
@@ -1323,15 +884,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setNewUser({ name: "", email: "", role: "VIEWER", password: "" });
     setSelectedUserId(null);
     setUserSettings(emptyUserSettings());
-    setCredentialInput(emptyCredentialInput("test"));
-    setAnalytics(null);
-    setAnalyticsLoading(false);
-    setAnalyticsEnvironment(null);
-    setAnalyticsPresetId("trimestre");
-    const analyticsDefaults = analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!;
-    setAnalyticsFrom(analyticsDefaults.from);
-    setAnalyticsTo(analyticsDefaults.to);
-    setAnalyticsGiftFilter("todos");
   }
 
   async function loadMoreDocuments() {
@@ -1339,6 +891,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setDocumentsLoadingMore(true);
     try {
       await fetchDocumentPage({ append: true, cursor: documentNextCursor });
+    } catch (error) {
+      handleApiFailure(error);
     } finally {
       setDocumentsLoadingMore(false);
     }
@@ -1657,6 +1211,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         result?: { estado?: string };
         emailSent?: boolean;
         emailError?: string;
+        deferred?: boolean;
       };
       try {
         result = await accountApi<typeof result>(
@@ -1675,13 +1230,18 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         ) {
           control.commit(() => resendRequestIds.current.delete(target.id));
         }
+        if (isApiError(error) && error.details.error === "receipt_superseded" && control.isOwner()) {
+          // The CDE is no longer what the panel shows. A failed reload must not hide why.
+          await refresh(control).catch(() => undefined);
+          control.commit(() => setSelectedDocumentDetailVersion((current) => current + 1));
+        }
         throw error;
       }
       if (!control.commit(() => {
         if (action === "resend") {
           resendRequestIds.current.delete(target.id);
         }
-        setToast(action === "resend" ? "Correo reenviado" : action === "retry" ? "Reintento ejecutado" : invalidationToast(result));
+        setToast(action === "resend" ? "Correo reenviado" : action === "retry" ? retryToast(result) : invalidationToast(result));
         if (action === "invalidate") setPendingInvalidationId(null);
         if (action === "resend") {
           setSelectedDocumentDetailVersion((current) => current + 1);
@@ -1835,467 +1395,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     });
   }
 
-  function claimCertificateOperation(key: string): symbol | null {
-    if (certificateOperationClaimsRef.current.has(key)) {
-      return null;
-    }
-    const token = claimAnnualReportOperation(`certificates:${key}`);
-    if (!token) return null;
-    certificateOperationClaimsRef.current.set(key, token);
-    return token;
-  }
-
-  function ownsCertificateOperation(key: string, token: symbol): boolean {
-    return certificateOperationClaimsRef.current.get(key) === token;
-  }
-
-  function releaseCertificateOperation(key: string, token: symbol): void {
-    if (ownsCertificateOperation(key, token)) {
-      certificateOperationClaimsRef.current.delete(key);
-      releaseAnnualReportOperation(`certificates:${key}`, token);
-    }
-  }
-
-  function claimAnnualReportOperation(key: string): symbol | null {
-    if (annualReportOperationClaimsRef.current.size > 0) return null;
-    const token = Symbol(key);
-    annualReportOperationClaimsRef.current.set(key, token);
-    return token;
-  }
-
-  function releaseAnnualReportOperation(key: string, token: symbol): void {
-    if (annualReportOperationClaimsRef.current.get(key) === token) {
-      annualReportOperationClaimsRef.current.delete(key);
-    }
-  }
-
-  function claimStripeStatementOperation(key: string): symbol | null {
-    if (stripeStatementOperationClaimsRef.current.has(key)) return null;
-    const token = claimAnnualReportOperation(`stripe-statements:${key}`);
-    if (!token) return null;
-    stripeStatementOperationClaimsRef.current.set(key, token);
-    return token;
-  }
-
-  function ownsStripeStatementOperation(key: string, token: symbol): boolean {
-    return stripeStatementOperationClaimsRef.current.get(key) === token;
-  }
-
-  function releaseStripeStatementOperation(key: string, token: symbol): void {
-    if (ownsStripeStatementOperation(key, token)) {
-      stripeStatementOperationClaimsRef.current.delete(key);
-      releaseAnnualReportOperation(`stripe-statements:${key}`, token);
-    }
-  }
-
-  function beginStripeStatementPreviewReplacement(year: string, search: string): StripeStatementPreviewRequest {
-    const request = { generation: stripeStatementPreviewRequestRef.current.generation + 1, year, search, cursor: null };
-    stripeStatementPreviewRequestRef.current = request;
-    setStripeStatementPreviewCursor(null);
-    return request;
-  }
-
-  function isCurrentStripeStatementPreviewRequest(request: StripeStatementPreviewRequest): boolean {
-    const current = stripeStatementPreviewRequestRef.current;
-    return current.generation === request.generation && current.year === request.year && current.search === request.search && current.cursor === request.cursor;
-  }
-
-  function commitStripeStatementPreview(request: StripeStatementPreviewRequest, page: StripeAnnualStatementPreview, append: boolean): boolean {
-    if (!isCurrentStripeStatementPreviewRequest(request)) return false;
-    stripeStatementPreviewRequestRef.current = { ...request, cursor: page.nextCursor };
-    setStripeStatementPreview((currentPreview) => {
-      if (!isCurrentStripeStatementPreviewRequest({ ...request, cursor: page.nextCursor })) return currentPreview;
-      return append && currentPreview?.year === page.year ? { ...page, donors: [...currentPreview.donors, ...page.donors] } : page;
-    });
-    setStripeStatementPreviewCursor((currentCursor) => isCurrentStripeStatementPreviewRequest({ ...request, cursor: page.nextCursor }) ? page.nextCursor : currentCursor);
-    return true;
-  }
-
-  function invalidateStripeStatementPreview(year: string, search: string): void {
-    const current = stripeStatementPreviewRequestRef.current;
-    stripeStatementPreviewRequestRef.current = { generation: current.generation + 1, year, search, cursor: null };
-    setStripeStatementPreview(null);
-    setStripeStatementPreviewCursor(null);
-  }
-
-  function resetStripeStatementBulkTraversal(year: string): void {
-    const current = stripeStatementBulkTraversalRef.current;
-    stripeStatementBulkTraversalRef.current = { generation: current.generation + 1, year, cursor: null, started: false, hasMore: false };
-    setStripeStatementBulkHasMore(false);
-    setStripeStatementBulkTraversalStarted(false);
-  }
-
-  function isCurrentStripeStatementBulkRequest(request: StripeStatementBulkRequest): boolean {
-    const current = stripeStatementBulkTraversalRef.current;
-    return current.generation === request.generation && current.year === request.year && (current.started ? current.cursor : null) === request.cursor;
-  }
-
-  async function sendStripeAnnualStatements() {
-    const traversal = stripeStatementBulkTraversalRef.current;
-    if (traversal.started && (!traversal.hasMore || !traversal.cursor)) {
-      setToast("El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.");
-      return;
-    }
-    const request: StripeStatementBulkRequest = { generation: traversal.generation, year: traversal.year, cursor: traversal.started ? traversal.cursor : null };
-    const claimKey = JSON.stringify(["bulk", request.generation, request.year, request.cursor]);
-    const claimToken = claimStripeStatementOperation(claimKey);
-    if (!claimToken) return;
-    if (!window.confirm("Se enviará una tanda de hasta 10 constancias de EE. UU. a donantes con correo. ¿Desea continuar?")) {
-      releaseStripeStatementOperation(claimKey, claimToken);
-      return;
-    }
-    try {
-      await runAction("stripe-statements-send", async (control) => {
-        const result = await accountApi<StripeAnnualStatementSendResult>(`/api/statements/stripe/annual/send?year=${request.year}`, { method: "POST", body: request.cursor ? { after: request.cursor } : {} });
-        if (!isCurrentStripeStatementBulkRequest(request) || !ownsStripeStatementOperation(claimKey, claimToken)) return;
-        control.commit(() => {
-          stripeStatementBulkTraversalRef.current = { generation: request.generation, year: request.year, cursor: result.nextCursor, started: true, hasMore: result.hasMore };
-          setStripeStatementBulkTraversalStarted(true);
-          setStripeStatementBulkHasMore(result.hasMore);
-          setToast(`Constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión.`);
-        });
-      }, () => isCurrentStripeStatementBulkRequest(request) && ownsStripeStatementOperation(claimKey, claimToken));
-    } finally {
-      releaseStripeStatementOperation(claimKey, claimToken);
-    }
-  }
-
-  async function loadMoreStripeStatementPreview() {
-    if (!stripeStatementPreview?.hasMore || !stripeStatementPreviewCursor) return;
-    const request = { ...stripeStatementPreviewRequestRef.current };
-    if (request.cursor !== stripeStatementPreviewCursor) return;
-    const claimKey = JSON.stringify(["preview-page", request.generation, request.year, request.search, request.cursor]);
-    const claimToken = claimStripeStatementOperation(claimKey);
-    if (!claimToken) return;
-    try {
-      await runAction("stripe-statements-preview-more", async (control) => {
-        const page = await accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(request.year, request.search, request.cursor));
-        if (ownsStripeStatementOperation(claimKey, claimToken)) control.commit(() => commitStripeStatementPreview(request, page, true));
-      }, () => isCurrentStripeStatementPreviewRequest(request) && ownsStripeStatementOperation(claimKey, claimToken));
-    } finally {
-      releaseStripeStatementOperation(claimKey, claimToken);
-    }
-  }
-
-  function startNewStripeStatementTraversal() {
-    resetStripeStatementBulkTraversal(stripeStatementYear);
-    setToast("Recorrido de constancias de EE. UU. reiniciado.");
-  }
-
-  function changeStripeStatementYear(year: string) {
-    invalidateStripeStatementPreview(year, stripeStatementPreviewRequestRef.current.search);
-    resetStripeStatementBulkTraversal(year);
-    setStripeStatementYear(year);
-  }
-
-  function changeStripeStatementSearch(value: string) {
-    stripeStatementSearchInputGenerationRef.current += 1;
-    invalidateStripeStatementPreview(stripeStatementPreviewRequestRef.current.year, value.trim());
-    setStripeStatementSearch(value);
-  }
-
-  async function sendStripeStatementDonor(donor: StripeAnnualStatementPreviewDonor) {
-    const preview = stripeStatementPreview;
-    if (!preview || !donor.hasEmail) return;
-    const previewRequest = { ...stripeStatementPreviewRequestRef.current };
-    if (previewRequest.year !== String(preview.year)) return;
-    const claimKey = JSON.stringify(["single", previewRequest.generation, previewRequest.year]);
-    const claimToken = claimStripeStatementOperation(claimKey);
-    if (!claimToken) return;
-    if (!window.confirm(`Se enviará la constancia de EE. UU. del año ${preview.year} a ${donor.donorName}. ¿Desea continuar?`)) {
-      releaseStripeStatementOperation(claimKey, claimToken);
-      return;
-    }
-    let activePreviewRequest = previewRequest;
-    try {
-      await runAction(`stripe-statements-send-${donor.donorKey}`, async (control) => {
-        const result = await accountApi<StripeAnnualStatementSendResult>(`/api/statements/stripe/annual/send?year=${preview.year}`, { method: "POST", body: { donor: donor.donorKey } });
-        if (!isCurrentStripeStatementPreviewRequest(activePreviewRequest) || !ownsStripeStatementOperation(claimKey, claimToken)) return;
-        if (!control.commit(() => {
-          setToast(result.sent > 0 ? `Constancia de EE. UU. ${result.year} enviada a ${donor.donorName}.` : `No se pudo enviar la constancia a ${donor.donorName}.`);
-          activePreviewRequest = beginStripeStatementPreviewReplacement(previewRequest.year, previewRequest.search);
-        })) return;
-        const refreshed = await accountApi<StripeAnnualStatementPreview>(...stripeStatementPreviewRequest(activePreviewRequest.year, activePreviewRequest.search, activePreviewRequest.cursor));
-        if (ownsStripeStatementOperation(claimKey, claimToken)) control.commit(() => commitStripeStatementPreview(activePreviewRequest, refreshed, false));
-      }, () => isCurrentStripeStatementPreviewRequest(activePreviewRequest) && ownsStripeStatementOperation(claimKey, claimToken));
-    } finally {
-      releaseStripeStatementOperation(claimKey, claimToken);
-    }
-  }
-
-  function beginCertificatePreviewReplacement(year: string, search: string): CertificatePreviewRequest {
-    const request = {
-      generation: certificatePreviewRequestRef.current.generation + 1,
-      year,
-      search,
-      cursor: null
-    };
-    certificatePreviewRequestRef.current = request;
-    setCertificatePreviewCursor(null);
-    return request;
-  }
-
-  function isCurrentCertificatePreviewRequest(request: CertificatePreviewRequest): boolean {
-    const current = certificatePreviewRequestRef.current;
-    return current.generation === request.generation
-      && current.year === request.year
-      && current.search === request.search
-      && current.cursor === request.cursor;
-  }
-
-  function commitCertificatePreview(
-    request: CertificatePreviewRequest,
-    page: AnnualCertificatePreview,
-    append: boolean
-  ): boolean {
-    if (!isCurrentCertificatePreviewRequest(request)) {
-      return false;
-    }
-    certificatePreviewRequestRef.current = { ...request, cursor: page.nextCursor };
-    setCertificatePreview((currentPreview) => {
-      const current = certificatePreviewRequestRef.current;
-      if (
-        current.generation !== request.generation
-        || current.year !== request.year
-        || current.search !== request.search
-        || current.cursor !== page.nextCursor
-      ) {
-        return currentPreview;
-      }
-      if (append && currentPreview?.year === page.year) {
-        return { ...page, donors: [...currentPreview.donors, ...page.donors] };
-      }
-      return page;
-    });
-    setCertificatePreviewCursor((currentCursor) => {
-      const current = certificatePreviewRequestRef.current;
-      return current.generation === request.generation
-        && current.year === request.year
-        && current.search === request.search
-        && current.cursor === page.nextCursor
-        ? page.nextCursor
-        : currentCursor;
-    });
-    return true;
-  }
-
-  function invalidateCertificatePreview(year: string, search: string): void {
-    const current = certificatePreviewRequestRef.current;
-    certificatePreviewRequestRef.current = {
-      generation: current.generation + 1,
-      year,
-      search,
-      cursor: null
-    };
-    setCertificatePreview(null);
-    setCertificatePreviewCursor(null);
-  }
-
-  function resetCertificateBulkTraversal(year: string): void {
-    const current = certificateBulkTraversalRef.current;
-    certificateBulkTraversalRef.current = {
-      generation: current.generation + 1,
-      year,
-      cursor: null,
-      started: false,
-      hasMore: false
-    };
-    setBulkHasMore(false);
-    setBulkTraversalStarted(false);
-  }
-
-  function isCurrentCertificateBulkRequest(request: CertificateBulkRequest): boolean {
-    const current = certificateBulkTraversalRef.current;
-    return current.generation === request.generation
-      && current.year === request.year
-      && (current.started ? current.cursor : null) === request.cursor;
-  }
-
-  async function sendAnnualCertificates() {
-    const traversal = certificateBulkTraversalRef.current;
-    if (traversal.started && (!traversal.hasMore || !traversal.cursor)) {
-      setToast("El recorrido actual ya terminó. Inicie uno nuevo para volver a revisar el año.");
-      return;
-    }
-    const request: CertificateBulkRequest = {
-      generation: traversal.generation,
-      year: traversal.year,
-      cursor: traversal.started ? traversal.cursor : null
-    };
-    const claimKey = JSON.stringify(["bulk", request.generation, request.year, request.cursor]);
-    const claimToken = claimCertificateOperation(claimKey);
-    if (!claimToken) {
-      return;
-    }
-    const confirmed = window.confirm(
-      "Se enviará una tanda de hasta 10 constancias a donantes con correo. Podrá continuar si quedan más. ¿Desea continuar?"
-    );
-    if (!confirmed) {
-      releaseCertificateOperation(claimKey, claimToken);
-      return;
-    }
-    try {
-      await runAction("certificates-send", async (control) => {
-        const result = await accountApi<AnnualCertificateSendResult>(`/api/certificates/annual/send?year=${request.year}`, {
-          method: "POST",
-          body: request.cursor ? { after: request.cursor } : {}
-        });
-        if (!isCurrentCertificateBulkRequest(request) || !ownsCertificateOperation(claimKey, claimToken)) {
-          return;
-        }
-        control.commit(() => {
-          certificateBulkTraversalRef.current = {
-            generation: request.generation,
-            year: request.year,
-            cursor: result.nextCursor,
-            started: true,
-            hasMore: result.hasMore
-          };
-          setBulkTraversalStarted(true);
-          setBulkHasMore(result.hasMore);
-          setToast(
-            `Constancias ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas.` +
-              (result.hasMore ? " Quedan donantes por procesar." : " Recorrido completado.")
-          );
-        });
-      }, () => isCurrentCertificateBulkRequest(request) && ownsCertificateOperation(claimKey, claimToken));
-    } finally {
-      releaseCertificateOperation(claimKey, claimToken);
-    }
-  }
-
-  async function loadMoreCertificatePreview() {
-    if (!certificatePreview?.hasMore || !certificatePreviewCursor) {
-      return;
-    }
-    const request = { ...certificatePreviewRequestRef.current };
-    if (request.cursor !== certificatePreviewCursor) {
-      return;
-    }
-    const claimKey = JSON.stringify([
-      "preview-page",
-      request.generation,
-      request.year,
-      request.search,
-      request.cursor
-    ]);
-    const claimToken = claimCertificateOperation(claimKey);
-    if (!claimToken) {
-      return;
-    }
-    try {
-      await runAction("certificates-preview-more", async (control) => {
-        const page = await accountApi<AnnualCertificatePreview>(
-          ...certificatePreviewRequest(request.year, request.search, request.cursor)
-        );
-        if (!ownsCertificateOperation(claimKey, claimToken)) {
-          return;
-        }
-        control.commit(() => commitCertificatePreview(request, page, true));
-      }, () => isCurrentCertificatePreviewRequest(request) && ownsCertificateOperation(claimKey, claimToken));
-    } finally {
-      releaseCertificateOperation(claimKey, claimToken);
-    }
-  }
-
-  function startNewCertificateTraversal() {
-    resetCertificateBulkTraversal(certificateYear);
-    setToast("Recorrido de constancias reiniciado.");
-  }
-
-  function changeCertificateYear(year: string) {
-    invalidateCertificatePreview(year, certificatePreviewRequestRef.current.search);
-    resetCertificateBulkTraversal(year);
-    setCertificateYear(year);
-  }
-
-  function changeCertificateSearch(value: string) {
-    certificateSearchInputGenerationRef.current += 1;
-    invalidateCertificatePreview(certificatePreviewRequestRef.current.year, value.trim());
-    setCertificateSearch(value);
-  }
-
-  // Single-donor send (also the resend path): the claim is recipient-independent so only
-  // one external send can run per preview generation; the busy key still marks its row.
-  async function sendDonorCertificate(donor: AnnualCertificatePreviewDonor) {
-    const preview = certificatePreview;
-    if (!preview) {
-      return;
-    }
-    if (!donor.hasEmail) {
-      setToast("Este donante no tiene correo registrado, por lo que no se le puede enviar la constancia.");
-      return;
-    }
-    if (donor.dossierTooLarge) {
-      setToast("Demasiados comprobantes para una sola constancia.");
-      return;
-    }
-    const previewRequest = { ...certificatePreviewRequestRef.current };
-    if (previewRequest.year !== String(preview.year)) {
-      return;
-    }
-    const claimKey = JSON.stringify([
-      "single",
-      previewRequest.generation,
-      previewRequest.year
-    ]);
-    const claimToken = claimCertificateOperation(claimKey);
-    if (!claimToken) {
-      return;
-    }
-    const confirmed = window.confirm(
-      `Se enviará la constancia del año ${preview.year} a ${donor.donorName}. ¿Desea continuar?`
-    );
-    if (!confirmed) {
-      releaseCertificateOperation(claimKey, claimToken);
-      return;
-    }
-    let activePreviewRequest = previewRequest;
-    try {
-      await runAction(`certificates-send-${donor.groupKey}`, async (control) => {
-        const result = await accountApi<AnnualCertificateSendResult>(`/api/certificates/annual/send?year=${preview.year}`, {
-          method: "POST",
-          body: { donor: donor.groupKey }
-        });
-        if (
-          !isCurrentCertificatePreviewRequest(activePreviewRequest)
-          || !ownsCertificateOperation(claimKey, claimToken)
-        ) {
-          return;
-        }
-        if (!control.commit(() => {
-          setToast(
-            result.sent > 0
-              ? `Constancia ${result.year} enviada a ${donor.donorName}.`
-              : `No se pudo enviar la constancia a ${donor.donorName}.`
-          );
-          activePreviewRequest = beginCertificatePreviewReplacement(
-            previewRequest.year,
-            previewRequest.search
-          );
-        })) {
-          return;
-        }
-        const refreshed = await accountApi<AnnualCertificatePreview>(
-          ...certificatePreviewRequest(
-            activePreviewRequest.year,
-            activePreviewRequest.search,
-            activePreviewRequest.cursor
-          )
-        );
-        if (!ownsCertificateOperation(claimKey, claimToken)) {
-          return;
-        }
-        control.commit(() => commitCertificatePreview(activePreviewRequest, refreshed, false));
-      }, () => (
-        isCurrentCertificatePreviewRequest(activePreviewRequest)
-        && ownsCertificateOperation(claimKey, claimToken)
-      ));
-    } finally {
-      releaseCertificateOperation(claimKey, claimToken);
-    }
-  }
-
   async function createUser() {
     const name = newUser.name.trim();
     const email = newUser.email.trim().toLowerCase();
@@ -2389,397 +1488,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     });
   }
 
-  async function updateCredentials() {
-    await runAction("credentials", async (control) => {
-      const result = await accountApi<{ updated: string[]; deleted: string[] }>("/api/credentials", { method: "POST", body: credentialInput });
-      const [credentialResult, emailSenderResult] = await Promise.all([
-        accountApi<{ credentials: CredentialStatus }>("/api/credentials"),
-        accountApi<{ emailSender: EmailSenderState }>("/api/settings/email-sender")
-      ]);
-      control.commit(() => {
-        setToast(`Secretos actualizados: ${result.updated.length}`);
-        setCredentialInput((current) => ({
-          ...emptyCredentialInput(current.environment),
-          ...preservedStripeOrganizationInput(current)
-        }));
-        setCredentials(credentialResult.credentials);
-        applyEmailSender(emailSenderResult.emailSender);
-      });
-    });
-  }
-
-  async function updateStripeCredentials() {
-    await runAction("stripe-credentials", async (control) => {
-      const organization = stripeOrganizationFromCredentialInput(credentialInput);
-      const organizationBaseline = stripeOrganizationBaselineRef.current;
-      if (!organizationBaseline) {
-        setToast("Actualice la configuración de Stripe antes de guardar cambios.");
-        return;
-      }
-      const organizationPatch = stripeOrganizationDirtyPatch(organization, organizationBaseline);
-      const body = {
-        restrictedKey: credentialInput.stripeRestrictedKey,
-        publishableKey: credentialInput.stripePublishableKey,
-        paymentMethodConfigurationId: credentialInput.stripePaymentMethodConfigurationId,
-        billingPortalConfigurationId: credentialInput.stripeBillingPortalConfigurationId,
-        ...organizationPatch
-      };
-      const result = await accountApi<{ updated: string[] }>("/api/settings/stripe", { method: "POST", body });
-      stripeSettingsRequestsRef.current.invalidate();
-      if (!control.commit(() => {
-        const pendingWrite = stripeOrganizationPendingWrite(organizationPatch, result.updated, Date.now());
-        if (pendingWrite) {
-          stripeOrganizationPendingWriteRef.current = {
-            values: {
-              ...stripeOrganizationPendingWriteRef.current?.values,
-              ...pendingWrite.values
-            },
-            savedAt: pendingWrite.savedAt
-          };
-          stripeOrganizationBaselineRef.current = {
-            ...organizationBaseline,
-            ...pendingWrite.values
-          };
-          scheduleStripeOrganizationPendingExpiry();
-        }
-        setCredentialInput((current) => ({
-          ...current,
-          ...emptyStripeWriteOnlyInput()
-        }));
-        setToast(`Configuración de Stripe actualizada: ${result.updated.length}`);
-      })) {
-        return;
-      }
-      let credentialResult: { credentials: CredentialStatus };
-      let stripeRefresh: StripeSettingsRefresh | null;
-      try {
-        [credentialResult, stripeRefresh] = await Promise.all([
-          accountApi<{ credentials: CredentialStatus }>("/api/credentials"),
-          fetchStripeSettings()
-        ]);
-      } catch (error) {
-        if (isSessionExpired(error)) {
-          throw error;
-        }
-        control.commit(() => {
-          setToast("Configuración de Stripe guardada, pero no se pudo actualizar el estado mostrado.");
-        });
-        return;
-      }
-      control.commit(() => {
-        setCredentials(credentialResult.credentials);
-        if (stripeRefresh && applyStripeSettingsRefresh(stripeRefresh)) {
-          setStripeRotationStatusStale(false);
-        }
-      });
-    });
-  }
-
-  async function stageStripeWebhookSecret() {
-    await runAction("stripe-webhook-stage", async (control) => {
-      await accountApi("/api/settings/stripe/webhook-secret/stage", {
-        method: "POST",
-        body: { webhookSecretNext: credentialInput.stripeWebhookSecretNext }
-      });
-      stripeSettingsRequestsRef.current.invalidate();
-      if (!control.commit(() => {
-        setCredentialInput((current) => ({ ...current, stripeWebhookSecretNext: "" }));
-        setToast("Secreto siguiente preparado");
-      })) {
-        return;
-      }
-      let credentialResult: { credentials: CredentialStatus };
-      let stripeRefresh: StripeSettingsRefresh | null;
-      try {
-        [credentialResult, stripeRefresh] = await Promise.all([
-          accountApi<{ credentials: CredentialStatus }>("/api/credentials"),
-          fetchStripeSettings()
-        ]);
-      } catch (error) {
-        if (isSessionExpired(error)) {
-          throw error;
-        }
-        control.commit(() => {
-          setStripeRotationStatusStale(true);
-          setToast("Secreto siguiente preparado, pero no se pudo actualizar el estado mostrado.");
-        });
-        return;
-      }
-      control.commit(() => {
-        setCredentials(credentialResult.credentials);
-        if (stripeRefresh && applyStripeSettingsRefresh(stripeRefresh)) {
-          setStripeRotationStatusStale(false);
-        }
-      });
-    });
-  }
-
-  async function promoteStripeWebhookSecret() {
-    await runAction("stripe-webhook-promote", async (control) => {
-      await accountApi("/api/settings/stripe/webhook-secret/promote", { method: "POST" });
-      stripeSettingsRequestsRef.current.invalidate();
-      if (!control.commit(() => {
-        setStripeRotationStatusStale(true);
-        setToast("Secreto preparado promovido");
-      })) return;
-      try {
-        const [credentialResult, stripeRefresh] = await Promise.all([
-          accountApi<{ credentials: CredentialStatus }>("/api/credentials"),
-          fetchStripeSettings()
-        ]);
-        control.commit(() => {
-          setCredentials(credentialResult.credentials);
-          if (stripeRefresh && applyStripeSettingsRefresh(stripeRefresh)) {
-            setStripeRotationStatusStale(false);
-          }
-        });
-      } catch (error) {
-        if (isSessionExpired(error)) throw error;
-        control.commit(() => {
-          setToast("Secreto promovido, pero el estado mostrado requiere conciliación.");
-        });
-      }
-    });
-  }
-
-  async function cancelStripeWebhookSecret() {
-    await runAction("stripe-webhook-cancel", async (control) => {
-      await accountApi("/api/settings/stripe/webhook-secret/cancel", { method: "POST" });
-      stripeSettingsRequestsRef.current.invalidate();
-      if (!control.commit(() => {
-        setStripeRotationStatusStale(true);
-        setToast("Secreto preparado cancelado");
-      })) return;
-      try {
-        const [credentialResult, stripeRefresh] = await Promise.all([
-          accountApi<{ credentials: CredentialStatus }>("/api/credentials"),
-          fetchStripeSettings()
-        ]);
-        control.commit(() => {
-          setCredentials(credentialResult.credentials);
-          if (stripeRefresh && applyStripeSettingsRefresh(stripeRefresh)) {
-            setStripeRotationStatusStale(false);
-          }
-        });
-      } catch (error) {
-        if (isSessionExpired(error)) throw error;
-        control.commit(() => {
-          setToast("Secreto cancelado, pero el estado mostrado requiere conciliación.");
-        });
-      }
-    });
-  }
-
-  async function reconcileStripeAcknowledgment(
-    id: string,
-    resolution: "CONFIRMED_SENT" | "CONFIRMED_NOT_SENT"
-  ) {
-    await runAction("stripe-acknowledgment-reconcile", async (control) => {
-      await accountApi(`/api/settings/stripe/acknowledgments/${id}/reconcile`, {
-        method: "POST",
-        body: { resolution }
-      });
-      const result = await accountApi<{
-        acknowledgments: StripeAcknowledgmentReconciliationItem[];
-      }>("/api/settings/stripe/acknowledgments");
-      control.commit(() => {
-        setStripeAcknowledgmentReconciliation(result.acknowledgments);
-        setToast(resolution === "CONFIRMED_SENT"
-          ? "Constancia confirmada como enviada"
-          : "Constancia habilitada para reintento seguro");
-      });
-    });
-  }
-
-  async function updateEmissionEnvironment(environment: EmissionEnvironmentState["environment"]) {
-    if (emissionEnvironment?.environment === environment && emissionEnvironment.source === "setting") {
-      return;
-    }
-    await runAction("emission-environment", async (control) => {
-      const result = await accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment", {
-        method: "PUT",
-        body: { environment }
-      });
-      control.commit(() => {
-        setEmissionEnvironment(result.emissionEnvironment);
-        setToast(`Ambiente de emisión cambiado a ${environmentLabel(environment)}`);
-      });
-    });
-  }
-
-  function applyEmailTemplates(settings: EmailTemplateSettings) {
-    setEmailTemplates(settings);
-    setEmailTemplateDraft(cloneEmailTemplates(settings.templates));
-  }
-
-  function scheduleStripeOrganizationPendingExpiry() {
-    if (stripeOrganizationPendingExpiryTimerRef.current !== null) {
-      window.clearTimeout(stripeOrganizationPendingExpiryTimerRef.current);
-      stripeOrganizationPendingExpiryTimerRef.current = null;
-    }
-    const pendingWrite = stripeOrganizationPendingWriteRef.current;
-    if (!pendingWrite) return;
-    const delay = Math.max(
-      0,
-      pendingWrite.savedAt + STRIPE_ORGANIZATION_PENDING_WRITE_TTL_MS - Date.now() + 1
-    );
-    stripeOrganizationPendingExpiryTimerRef.current = window.setTimeout(() => {
-      stripeOrganizationPendingExpiryTimerRef.current = null;
-      if (stripeOrganizationPendingWriteRef.current !== pendingWrite) {
-        scheduleStripeOrganizationPendingExpiry();
-        return;
-      }
-      const latestServerConfiguration = stripeOrganizationLatestServerRef.current;
-      if (latestServerConfiguration) {
-        const baseline = stripeOrganizationBaselineRef.current ?? latestServerConfiguration;
-        const resolved = resolveStripeOrganizationHydration(latestServerConfiguration, pendingWrite, Date.now());
-        if (resolved.pendingWrite) {
-          scheduleStripeOrganizationPendingExpiry();
-          return;
-        }
-        stripeOrganizationPendingWriteRef.current = null;
-        stripeOrganizationBaselineRef.current = resolved.configuration;
-        setCredentialInput((current) => {
-          const currentOrganization = stripeOrganizationFromCredentialInput(current);
-          const reconciled = reconcileStripeOrganizationDraft(currentOrganization, baseline, resolved.configuration);
-          return { ...current, ...stripeOrganizationCredentialInput(reconciled) };
-        });
-      }
-      void fetchStripeSettings()
-        .then((refresh) => {
-          if (refresh) applyStripeSettingsRefresh(refresh);
-        })
-        .catch((error) => {
-          if (!(error instanceof StaleAccountStateError)) setStripeRotationStatusStale(true);
-        });
-    }, delay);
-  }
-
-  function applyStripeSettingsRefresh(refresh: StripeSettingsRefresh): boolean {
-    return refresh.commit(() => {
-      const { settings } = refresh;
-      setStripeSettings(settings);
-      stripeOrganizationLatestServerRef.current = settings.configuration;
-      const resolved = resolveStripeOrganizationHydration(settings.configuration, stripeOrganizationPendingWriteRef.current, Date.now());
-      stripeOrganizationPendingWriteRef.current = resolved.pendingWrite;
-      const baseline = refresh.baseline ?? stripeOrganizationBaselineRef.current;
-      setCredentialInput((current) => {
-        const currentOrganization = stripeOrganizationFromCredentialInput(current);
-        const reconciled = baseline
-          ? reconcileStripeOrganizationDraft(currentOrganization, baseline, resolved.configuration)
-          : resolved.configuration;
-        return {
-          ...current,
-          ...stripeOrganizationCredentialInput(reconciled)
-        };
-      });
-      stripeOrganizationBaselineRef.current = resolved.configuration;
-      scheduleStripeOrganizationPendingExpiry();
-    });
-  }
-
-  function applyEmailSender(sender: EmailSenderState) {
-    setEmailSender(sender);
-    setEmailSenderDraft(sender.senderName);
-    setEmailReplyToDraft(sender.replyToAddress);
-  }
-
-  function applyAlertEmail(value: string) {
-    setAlertEmailDraft(value);
-  }
-
-  async function updateAlertEmail() {
-    await runAction("alert-email", async (control) => {
-      const result = await accountApi<AlertEmailState>("/api/settings/alert-email", {
-        method: "PUT",
-        body: { alertEmail: alertEmailDraft.trim() }
-      });
-      control.commit(() => {
-        applyAlertEmail(result.alertEmail);
-        setToast(result.alertEmail ? "Correos de alertas actualizados" : "Alertas operativas desactivadas");
-      });
-    });
-  }
-
-  async function updateEmailTemplates(scope: EmailTemplateScope) {
-    await runAction("email-templates", async (control) => {
-      // Cada botón anuncia un país y debe escribir solo ese país. El servidor fusiona el
-      // grupo enviado sobre lo que tiene guardado en ese instante; completar aquí el otro
-      // grupo con la copia cargada al abrir el panel revertiría lo que otro propietario
-      // guardó mientras tanto.
-      const baseline = cloneEmailTemplates(emailTemplates?.templates ?? {});
-      const requestDraft = cloneEmailTemplates(emailTemplateDraft);
-      const submittedTemplates = scopedEmailTemplates(emailTemplates, requestDraft, scope);
-      const result = await accountApi<{ emailTemplates: EmailTemplateSettings }>("/api/settings/email-templates", {
-        method: "PUT",
-        body: { scope, templates: submittedTemplates }
-      });
-      control.commit(() => {
-        setEmailTemplates(result.emailTemplates);
-        setEmailTemplateDraft((current) => reconcileEmailTemplateDraft(
-          current,
-          requestDraft,
-          result.emailTemplates.templates,
-          baseline,
-          Object.keys(submittedTemplates)
-        ));
-        setToast(scope === "US_STRIPE"
-          ? "Plantillas de EE. UU. actualizadas"
-          : "Plantillas de El Salvador actualizadas");
-      });
-    });
-  }
-
-  async function updateEmailSender() {
-    await runAction("email-sender", async (control) => {
-      const result = await accountApi<{ emailSender: EmailSenderState }>("/api/settings/email-sender", {
-        method: "PUT",
-        body: {
-          senderName: emailSenderDraft,
-          replyToAddress: emailReplyToDraft
-        }
-      });
-      control.commit(() => {
-        applyEmailSender(result.emailSender);
-        setToast("Configuración del remitente actualizada");
-      });
-    });
-  }
-
-  async function updateWompiNotifications() {
-    await runAction("wompi-notifications", async (control) => {
-      const result = await accountApi<{ wompiNotifications: WompiNotificationSettings }>(
-        "/api/settings/wompi-notifications",
-        {
-          method: "PUT",
-          body: wompiNotificationsDraft
-        }
-      );
-      control.commit(() => {
-        setWompiNotificationsDraft(result.wompiNotifications);
-        setToast("Notificaciones de Wompi actualizadas");
-      });
-    });
-  }
-
-  async function bootstrapCredentialWriter(cloudflareToken: string): Promise<boolean> {
-    setBusy("credential-writer");
-    try {
-      const result = await accountApi<{ updated: string[]; credentials: CredentialStatus }>("/api/credentials/writer-token", {
-        method: "POST",
-        body: { token: cloudflareToken }
-      });
-      setCredentials(result.credentials);
-      setToast("Guardado de credenciales habilitado");
-      return true;
-    } catch (error) {
-      handleApiFailure(error);
-      return false;
-    } finally {
-      if (accountStateGuardRef.current.isCurrent(renderAccountStateVersion)) setBusy("");
-    }
-  }
-
   async function runAction(
     name: string,
     action: (control: RunActionControl) => Promise<void>,
@@ -2787,15 +1495,12 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   ) {
     const ownershipDomain = name.startsWith("certificates-") || name.startsWith("stripe-statements-")
       ? "annual-report"
-      : name.startsWith("stripe-")
-        ? "stripe-settings"
       : name === "export-csv" || name === "export-xlsx"
         ? "f960-export"
         : name;
     const actionToken = Symbol(name);
     runActionOwnersRef.current.set(ownershipDomain, actionToken);
     runActionBusyNamesRef.current.set(ownershipDomain, name);
-    setActionBusyDomains((current) => new Set(current).add(ownershipDomain));
     const isOwner = () => (
       accountStateGuardRef.current.isCurrent(renderAccountStateVersion)
       && runActionOwnersRef.current.get(ownershipDomain) === actionToken
@@ -2828,11 +1533,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       ) {
         runActionOwnersRef.current.delete(ownershipDomain);
         runActionBusyNamesRef.current.delete(ownershipDomain);
-        setActionBusyDomains((current) => {
-          const next = new Set(current);
-          next.delete(ownershipDomain);
-          return next;
-        });
         if (ownershipDomain === "annual-report") {
           setAnnualReportAction("");
         }
@@ -2840,26 +1540,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       if (accountStateGuardRef.current.isCurrent(renderAccountStateVersion)) {
         setBusy(Array.from(runActionBusyNamesRef.current.values()).at(-1) ?? "");
       }
-    }
-  }
-
-  // Appends the next audit page (keyset cursor); the text filter keeps operating
-  // over everything loaded so far.
-  async function loadMoreAudit() {
-    if (!auditCursor || auditLoadingMore) {
-      return;
-    }
-    setAuditLoadingMore(true);
-    try {
-      const pageResult = await accountApi<{ audit: AuditRow[]; nextCursor: string | null }>(
-        `/api/audit?limit=50&cursor=${encodeURIComponent(auditCursor)}`
-      );
-      setAudit((current) => [...current, ...pageResult.audit]);
-      setAuditCursor(pageResult.nextCursor);
-    } catch (err) {
-      handleApiFailure(err);
-    } finally {
-      if (accountStateGuardRef.current.isCurrent(renderAccountStateVersion)) setAuditLoadingMore(false);
     }
   }
 
@@ -3035,7 +1715,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
                     <option value="INVALIDATED">Invalidados</option>
                   </select>
                 )}
-                <button className="icon-button" onClick={() => void refresh()} title="Actualizar">
+                <button className="icon-button" onClick={() => void refresh().catch(handleApiFailure)} title="Actualizar">
                   <RefreshCw size={17} />
                 </button>
               </div>
@@ -3121,68 +1801,16 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           <ContingencyPanel />
         )}
 
-        {view === "audit" && (
-          <section className="single-panel">
-            <div className="toolbar">
-              <label className="search">
-                <Search size={16} />
-                <input
-                  placeholder="Filtrar por acción, documento o usuario"
-                  value={auditQuery}
-                  onChange={(event) => setAuditQuery(event.target.value)}
-                  aria-label="Filtrar auditoría"
-                />
-              </label>
-              <button onClick={() => void refresh()}>
-                <RefreshCw size={16} />
-                Actualizar
-              </button>
-            </div>
-            <AuditTable rows={filterAuditEntries(audit, auditQuery)} />
-            <div className="audit-pagination">
-              <small>
-                {auditQuery.trim()
-                  ? `${filterAuditEntries(audit, auditQuery).length} de ${audit.length} registros cargados coinciden con el filtro.`
-                  : `${audit.length} registros cargados.`}
-              </small>
-              {auditCursor && (
-                <button type="button" disabled={auditLoadingMore} onClick={() => void loadMoreAudit()}>
-                  {auditLoadingMore ? "Cargando…" : "Cargar más"}
-                </button>
-              )}
-            </div>
-          </section>
-        )}
+        <AuditSection active={view === "audit"} request={accountRequest} onError={handleApiFailure} />
 
-        {view === "analytics" && (
-          <AnalyticsView
-            analytics={analytics}
-            loading={analyticsLoading}
-            environment={analyticsEnvironment ?? "00"}
-            activeEnvironment={emissionEnvironment?.environment ?? null}
-            attention={analyticsAttention}
-            onOpenFailures={() => changeView("failures")}
-            presets={analyticsPresets}
-            presetId={analyticsPresetId}
-            from={analyticsRange.from}
-            to={analyticsRange.to}
-            giftFilter={analyticsGiftFilter}
-            onEnvironmentChange={setAnalyticsEnvironment}
-            onPresetChange={(presetId) => {
-              setAnalyticsPresetId(presetId);
-              // Seed the custom inputs from the chosen preset so switching to
-              // "Personalizado" starts from the last-selected bounds, not stale ones.
-              const preset = analyticsPresets.find((candidate) => candidate.id === presetId);
-              if (preset) {
-                setAnalyticsFrom(preset.from);
-                setAnalyticsTo(preset.to);
-              }
-            }}
-            onFromChange={setAnalyticsFrom}
-            onToChange={setAnalyticsTo}
-            onGiftFilterChange={setAnalyticsGiftFilter}
-          />
-        )}
+        <AnalyticsSection
+          active={view === "analytics"}
+          request={accountRequest}
+          now={now}
+          activeEnvironment={emissionEnvironment?.environment ?? null}
+          onError={handleApiFailure}
+          onOpenFailures={() => changeView("failures")}
+        />
 
         {view === "donations" && can(user, "ADMIN") && (
           <DonationsView
@@ -3248,38 +1876,30 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
               onDownload={downloadF960}
             />
             <AnnualCertificatePanel
-              year={certificateYear}
+              {...annualRuns.view.salvadoran}
               yearOptions={certificateYearOptions()}
-              preview={certificatePreview}
               loadFailed={exportsLoadFailed}
-              search={certificateSearch}
               busy={annualReportBusy}
               rowBusy={annualReportAction}
-              bulkTraversalStarted={bulkTraversalStarted}
-              bulkHasMore={bulkHasMore}
-              onYearChange={changeCertificateYear}
-              onSearchChange={changeCertificateSearch}
-              onSend={sendAnnualCertificates}
-              onSendDonor={sendDonorCertificate}
-              onLoadMore={loadMoreCertificatePreview}
-              onResetBulk={startNewCertificateTraversal}
+              onYearChange={annualRuns.salvadoran.changeYear}
+              onSearchChange={annualRuns.salvadoran.changeSearch}
+              onSend={annualRuns.salvadoran.sendBatch}
+              onSendDonor={annualRuns.salvadoran.sendDonor}
+              onLoadMore={annualRuns.salvadoran.loadMore}
+              onResetBulk={annualRuns.salvadoran.restartBatches}
             />
             <StripeAnnualStatementPanel
-              year={stripeStatementYear}
+              {...annualRuns.view.unitedStates}
               yearOptions={certificateYearOptions()}
-              preview={stripeStatementPreview}
               loadFailed={exportsLoadFailed}
-              search={stripeStatementSearch}
               busy={annualReportBusy}
               rowBusy={annualReportAction}
-              bulkTraversalStarted={stripeStatementBulkTraversalStarted}
-              bulkHasMore={stripeStatementBulkHasMore}
-              onYearChange={changeStripeStatementYear}
-              onSearchChange={changeStripeStatementSearch}
-              onSend={sendStripeAnnualStatements}
-              onSendDonor={sendStripeStatementDonor}
-              onLoadMore={loadMoreStripeStatementPreview}
-              onResetBulk={startNewStripeStatementTraversal}
+              onYearChange={annualRuns.unitedStates.changeYear}
+              onSearchChange={annualRuns.unitedStates.changeSearch}
+              onSend={annualRuns.unitedStates.sendBatch}
+              onSendDonor={annualRuns.unitedStates.sendDonor}
+              onLoadMore={annualRuns.unitedStates.loadMore}
+              onResetBulk={annualRuns.unitedStates.restartBatches}
             />
             <ContactsExportPanel
               environment={emissionEnvironment?.environment ?? null}
@@ -3320,92 +1940,19 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           </>
         )}
 
-        {view === "credentials" && can(user, "OWNER") && (
-          <CredentialsPanel
-            status={credentials}
-            stripeSettings={stripeSettings}
-            stripeRotationStatusStale={stripeRotationStatusStale}
-            stripeAcknowledgmentReconciliation={stripeAcknowledgmentReconciliation}
-            emissionEnvironment={emissionEnvironment}
-            emailTemplates={emailTemplates}
-            emailTemplateDraft={emailTemplateDraft}
-            emailSender={emailSender}
-            emailSenderDraft={emailSenderDraft}
-            emailReplyToDraft={emailReplyToDraft}
-            wompiNotificationsDraft={wompiNotificationsDraft}
-            alertEmailDraft={alertEmailDraft}
-            branding={branding}
+        {can(user, "OWNER") && (
+          <CredentialsSection
+            active={view === "credentials"}
             request={accountRequest}
-            input={credentialInput}
-            busy={actionBusyDomains.has("credentials")}
-            emissionBusy={actionBusyDomains.has("emission-environment")}
-            templateBusy={actionBusyDomains.has("email-templates")}
-            emailSenderBusy={actionBusyDomains.has("email-sender")}
-            wompiNotificationsBusy={actionBusyDomains.has("wompi-notifications")}
-            alertEmailBusy={actionBusyDomains.has("alert-email")}
-            writerBusy={busy === "credential-writer"}
-            stripeBusy={actionBusyDomains.has("stripe-settings")}
-            onChange={setCredentialInput}
-            onSubmit={updateCredentials}
-            onStripeSubmit={updateStripeCredentials}
-            onStripeWebhookStage={stageStripeWebhookSecret}
-            onStripeWebhookPromote={promoteStripeWebhookSecret}
-            onStripeWebhookCancel={cancelStripeWebhookSecret}
-            onStripeAcknowledgmentReconcile={reconcileStripeAcknowledgment}
-            onEmailTemplateChange={(type, patch) => {
-              setEmailTemplateDraft((current) => ({
-                ...current,
-                [type]: {
-                  subject: current[type]?.subject ?? "",
-                  body: current[type]?.body ?? "",
-                  ...patch
-                }
-              }));
-            }}
-            onEmailTemplateSubmit={updateEmailTemplates}
-            onEmailSenderChange={setEmailSenderDraft}
-            onEmailReplyToChange={setEmailReplyToDraft}
-            onEmailSenderSubmit={updateEmailSender}
-            onWompiNotificationsChange={setWompiNotificationsDraft}
-            onWompiNotificationsSubmit={updateWompiNotifications}
-            onEmissionEnvironmentChange={updateEmissionEnvironment}
-            onAlertEmailChange={setAlertEmailDraft}
-            onAlertEmailSubmit={updateAlertEmail}
-            onBrandingSave={(next) => {
+            emissionEnvironment={emissionEnvironment}
+            branding={branding}
+            onEmissionEnvironment={setEmissionEnvironment}
+            onBranding={(next) => {
               applyBranding(next);
               setBranding(next);
-              void accountApi<{ emailSender: EmailSenderState }>("/api/settings/email-sender")
-                .then((emailSenderResult) => {
-                  applyEmailSender(emailSenderResult.emailSender);
-                })
-                .catch((error) => {
-                  if (!(error instanceof StaleAccountStateError)) handleApiFailure(error);
-                });
             }}
-            onBootstrapWriter={bootstrapCredentialWriter}
-            runAccountOperation={runAccountOperation}
-            onRefresh={async () => {
-              const [credentialResult, stripeRefresh, acknowledgmentResult, environmentResult, emailTemplateResult, emailSenderResult, wompiNotificationResult, alertEmailResult] = await Promise.all([
-                accountApi<{ credentials: CredentialStatus }>("/api/credentials"),
-                fetchStripeSettings(),
-                accountApi<{ acknowledgments: StripeAcknowledgmentReconciliationItem[] }>("/api/settings/stripe/acknowledgments"),
-                accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment"),
-                accountApi<{ emailTemplates: EmailTemplateSettings }>("/api/settings/email-templates"),
-                accountApi<{ emailSender: EmailSenderState }>("/api/settings/email-sender"),
-                accountApi<{ wompiNotifications: WompiNotificationSettings }>("/api/settings/wompi-notifications"),
-                accountApi<AlertEmailState>("/api/settings/alert-email")
-              ]);
-              setCredentials(credentialResult.credentials);
-              if (stripeRefresh && applyStripeSettingsRefresh(stripeRefresh)) {
-                setStripeRotationStatusStale(false);
-              }
-              setStripeAcknowledgmentReconciliation(acknowledgmentResult.acknowledgments);
-              setEmissionEnvironment(environmentResult.emissionEnvironment);
-              applyEmailTemplates(emailTemplateResult.emailTemplates);
-              applyEmailSender(emailSenderResult.emailSender);
-              setWompiNotificationsDraft(wompiNotificationResult.wompiNotifications);
-              applyAlertEmail(alertEmailResult.alertEmail);
-            }}
+            onNotice={setToast}
+            onError={handleApiFailure}
           />
         )}
       </main>
@@ -4137,81 +2684,6 @@ function AuthScreen({
   );
 }
 
-function AuditTable({ rows }: { rows: AuditRow[] }) {
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  return (
-    <div className="table-scroll">
-      <table>
-        <thead><tr><th></th><th>Usuario</th><th>Acción</th><th>Entidad</th><th>Resumen</th><th>IP</th><th className="numeric">Fecha</th></tr></thead>
-        <tbody>
-          {rows.map((row) => {
-            const context = parseAuditContext(row.actor_context);
-            const hasDetail = Boolean(context || row.actor_ip);
-            const expanded = expandedId === row.id;
-            return (
-              <Fragment key={row.id}>
-                <tr className={hasDetail ? "audit-row audit-row-expandable" : "audit-row"}>
-                  <td className="audit-expand-cell">
-                    {hasDetail && (
-                      <button
-                        type="button"
-                        className={expanded ? "audit-expand-toggle expanded" : "audit-expand-toggle"}
-                        aria-label={expanded ? "Ocultar contexto" : "Ver contexto"}
-                        aria-expanded={expanded}
-                        onClick={() => setExpandedId(expanded ? null : row.id)}
-                      >
-                        <ChevronDown size={16} />
-                      </button>
-                    )}
-                  </td>
-                  <td className="audit-actor" title={row.actor_email ?? undefined}>{auditActorLabel(row)}</td>
-                  <td>{auditActionLabel(row.action)}</td>
-                  <td>{entityLabel(row.entity_type)}</td>
-                  <td>{auditSummaryLabel(row.summary)}</td>
-                  <td className="audit-ip">{row.actor_ip ?? "—"}</td>
-                  <td className="numeric">{formatElSalvadorDateTime(row.created_at)}</td>
-                </tr>
-                {expanded && hasDetail && (
-                  <tr className="audit-detail-row">
-                    <td></td>
-                    <td colSpan={6}>
-                      <AuditContextDetail ip={row.actor_ip ?? null} context={context} />
-                    </td>
-                  </tr>
-                )}
-              </Fragment>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function AuditContextDetail({ ip, context }: { ip: string | null; context: ReturnType<typeof parseAuditContext> }) {
-  const location = auditLocationLabel(context);
-  const protocol = auditProtocolLabel(context);
-  const items: Array<{ label: string; value: string; title?: string }> = [];
-  if (ip) items.push({ label: AUDIT_CONTEXT_LABELS.ip, value: ip });
-  if (location) items.push({ label: AUDIT_CONTEXT_LABELS.location, value: location });
-  if (context?.asOrganization) items.push({ label: AUDIT_CONTEXT_LABELS.isp, value: context.asOrganization });
-  if (context?.userAgent) items.push({ label: AUDIT_CONTEXT_LABELS.browser, value: context.userAgent, title: context.userAgent });
-  if (protocol) items.push({ label: AUDIT_CONTEXT_LABELS.protocol, value: protocol });
-  if (items.length === 0) {
-    return <span className="audit-detail-empty">Sin contexto registrado.</span>;
-  }
-  return (
-    <dl className="audit-context-grid">
-      {items.map((item) => (
-        <div key={item.label} className="audit-context-item">
-          <dt>{item.label}</dt>
-          <dd className="audit-context-value" title={item.title}>{item.value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 function UserTable({ users, selectedId, onSelect }: { users: User[]; selectedId: string | null; onSelect: (user: User) => void }) {
   return (
     <div className="table-scroll">
@@ -4448,6 +2920,10 @@ export function StatusPill({ status }: { status: string }) {
   return <span className={`status ${status.toLowerCase()}`}>{statusLabel(status).toUpperCase()}</span>;
 }
 
+export function retryToast(result: { deferred?: boolean }): string {
+  return result.deferred ? "Hacienda no está disponible; el sistema seguirá intentando" : "Reintento ejecutado";
+}
+
 function invalidationToast(result: { accepted?: boolean; result?: { estado?: string }; emailSent?: boolean; emailError?: string }): string {
   if (result.accepted) {
     if (result.emailSent) {
@@ -4461,29 +2937,28 @@ function invalidationToast(result: { accepted?: boolean; result?: { estado?: str
   return "Invalidación enviada al Ministerio de Hacienda";
 }
 
-export function isRetryableDocument(document: Pick<DteDocument, "status" | "transmission_deferred_at" | "fiscal_operation_claim_id">): boolean {
-  if (document.fiscal_operation_claim_id) {
-    return false;
-  }
-  // Espejo del worker: un CDE diferido (SIGNED + transmission_deferred_at) no se
-  // reintenta manualmente — el cron de 15 minutos es el dueño del reintento. Un
-  // SIGNED plano (sin marcador) sigue siendo reintetable.
-  if (document.status === "SIGNED" && document.transmission_deferred_at) {
-    return false;
-  }
-  return ["SIGNED", "FAILED", "CONTINGENCY_PENDING"].includes(document.status);
-}
-
 export function isCorrectionReconciliationDocument(
   document: Pick<DteDocument, "status" | "fiscal_operation_claim_id">
 ): boolean {
-  const isCorrectionOwned =
-    document.fiscal_operation_claim_id?.startsWith("fiscal_correction_") === true;
+  // The correction of a payment, or of a rejected CDE. Neither says whether it was sent to MH.
+  const isCorrectionOwned = ["fiscal_correction_", "fiscal_claim_"]
+    .some((prefix) => document.fiscal_operation_claim_id?.startsWith(prefix));
   return isCorrectionOwned && (
     document.status === "PENDING"
     || document.status === "SIGNED"
     || document.status === "CONTINGENCY_PENDING"
   );
+}
+
+// Only an old claim brings a SIGNED CDE to Fallos. This one is of an ordinary dispatch, taken just
+// before the CDE is sent: MH may have it, and no result was stored.
+export function isTransmissionReconciliationDocument(
+  document: Pick<DteDocument, "status" | "fiscal_operation_claim_id" | "fiscal_operation_kind">
+): boolean {
+  return document.status === "SIGNED"
+    && Boolean(document.fiscal_operation_claim_id)
+    && document.fiscal_operation_kind === "TRANSMISSION"
+    && !isCorrectionReconciliationDocument(document);
 }
 
 function fiscalCorrectionTargetKey(target: FiscalCorrectionTarget): string {
@@ -5144,32 +3619,6 @@ export interface IssuerConfigFormInput {
   responsableTipoEstablecimiento: string;
 }
 
-export interface CredentialFormInput {
-  environment: "test" | "production";
-  mhUser: string;
-  mhPassword: string;
-  certificateXml: string;
-  certificateFileName: string;
-  certificatePassword: string;
-  emisorConfigJson: string;
-  wompiSecret: string;
-  emailApiKey: string;
-  emailFrom: string;
-  stripeRestrictedKey: string;
-  stripePublishableKey: string;
-  stripeWebhookSecretNext: string;
-  stripePaymentMethodConfigurationId: string;
-  stripeBillingPortalConfigurationId: string;
-  stripeLegalName: string;
-  stripeEin: string;
-  stripeTimeZone: string;
-  stripeOrganizationPhone: string;
-  stripeOrganizationWebsite: string;
-  stripeOrganizationMailingAddress: string;
-  stripeSignerName: string;
-  stripeSignerTitle: string;
-}
-
 export interface F960Preview {
   rows: F960PreviewRow[];
   rowCount: number;
@@ -5194,17 +3643,6 @@ export interface AnnualCertificatePreview {
   nextCursor: string | null;
 }
 
-interface AnnualCertificateSendResult {
-  year: number;
-  mode: "bulk" | "single";
-  processed: number;
-  sent: number;
-  skipped: number;
-  failed: number;
-  hasMore: boolean;
-  nextCursor: string | null;
-}
-
 export interface F960PreviewRow {
   nit: string;
   nombre: string;
@@ -5220,115 +3658,3 @@ export interface F960PreviewRow {
   correo: string;
 }
 
-function emptyCredentialInput(environment: CredentialFormInput["environment"]): CredentialFormInput {
-  return {
-    environment,
-    mhUser: "",
-    mhPassword: "",
-    certificateXml: "",
-    certificateFileName: "",
-    certificatePassword: "",
-    emisorConfigJson: "",
-    wompiSecret: "",
-    emailApiKey: "",
-    emailFrom: "",
-    ...emptyStripeCredentialInput()
-  };
-}
-
-function emptyStripeCredentialInput(): Pick<
-  CredentialFormInput,
-  | "stripeRestrictedKey"
-  | "stripePublishableKey"
-  | "stripeWebhookSecretNext"
-  | "stripePaymentMethodConfigurationId"
-  | "stripeBillingPortalConfigurationId"
-  | "stripeLegalName"
-  | "stripeEin"
-  | "stripeTimeZone"
-  | "stripeOrganizationPhone"
-  | "stripeOrganizationWebsite"
-  | "stripeOrganizationMailingAddress"
-  | "stripeSignerName"
-  | "stripeSignerTitle"
-> {
-  return {
-    ...emptyStripeWriteOnlyInput(),
-    ...stripeOrganizationCredentialInput()
-  };
-}
-
-function emptyStripeWriteOnlyInput(): Pick<
-  CredentialFormInput,
-  | "stripeRestrictedKey"
-  | "stripePublishableKey"
-  | "stripeWebhookSecretNext"
-  | "stripePaymentMethodConfigurationId"
-  | "stripeBillingPortalConfigurationId"
-> {
-  return {
-    stripeRestrictedKey: "",
-    stripePublishableKey: "",
-    stripeWebhookSecretNext: "",
-    stripePaymentMethodConfigurationId: "",
-    stripeBillingPortalConfigurationId: ""
-  };
-}
-
-// Los ocho campos de la organización de Stripe se precargan del servidor. Un reinicio
-// ajeno a Stripe debe conservar cualquier edición local para que el parche posterior
-// pueda compararla con la última línea base aceptada del servidor.
-function preservedStripeOrganizationInput(
-  current: CredentialFormInput
-): ReturnType<typeof stripeOrganizationCredentialInput> {
-  return {
-    stripeLegalName: current.stripeLegalName,
-    stripeEin: current.stripeEin,
-    stripeTimeZone: current.stripeTimeZone,
-    stripeOrganizationPhone: current.stripeOrganizationPhone,
-    stripeOrganizationWebsite: current.stripeOrganizationWebsite,
-    stripeOrganizationMailingAddress: current.stripeOrganizationMailingAddress,
-    stripeSignerName: current.stripeSignerName,
-    stripeSignerTitle: current.stripeSignerTitle
-  };
-}
-
-function stripeOrganizationFromCredentialInput(
-  input: CredentialFormInput
-): StripeOrganizationConfiguration {
-  return {
-    legalName: input.stripeLegalName,
-    ein: input.stripeEin,
-    timeZone: input.stripeTimeZone,
-    organizationPhone: input.stripeOrganizationPhone,
-    organizationWebsite: input.stripeOrganizationWebsite,
-    organizationMailingAddress: input.stripeOrganizationMailingAddress,
-    signerName: input.stripeSignerName,
-    signerTitle: input.stripeSignerTitle
-  };
-}
-
-function stripeOrganizationCredentialInput(
-  configuration?: StripeSettingsState["configuration"]
-): Pick<
-  CredentialFormInput,
-  | "stripeLegalName"
-  | "stripeEin"
-  | "stripeTimeZone"
-  | "stripeOrganizationPhone"
-  | "stripeOrganizationWebsite"
-  | "stripeOrganizationMailingAddress"
-  | "stripeSignerName"
-  | "stripeSignerTitle"
-> {
-  return {
-    stripeLegalName: configuration?.legalName ?? "",
-    stripeEin: configuration?.ein ?? "",
-    stripeTimeZone: configuration?.timeZone ?? "",
-    stripeOrganizationPhone: configuration?.organizationPhone ?? "",
-    stripeOrganizationWebsite: configuration?.organizationWebsite ?? "",
-    stripeOrganizationMailingAddress: configuration?.organizationMailingAddress ?? "",
-    stripeSignerName: configuration?.signerName ?? "",
-    stripeSignerTitle: configuration?.signerTitle ?? ""
-  };
-}

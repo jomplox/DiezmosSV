@@ -1355,6 +1355,79 @@ test("a late refusal from the El Salvador door does not mark the amount on the E
   await expect(page.getByText(message)).toHaveCount(0);
 });
 
+test("the EE. UU. door says when a gift cannot be confirmed and offers a new start only once it is safe", async ({ page }) => {
+  const requestIds: unknown[] = [];
+  const pending = {
+    status: 409,
+    body: {
+      error: "stripe_checkout_indeterminate",
+      message: "Su entrega sigue pendiente de confirmación. Inténtelo de nuevo en un momento."
+    }
+  };
+  const failed = {
+    status: 502,
+    body: { error: "stripe_checkout_failed", message: "No pudimos preparar su entrega con Stripe. Inténtelo de nuevo." }
+  };
+  const notOpened = {
+    status: 409,
+    body: {
+      error: "stripe_checkout_not_opened",
+      message: "Su entrega no llegó a iniciarse y no se ha recibido nada. Puede comenzar de nuevo."
+    }
+  };
+  const opened = {
+    status: 201,
+    body: {
+      sessionId: "cs_test_browser_fixture",
+      clientSecret: "cs_test_browser_fixture_secret_mock",
+      publishableKey: "pk_test_mock",
+      mock: true
+    }
+  };
+  // The third answer in a row is what changes the words; another answer starts the count again.
+  const answers = [pending, pending, failed, pending, pending, pending, pending, notOpened, opened];
+  await page.route("**/api/donations/stripe/checkout", async (route) => {
+    const { status, body } = answers[requestIds.length];
+    requestIds.push((route.request().postDataJSON() as { requestId: unknown }).requestId);
+    await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  });
+  await page.goto("/donar");
+  await page.getByRole("button", { name: "EE. UU." }).click();
+  await page.getByRole("button", { name: "$100", exact: true }).click();
+  await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+
+  const alert = page.getByRole("alert");
+  const retry = page.getByRole("button", { name: "Intentar de nuevo" });
+  const startAgain = page.getByRole("button", { name: "Comenzar de nuevo" });
+  const answered = async (count: number, message: string) => {
+    await expect.poll(() => requestIds.length).toBe(count);
+    await expect(alert).toHaveText(message);
+  };
+  const unconfirmed = "No pudimos confirmar su entrega. Hasta donde sabemos, no se ha recibido nada. "
+    + "Espere unos minutos e inténtelo de nuevo.";
+
+  for (const [index, message] of [
+    pending.body.message, pending.body.message, failed.body.message,
+    pending.body.message, pending.body.message, unconfirmed, unconfirmed
+  ].entries()) {
+    await answered(index + 1, message);
+    // Nobody has ruled a session out yet, so a new start is not offered.
+    await expect(startAgain).toHaveCount(0);
+    await retry.click();
+  }
+
+  await answered(8, notOpened.body.message);
+  await expect(retry).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Diezmos y Ofrendas" })).toBeVisible();
+  await startAgain.click();
+  await expect(page.getByRole("heading", { name: "Formulario seguro alojado por Stripe" })).toBeVisible();
+
+  // Every retry repeats the same request. Only the new start is another one.
+  expect(new Set(requestIds.slice(0, 8)).size).toBe(1);
+  expect(requestIds).toHaveLength(9);
+  expect(requestIds[8]).not.toBe(requestIds[0]);
+});
+
 test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", async ({ page }) => {
   const checkoutBodies: Array<Record<string, unknown>> = [];
   const givebutterRequests: string[] = [];

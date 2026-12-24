@@ -6,7 +6,7 @@ import { EmailService } from "../../src/worker/services/email";
 import { deliverNextStripeAcknowledgment } from "../../src/worker/services/stripeAcknowledgment";
 import { Repository } from "../../src/worker/storage/repository";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -34,8 +34,7 @@ describe("Monthly receipt manage link", () => {
     database = migratedDatabase();
     repo = new Repository(sqliteD1(database));
     workerEnv = {
-      ...env(new InMemoryD1()),
-      DB: sqliteD1(database),
+      ...env(sqliteD1(database)),
       APP_ENV: "local",
       APP_ORIGIN: origin,
       STRIPE_MOCK_MODE: "1"
@@ -197,7 +196,7 @@ describe("Monthly receipt manage link", () => {
   });
 
   it("serves the manage page on the canonical origin, also during a shutdown, never framed", async () => {
-    const productionEnv = env(new InMemoryD1(), {
+    const productionEnv = env(sqliteD1(database), {
       APP_ENV: "production",
       APP_ORIGIN: "https://donations.example.invalid",
       DONATION_INTAKE_DISABLED: "true",

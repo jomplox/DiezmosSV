@@ -2,7 +2,6 @@ import { cdeInvalidationDeadline, formatElSalvadorDateTime, isWithinDeadline } f
 import type { DteDocument } from "./types";
 
 export interface InvalidationWindowInfo {
-  canInvalidate: boolean;
   deadlineIso: string | null;
   deadlineLabel: string | null;
   title: string;
@@ -13,7 +12,6 @@ export interface InvalidationWindowInfo {
 export function invalidationWindowInfo(document: DteDocument, reference: Date = new Date()): InvalidationWindowInfo {
   if (document.status === "INVALIDATED") {
     return {
-      canInvalidate: false,
       deadlineIso: null,
       deadlineLabel: null,
       title: "CDE invalidado",
@@ -24,7 +22,6 @@ export function invalidationWindowInfo(document: DteDocument, reference: Date = 
 
   if (document.status !== "ACCEPTED" || !document.sello_recibido || !document.accepted_at) {
     return {
-      canInvalidate: false,
       deadlineIso: null,
       deadlineLabel: null,
       title: "Ventana de invalidación CDE",
@@ -37,7 +34,6 @@ export function invalidationWindowInfo(document: DteDocument, reference: Date = 
   const deadlineLabel = formatElSalvadorDateTime(deadlineIso);
   if (!isWithinDeadline(deadlineIso, reference)) {
     return {
-      canInvalidate: false,
       deadlineIso,
       deadlineLabel,
       title: "Ventana de invalidación CDE",
@@ -48,7 +44,6 @@ export function invalidationWindowInfo(document: DteDocument, reference: Date = 
 
   const remainingMs = Math.max(0, new Date(deadlineIso).getTime() - reference.getTime());
   return {
-    canInvalidate: true,
     deadlineIso,
     deadlineLabel,
     title: "Ventana de invalidación CDE",

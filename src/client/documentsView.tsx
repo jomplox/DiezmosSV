@@ -28,6 +28,14 @@ import {
   isCorrectablePreCdeFailure,
   isReviewRequiredPreCdeFailure
 } from "./fiscalCorrectionDialog";
+import {
+  invalidateRefusal,
+  resendRefusal,
+  retryRefusal,
+  type InvalidateRefusal,
+  type ResendRefusal,
+  type RetryRefusal
+} from "../shared/documentActions";
 import { formatElSalvadorDate, formatElSalvadorDateTime } from "../shared/legalWindows";
 import { formatCents } from "../shared/money";
 import {
@@ -35,12 +43,23 @@ import {
   type FiscalCorrectionTarget,
   formatDateTime,
   isCorrectionReconciliationDocument,
-  isRetryableDocument,
+  isTransmissionReconciliationDocument,
   receiptEmailFailureGuidance,
   shortCode,
   StatusPill,
   useDialogDismiss
 } from "./App";
+
+// Why a button is disabled. The legal window's box explains the last two, and a rejected CDE
+// shows its correction in place of the retry.
+const REFUSAL_HINTS: Record<ResendRefusal | RetryRefusal | InvalidateRefusal, string | undefined> = {
+  fiscal_outcome_pending_reconciliation: "Requiere conciliación fiscal",
+  document_finalization_pending: "Finalización local en curso",
+  document_not_retryable: "Disponible solo para DTE con fallos o contingencia",
+  document_correction_required: undefined,
+  document_not_accepted: undefined,
+  outside_legal_window: undefined
+};
 
 export function PreCdeFailuresPanel({
   items,
@@ -139,9 +158,10 @@ export function Stats({
         document.receipt_email_requires_review === 1
       )
   ).length;
+  const noticeAttentionCount = documents.filter((document) => document.invalidation_notice_review).length;
   const failureAttentionCount = onlyFailed
     ? documents.length + preCdeFailureCount
-    : (counts.FAILED ?? 0) + (counts.REJECTED ?? 0) + receiptAttentionCount + preCdeFailureCount;
+    : (counts.FAILED ?? 0) + (counts.REJECTED ?? 0) + receiptAttentionCount + noticeAttentionCount + preCdeFailureCount;
   const fallidos = <Metric label="Fallos y rechazos" value={failureAttentionCount} tone="bad" />;
   if (onlyFailed) {
     return (
@@ -225,8 +245,14 @@ export function DocumentTable({
                         : "Correo fallido"}
                     </span>
                   )}
+                  {document.invalidation_notice_review && (
+                    <span className="receipt-email-failure">Aviso por revisar</span>
+                  )}
                   {showCorrectionAttention && isCorrectionReconciliationDocument(document) && (
                     <span className="receipt-email-failure">Corrección por conciliar</span>
+                  )}
+                  {showCorrectionAttention && isTransmissionReconciliationDocument(document) && (
+                    <span className="receipt-email-failure">Resultado por conciliar</span>
                   )}
                 </span>
               </td>
@@ -277,6 +303,12 @@ export function StackedCell({ primary, secondary }: { primary: string; secondary
     </span>
   );
 }
+
+const INVALIDATION_NOTICE_GUIDANCE = {
+  UNKNOWN: "No se pudo confirmar si el aviso llegó al donante. Revise la entrega con el proveedor de correo antes de enviarlo otra vez.",
+  NOT_DELIVERED: "El aviso no pudo entregarse a ese correo. Avise al donante por otro medio.",
+  NOT_SENT: "El aviso no pudo enviarse en 24 horas y el sistema dejó de intentarlo. Envíelo una sola vez."
+};
 
 export function DetailPanel({
   selected,
@@ -334,7 +366,7 @@ export function DetailPanel({
   const activeCorrectionStatus =
     fiscalCorrectionData?.activeCorrection?.status ?? null;
   const postAcceptFinalizationPending = selected.status === "ACCEPTED" && !selected.post_accept_finalized_at;
-  const canRetry = isRetryableDocument(selected);
+  const refusals = { resend: resendRefusal(selected), retry: retryRefusal(selected), invalidate: invalidateRefusal(selected, now) };
   const LegalIcon = invalidationWindow.tone === "expired" || invalidationWindow.tone === "warning" ? AlertTriangle : CheckCircle2;
   return (
     <aside className="detail-panel">
@@ -403,6 +435,17 @@ export function DetailPanel({
           </div>
         </div>
       )}
+      {selected.invalidation_notice_review && (
+        <div className="legal-box expired" role="alert">
+          <AlertTriangle size={17} />
+          <div>
+            <strong>Aviso de invalidación pendiente de revisión</strong>
+            <span>{INVALIDATION_NOTICE_GUIDANCE[selected.invalidation_notice_review]}</span>
+            <small>El sistema ya no lo enviará. Reenviar correo manda el comprobante, no este aviso.</small>
+            <small>Esta señal se quita cuando soporte registra el aviso como enviado.</small>
+          </div>
+        </div>
+      )}
       {emailAttention && (
         <div className="legal-box expired" role="alert">
           <AlertTriangle size={17} />
@@ -429,8 +472,7 @@ export function DetailPanel({
                 emailAttention.status !== "FAILED" ||
                 emailAttention.outcomeClass === null ||
                 emailAttention.outcomeClass === "UNKNOWN" ||
-                fiscalOutcomePending ||
-                postAcceptFinalizationPending ||
+                refusals.resend !== null ||
                 busy === "resend"
               }
               onClick={() => onAction("resend")}
@@ -485,7 +527,7 @@ export function DetailPanel({
       </div>
       <div className="actions">
         {!emailAttention && (
-          <button disabled={fiscalOutcomePending || postAcceptFinalizationPending || busy === "resend"} title={fiscalOutcomePending ? "Requiere conciliación fiscal" : postAcceptFinalizationPending ? "Finalización local en curso" : "Reenviar el comprobante al correo del donante"} onClick={() => onAction("resend")}><Mail size={16} />Reenviar correo</button>
+          <button disabled={refusals.resend !== null || busy === "resend"} title={refusals.resend ? REFUSAL_HINTS[refusals.resend] : "Reenviar el comprobante al correo del donante"} onClick={() => onAction("resend")}><Mail size={16} />Reenviar correo</button>
         )}
         {selected.status === "REJECTED" ? (
           <button
@@ -512,9 +554,9 @@ export function DetailPanel({
                 : "Corregir y reintentar"}
           </button>
         ) : (
-          <button disabled={!canRetry || busy === "retry"} title={fiscalOutcomePending ? "Requiere conciliación fiscal" : canRetry ? "Reintentar procesamiento" : "Disponible solo para DTE con fallos o contingencia"} onClick={() => onAction("retry")}><RotateCcw size={16} />Reintentar DTE</button>
+          <button disabled={refusals.retry !== null || busy === "retry"} title={refusals.retry ? REFUSAL_HINTS[refusals.retry] : "Reintentar procesamiento"} onClick={() => onAction("retry")}><RotateCcw size={16} />Reintentar DTE</button>
         )}
-        <button className="danger" disabled={fiscalOutcomePending || postAcceptFinalizationPending || !invalidationWindow.canInvalidate || busy === "invalidate"} title={fiscalOutcomePending ? "Requiere conciliación fiscal" : postAcceptFinalizationPending ? "Finalización local en curso" : undefined} onClick={() => onInvalidateRequest(selected.id)}><AlertTriangle size={16} />Invalidar</button>
+        <button className="danger" disabled={refusals.invalidate !== null || busy === "invalidate"} title={refusals.invalidate ? REFUSAL_HINTS[refusals.invalidate] : undefined} onClick={() => onInvalidateRequest(selected.id)}><AlertTriangle size={16} />Invalidar</button>
         <button disabled={busy === "download-pdf"} onClick={() => onDownload("pdf")}><Download size={16} />PDF</button>
         <button disabled={busy === "download-json"} onClick={() => onDownload("json")}><Download size={16} />JSON</button>
       </div>
@@ -572,6 +614,7 @@ export function InvalidationConfirmDialog({
   onConfirm: () => void;
 }) {
   const windowInfo = invalidationWindowInfo(document, now);
+  const refusal = invalidateRefusal(document, now);
   const formError = invalidationFormValidationMessage(form);
   const dialogRef = useRef<HTMLElement | null>(null);
   useDialogDismiss(dialogRef, onCancel, busy);
@@ -651,9 +694,9 @@ export function InvalidationConfirmDialog({
           <button onClick={onCancel} disabled={busy}>Cancelar</button>
           <button
             className="danger solid"
-            title={formError || undefined}
+            title={(refusal && REFUSAL_HINTS[refusal]) || formError || undefined}
             onClick={onConfirm}
-            disabled={busy || !windowInfo.canInvalidate || Boolean(formError)}
+            disabled={busy || refusal !== null || Boolean(formError)}
           >
             <AlertTriangle size={16} />
             {busy ? "Invalidando" : "Confirmar invalidación"}

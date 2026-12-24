@@ -297,6 +297,17 @@ describe("HTML email header logo", () => {
 
     expect(html).not.toContain("<img");
   });
+
+  // A historical contingency CDE is provisional here, though it is not deferred.
+  it.each([
+    ["a deferred CDE", { status: "SIGNED", transmission_deferred_at: "2026-07-01T15:00:00.000Z" }, true],
+    ["a contingency CDE", { status: "CONTINGENCY_PENDING" }, true],
+    ["a signed CDE", { status: "SIGNED" }, false],
+    ["a CDE accepted after being deferred", { status: "ACCEPTED", transmission_deferred_at: "2026-07-01T15:00:00.000Z" }, false]
+  ])("marks the e-mail of %s as provisional or not", (_case, state, provisional) => {
+    const html = dteEmailHtml(record(state), "Cuerpo", { organizationName: "Misión ExampleOrganization" });
+    expect(html.includes("COMPROBANTE TRANSITORIO")).toBe(provisional);
+  });
 });
 
 function record(overrides: Partial<DteDocumentRecord> = {}): DteDocumentRecord {

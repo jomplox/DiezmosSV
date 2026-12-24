@@ -87,7 +87,11 @@ import {
   type DonorDocumentType,
   type StripeGiftType
 } from "./donation";
-import { StripeDonationForm, type StripeCheckoutClientConfig } from "./stripeDonationForm";
+import {
+  StripeDonationForm,
+  StripeGiftNotOpenedError,
+  type StripeCheckoutClientConfig
+} from "./stripeDonationForm";
 import { catalogOptionLabel, userFacingErrorMessage } from "./displayText";
 import {
   donorBrandingRequestFailed,
@@ -266,6 +270,12 @@ type DonarStep = 1 | 2 | 3;
 // A desktop pointer gets the provider's page in a new tab (the PayPal pattern);
 // touch devices stay in one tab, where a second tab is easy to lose.
 const DONAR_PROVIDER_TAB_QUERY = "(hover: hover) and (pointer: fine)";
+
+// After this many unconfirmed answers in a row the donor is told plainly. It cannot say that
+// nothing was received, nor offer a new start: only the Worker can rule a session out.
+const STRIPE_UNCONFIRMED_ANSWER_LIMIT = 3;
+const STRIPE_UNCONFIRMED_MESSAGE =
+  "No pudimos confirmar su entrega. Hasta donde sabemos, no se ha recibido nada. Espere unos minutos e inténtelo de nuevo.";
 
 // n1co's checkout is embedded on Paso 3, and its cancelUrl brings the donor back to
 // this page inside that same frame. Only a frame of our own page counts: reading a
@@ -492,7 +502,7 @@ export function DonarPage() {
   // them separate makes the budget authoritative even when an error document fires load.
   const [givebutterFrameLoaded, setGivebutterFrameLoaded] = useState(false);
   const [givebutterFrameDelayed, setGivebutterFrameDelayed] = useState(false);
-  const stripeAttemptRef = useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const stripeAttemptRef = useRef<{ fingerprint: string; requestId: string; unconfirmedAnswers: number } | null>(null);
   const [stripeSessionAttempt, setStripeSessionAttempt] = useState<{
     fingerprint: string;
     sequence: number;
@@ -986,8 +996,9 @@ export function DonarPage() {
 
   // Initialize Stripe's hosted embedded form. The request identifier remains
   // stable across transport retries for the same amount/frequency/gift-type fingerprint;
-  // only server-proven terminal unavailability clears it. An indeterminate
-  // Session keeps the original identity so no fresh provider request can escape.
+  // only a server-proven end clears it: the gift is no longer available, or Stripe
+  // never opened it. An indeterminate Session keeps the original identity so no fresh
+  // provider request can escape, however often it is repeated.
   function stripeFingerprint(): string {
     const amountCents = Math.round(Number.parseFloat(form.amount.trim()) * 100);
     return `${monthly ? "monthly" : "once"}:${stripeGiftType.toLowerCase()}:${amountCents}`;
@@ -997,7 +1008,7 @@ export function DonarPage() {
     const fingerprint = stripeFingerprint();
     let attempt = stripeAttemptRef.current;
     if (!attempt || attempt.fingerprint !== fingerprint) {
-      attempt = { fingerprint, requestId: crypto.randomUUID() };
+      attempt = { fingerprint, requestId: crypto.randomUUID(), unconfirmedAnswers: 0 };
       stripeAttemptRef.current = attempt;
     }
     const ownedAttempt = attempt;
@@ -1009,10 +1020,10 @@ export function DonarPage() {
         body: stripeCheckoutBody({ requestId, amount: form.amount, monthly, giftType: stripeGiftType })
       }).catch((err: unknown) => {
         stripeRejectedSessionSequenceRef.current = sequence;
+        const refusal = err instanceof DonarApiError && err.status === 409 ? err.code : null;
+        const notOpened = refusal === "stripe_checkout_not_opened";
         if (
-          err instanceof DonarApiError
-          && err.status === 409
-          && err.code === "stripe_checkout_unavailable"
+          (notOpened || refusal === "stripe_checkout_unavailable")
           && stripeAttemptRef.current?.requestId === ownedAttempt.requestId
           && stripeAttemptRef.current.fingerprint === ownedAttempt.fingerprint
         ) {
@@ -1023,7 +1034,14 @@ export function DonarPage() {
           setStripeSessionAttempt(null);
           returnToRefusedAmount(shownGift, err.message);
         }
-        throw new Error(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+        ownedAttempt.unconfirmedAnswers = refusal === "stripe_checkout_indeterminate"
+          ? ownedAttempt.unconfirmedAnswers + 1
+          : 0;
+        if (ownedAttempt.unconfirmedAnswers >= STRIPE_UNCONFIRMED_ANSWER_LIMIT) {
+          throw new Error(STRIPE_UNCONFIRMED_MESSAGE);
+        }
+        const message = userFacingErrorMessage(err instanceof Error ? err.message : String(err));
+        throw notOpened ? new StripeGiftNotOpenedError(message) : new Error(message);
       });
     return {
       fingerprint,

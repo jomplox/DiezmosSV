@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createStripeGateway,
+  MockStripeAccount,
   StripeWebhookSignatureError
 } from "../../src/worker/services/stripeClient";
 import {
@@ -56,6 +57,28 @@ function serializedStripeFetchBody(body: BodyInit | null | undefined): string {
   if (serialized === null) throw new Error("Stripe fetch request body type is unsupported");
   if (serialized.trim().length === 0) throw new Error("Stripe fetch request body is empty");
   return serialized;
+}
+
+function mockGateway(account: MockStripeAccount) {
+  return createStripeGateway(resolveStripeConfiguration({
+    APP_ENV: "local",
+    STRIPE_MOCK_MODE: "1",
+    STRIPE_MOCK_ACCOUNT: account
+  }));
+}
+
+async function checkoutParams({ amountCents = 5000 } = {}) {
+  return buildStripeCheckoutSessionParams({
+    checkoutId: "stripe_checkout_fixture",
+    requestId,
+    amountCents,
+    frequency: "ONCE",
+    giftType: "TITHE",
+    organizationName: "Organización de Prueba",
+    appOrigin: "http://127.0.0.1:8787",
+    paymentMethodConfigurationId: "pmc_mock",
+    integrationIdentifier: await integrationIdentifierForRequest(requestId)
+  });
 }
 
 describe("Stripe SDK boundary", () => {
@@ -126,6 +149,110 @@ describe("Stripe SDK boundary", () => {
     })).toEqual({
       url: "https://billing.stripe.test/session/cus_fixture"
     });
+  });
+
+  it("fails a mock request with the error the live gateway raises for the same answer", async () => {
+    const stripeAnswer = (status: number, type: string) => async () => new Response(
+      JSON.stringify({ error: { type, message: "fixture" } }),
+      { status, headers: { "Content-Type": "application/json", "stripe-should-retry": "false" } }
+    );
+    const answers = {
+      rejected: stripeAnswer(400, "invalid_request_error"),
+      unavailable: stripeAnswer(500, "api_error"),
+      rate_limited: stripeAnswer(429, "rate_limit_error"),
+      timeout: async () => { throw new TypeError("connection lost"); }
+    };
+    const raised = async (request: Promise<unknown>) => {
+      const error = await request.then(() => null, (reason: unknown) => reason) as { type: string; statusCode?: number };
+      return { type: error.type, statusCode: error.statusCode };
+    };
+
+    for (const failure of ["rejected", "unavailable", "rate_limited", "timeout"] as const) {
+      const account = new MockStripeAccount();
+      account.failNextCreate(failure);
+      account.failNextRetrieve(failure);
+      account.failNextList(failure);
+      const mock = mockGateway(account);
+      vi.stubGlobal("fetch", vi.fn<typeof fetch>(answers[failure]));
+      // Built after the stub, which the SDK's HTTP client captures.
+      const live = createStripeGateway({
+        ...resolveStripeConfiguration({ APP_ENV: "local", STRIPE_MOCK_MODE: "1" }),
+        apiProxyUrl: "http://127.0.0.1:8791",
+        mock: false
+      });
+      const expected = await raised(live.createCheckoutSession(await checkoutParams(), "key"));
+
+      expect(expected.type, failure).toMatch(/^Stripe\w+Error$/);
+      expect(await raised(mock.createCheckoutSession(await checkoutParams(), "key")), failure).toEqual(expected);
+      expect(await raised(mock.retrieveCheckoutSession("cs_test_fixture")), failure).toEqual(expected);
+      expect(await raised(mock.listCheckoutSessionsSince(0)), failure).toEqual(expected);
+      expect(account.sessions, failure).toEqual([]);
+    }
+  });
+
+  it("keeps a mock session per idempotency key across gateways, even when its answer was lost", async () => {
+    const account = new MockStripeAccount();
+    account.failNextCreate("timeout", { afterOpening: true });
+    await expect(mockGateway(account).createCheckoutSession(await checkoutParams(), "first")).rejects.toThrow();
+    expect(account.sessions).toHaveLength(1);
+
+    const retried = await mockGateway(account).createCheckoutSession(await checkoutParams(), "first");
+    expect(retried).toEqual(account.sessions[0]);
+    expect(await mockGateway(account).retrieveCheckoutSession(retried.id)).toEqual(retried);
+
+    const second = await mockGateway(account).createCheckoutSession(await checkoutParams(), "second");
+    expect(second.id).not.toBe(retried.id);
+    expect(account.sessions).toHaveLength(2);
+    expect(account.createKeys).toEqual(["first", "first", "second"]);
+
+    await expect(mockGateway(account).createCheckoutSession(await checkoutParams({ amountCents: 7500 }), "first"))
+      .rejects.toMatchObject({ type: "StripeIdempotencyError", statusCode: 400 });
+    await expect(mockGateway(account).retrieveCheckoutSession("cs_test_stripe_checkout_unknown")).rejects.toThrow();
+  });
+
+  it("lists every Checkout Session since a moment, page by page, and gives up past five pages", async () => {
+    let stored = 0;
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      asked.push(`${init?.method} ${url.pathname}${url.search}`);
+      const from = Number(url.searchParams.get("starting_after")?.slice("cs_test_".length) ?? 0);
+      const data = Array.from({ length: Math.min(100, stored - from) }, (_, index) => ({
+        id: `cs_test_${from + index + 1}`,
+        object: "checkout.session",
+        client_reference_id: `stripe_checkout_${from + index + 1}`,
+        customer: null,
+        metadata: {}
+      }));
+      return new Response(
+        JSON.stringify({ object: "list", url: "/v1/checkout/sessions", data, has_more: from + data.length < stored }),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    }));
+    const gateway = createStripeGateway({
+      ...resolveStripeConfiguration({ APP_ENV: "local", STRIPE_MOCK_MODE: "1" }),
+      apiProxyUrl: "http://127.0.0.1:8791",
+      mock: false
+    });
+
+    expect(await gateway.listCheckoutSessionsSince(1786363200)).toEqual([]);
+    stored = 101;
+    asked.length = 0;
+    const listed = await gateway.listCheckoutSessionsSince(1786363200);
+    expect(listed.map((session) => session.clientReferenceId)).toEqual(
+      Array.from({ length: 101 }, (_, index) => `stripe_checkout_${index + 1}`)
+    );
+    expect(asked.map((request) => decodeURIComponent(request))).toEqual([
+      "GET /v1/checkout/sessions?created[gte]=1786363200&limit=100",
+      "GET /v1/checkout/sessions?created[gte]=1786363200&limit=100&starting_after=cs_test_100"
+    ]);
+
+    stored = 500;
+    expect(await gateway.listCheckoutSessionsSince(1786363200)).toHaveLength(500);
+    stored = 501;
+    asked.length = 0;
+    await expect(gateway.listCheckoutSessionsSince(1786363200)).rejects.toThrow("Too many");
+    expect(asked.length).toBeLessThanOrEqual(6);
   });
 
   it("verifies the exact raw webhook body with Stripe's signature scheme", async () => {

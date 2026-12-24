@@ -26,7 +26,7 @@ import { resolveStripeConfiguration } from "./stripeDonations";
 import { stripeUsTimeZone } from "./stripeAnnualStatement";
 import { logWorkerError } from "./observability";
 import { pdfSafeText } from "./pdf";
-import { STRIPE_RECEIPT_ELIM_LOGO_BYTES } from "./stripePdfAssets";
+import { STRIPE_RECEIPT_LOGO_BYTES } from "./stripePdfAssets";
 import { stripePaymentMethodLabel } from "./stripePaymentMethod";
 
 export const STRIPE_ACKNOWLEDGMENT_PDF_VERSION = "stripe-acknowledgment-pdf:v7" as const;
@@ -232,7 +232,7 @@ export async function renderStripeAcknowledgmentPdf(
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const italic = await pdf.embedFont(StandardFonts.HelveticaOblique);
-  const logo = await pdf.embedPng(STRIPE_RECEIPT_ELIM_LOGO_BYTES);
+  const logo = await pdf.embedPng(STRIPE_RECEIPT_LOGO_BYTES);
   const contentX = 113.22;
   const contentWidth = 385.56;
   const muted = rgb(0.28, 0.28, 0.28);

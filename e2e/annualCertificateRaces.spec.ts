@@ -9,60 +9,101 @@ const ADMIN = {
 
 type CertificateHandler = (route: Route, url: URL) => Promise<boolean>;
 
-function donor(label: string) {
-  const groupKey = `${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}@example.org`;
+interface PageOptions {
+  hasMore?: boolean;
+  nextCursor?: string | null;
+}
+
+// One giving lane as Exportar shows it. The rules of sends, paging and search are the same in
+// both, so every lane test runs once on each.
+interface Lane {
+  name: string;
+  heading: string;
+  previewPath: string;
+  sendPath: string;
+  donor(label: string, email?: string): Record<string, unknown>;
+  preview(year: number, labels: string[], options?: PageOptions): Record<string, unknown>;
+  sendResult(year: number, options?: PageOptions): Record<string, unknown>;
+  sentTo(donorName: string): string;
+  batchSent(year: number): string;
+}
+
+function emailFor(label: string): string {
+  return `${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}@example.org`;
+}
+
+function lane(
+  words: Pick<Lane, "name" | "heading" | "previewPath" | "donor" | "sentTo" | "batchSent">,
+  pageExtras: Record<string, unknown>
+): Lane {
+  const more = (options: PageOptions) => ({
+    hasMore: options.hasMore ?? false,
+    nextCursor: options.nextCursor ?? null
+  });
   return {
-    groupKey,
+    ...words,
+    sendPath: `${words.previewPath}/send`,
+    preview: (year, labels, options = {}) => ({
+      year,
+      ...pageExtras,
+      donors: labels.map((label) => words.donor(label)),
+      ...more(options)
+    }),
+    sendResult: (year, options = {}) => ({
+      year,
+      mode: "bulk",
+      processed: 1,
+      sent: 1,
+      skipped: 0,
+      failed: 0,
+      review: 0,
+      ...more(options)
+    })
+  };
+}
+
+const SALVADORAN = lane({
+  name: "El Salvador",
+  heading: "El Salvador — CDE",
+  previewPath: "/api/certificates/annual",
+  donor: (label, email = emailFor(label)) => ({
+    groupKey: email,
     donorName: label,
-    donorEmail: groupKey,
+    donorEmail: email,
     hasEmail: true,
     count: 1,
     totalLabel: "$1.00",
     hasTestEnvironment: false,
     dossierTooLarge: false
-  };
-}
+  }),
+  sentTo: (donorName) => `Constancia 2026 enviada a ${donorName}.`,
+  batchSent: (year) => `Constancias ${year}: 1 enviadas`
+}, {});
 
-function preview(year: number, labels: string[], options: { hasMore?: boolean; nextCursor?: string | null } = {}) {
-  return {
-    year,
-    donors: labels.map(donor),
-    hasMore: options.hasMore ?? false,
-    nextCursor: options.nextCursor ?? null
-  };
-}
+const UNITED_STATES = lane({
+  name: "EE. UU.",
+  heading: "EE. UU. — Stripe",
+  previewPath: "/api/statements/stripe/annual",
+  donor: (label, email = emailFor(label)) => ({
+    donorKey: email,
+    donorName: label,
+    donorEmail: email,
+    hasEmail: true,
+    count: 1,
+    grossTotalLabel: "$10.00",
+    refundedTotalLabel: "$0.00",
+    netTotalLabel: "$10.00"
+  }),
+  sentTo: (donorName) => `Constancia de EE. UU. 2026 enviada a ${donorName}.`,
+  batchSent: (year) => `Constancias de EE. UU. ${year}: 1 enviadas`
+}, { livemode: false, timeZone: "America/New_York" });
 
-function sendResult(year: number, options: { hasMore?: boolean; nextCursor?: string | null } = {}) {
-  return {
-    year,
-    mode: "bulk",
-    processed: 1,
-    sent: 1,
-    skipped: 0,
-    failed: 0,
-    hasMore: options.hasMore ?? false,
-    nextCursor: options.nextCursor ?? null
-  };
-}
+const LANES = [SALVADORAN, UNITED_STATES];
 
-function stripePreview(year: number, label: string) {
-  return {
-    year,
-    livemode: false,
-    timeZone: "America/New_York",
-    donors: [{
-      donorKey: "us-donor@example.org",
-      donorName: label,
-      donorEmail: "us-donor@example.org",
-      hasEmail: true,
-      count: 1,
-      grossTotalLabel: "$10.00",
-      refundedTotalLabel: "$0.00",
-      netTotalLabel: "$10.00"
-    }],
-    hasMore: false,
-    nextCursor: null
-  };
+function laneTest(name: string, body: (page: Page, lane: Lane) => Promise<void>): void {
+  for (const each of LANES) {
+    test(`${each.name}: ${name}`, async ({ page }) => body(page, each));
+  }
 }
 
 function bundleDocument(label: "Old" | "New") {
@@ -152,16 +193,12 @@ async function installAdminApp(page: Page, handleCertificate: CertificateHandler
     if (await handleCertificate(route, url)) {
       return;
     }
+    if (url.pathname === "/api/certificates/annual" && route.request().method() === "GET") {
+      await fulfillJson(route, SALVADORAN.preview(Number(url.searchParams.get("year")), []));
+      return;
+    }
     if (url.pathname === "/api/statements/stripe/annual" && route.request().method() === "GET") {
-      const year = Number(url.searchParams.get("year"));
-      await fulfillJson(route, {
-        year,
-        livemode: false,
-        timeZone: "America/New_York",
-        donors: [],
-        hasMore: false,
-        nextCursor: null
-      });
+      await fulfillJson(route, UNITED_STATES.preview(Number(url.searchParams.get("year")), []));
       return;
     }
     if (url.pathname === "/api/branding") {
@@ -202,7 +239,7 @@ async function installAdminApp(page: Page, handleCertificate: CertificateHandler
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto("/admin");
   await page.getByRole("button", { name: "Exportar" }).click();
-  await expect(certificatePanel(page)).toBeVisible();
+  await expect(lanePanel(page, SALVADORAN)).toBeVisible();
 }
 
 async function settleReact(page: Page): Promise<void> {
@@ -211,61 +248,55 @@ async function settleReact(page: Page): Promise<void> {
   }));
 }
 
-function certificatePanel(page: Page) {
+function lanePanel(page: Page, lane: Lane) {
   return page
-    .getByRole("heading", { name: "El Salvador — CDE" })
+    .getByRole("heading", { name: lane.heading })
     .locator("xpath=ancestor::section[1]");
 }
 
-function certificateYearSelect(page: Page) {
-  return certificatePanel(page).locator("select").first();
+function yearSelect(page: Page, lane: Lane) {
+  return lanePanel(page, lane).locator("select").first();
 }
 
-function certificateButton(page: Page, name: string) {
-  return certificatePanel(page).getByRole("button", { name });
+function laneButton(page: Page, lane: Lane, name: string) {
+  return lanePanel(page, lane).getByRole("button", { name });
 }
 
-function certificateSearch(page: Page) {
-  return certificatePanel(page).getByPlaceholder("Buscar donante o correo", { exact: true });
+function searchField(page: Page, lane: Lane) {
+  return lanePanel(page, lane).getByPlaceholder("Buscar donante o correo", { exact: true });
 }
 
-function stripePanel(page: Page) {
-  return page
-    .getByRole("heading", { name: "EE. UU. — Stripe" })
-    .locator("xpath=ancestor::section[1]");
-}
-
-async function nativeDoubleClick(page: Page, accessibleName: string): Promise<void> {
-  await certificateButton(page, accessibleName).evaluate((button) => {
+async function nativeDoubleClick(page: Page, lane: Lane, accessibleName: string): Promise<void> {
+  await laneButton(page, lane, accessibleName).evaluate((button) => {
     (button as HTMLButtonElement).click();
     (button as HTMLButtonElement).click();
   });
 }
 
-test("ignores a delayed old-year bulk result and starts the new year without its cursor", async ({ page }) => {
+laneTest("ignores a delayed old-year bulk result and starts the new year without its cursor", async (page, lane) => {
   const oldBulk = deferred();
   let oldBulkRequestSeen = false;
   const newYearBodies: unknown[] = [];
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
+    if (url.pathname === lane.previewPath && request.method() === "GET") {
       const year = Number(url.searchParams.get("year"));
-      await fulfillJson(route, preview(year, [`Base ${year}`]));
+      await fulfillJson(route, lane.preview(year, [`Base ${year}`]));
       return true;
     }
-    if (url.pathname === "/api/certificates/annual/send" && request.method() === "POST") {
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
       const year = Number(url.searchParams.get("year"));
       if (year === 2026) {
         oldBulkRequestSeen = true;
         await oldBulk.promise;
-        await fulfillJson(route, sendResult(2026, {
+        await fulfillJson(route, lane.sendResult(2026, {
           hasMore: true,
           nextCursor: "old-2026@example.org"
         }));
       } else {
         newYearBodies.push(request.postDataJSON());
-        await fulfillJson(route, sendResult(year));
+        await fulfillJson(route, lane.sendResult(year));
       }
       return true;
     }
@@ -273,26 +304,26 @@ test("ignores a delayed old-year bulk result and starts the new year without its
   });
 
   await expect(page.getByText("Base 2026")).toBeVisible();
-  await certificateButton(page, "Enviar primera tanda").click();
+  await laneButton(page, lane, "Enviar primera tanda").click();
   await expect.poll(() => oldBulkRequestSeen).toBe(true);
 
-  await certificateYearSelect(page).selectOption("2025");
+  await yearSelect(page, lane).selectOption("2025");
   await expect(page.getByText("Base 2025")).toBeVisible();
   oldBulk.release();
 
-  await expect(certificateButton(page, "Enviar primera tanda")).toBeEnabled();
-  await certificateButton(page, "Enviar primera tanda").click();
+  await expect(laneButton(page, lane, "Enviar primera tanda")).toBeEnabled();
+  await laneButton(page, lane, "Enviar primera tanda").click();
   await expect.poll(() => newYearBodies.length).toBe(1);
   expect(newYearBodies).toEqual([{}]);
 });
 
-test("never appends a delayed old-year continuation after a year and search reset", async ({ page }) => {
+laneTest("never appends a delayed old-year continuation after a year and search reset", async (page, lane) => {
   const oldPage = deferred();
   let oldPageRequestSeen = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
@@ -301,17 +332,17 @@ test("never appends a delayed old-year continuation after a year and search rese
     if (year === 2026 && after === "cursor-2026") {
       oldPageRequestSeen = true;
       await oldPage.promise;
-      await fulfillJson(route, preview(2026, ["Late 2026"]));
+      await fulfillJson(route, lane.preview(2026, ["Late 2026"]));
       return true;
     }
     if (year === 2026) {
-      await fulfillJson(route, preview(2026, ["Base 2026"], {
+      await fulfillJson(route, lane.preview(2026, ["Base 2026"], {
         hasMore: true,
         nextCursor: "cursor-2026"
       }));
       return true;
     }
-    await fulfillJson(route, preview(2025, [search ? "Search 2025" : "Base 2025"]));
+    await fulfillJson(route, lane.preview(2025, [search ? "Search 2025" : "Base 2025"]));
     return true;
   });
 
@@ -319,23 +350,23 @@ test("never appends a delayed old-year continuation after a year and search rese
   await page.getByRole("button", { name: "Ver más donantes" }).click();
   await expect.poll(() => oldPageRequestSeen).toBe(true);
 
-  await certificateYearSelect(page).selectOption("2025");
-  await certificateSearch(page).fill("nuevo");
+  await yearSelect(page, lane).selectOption("2025");
+  await searchField(page, lane).fill("nuevo");
   await expect(page.getByText("Search 2025")).toBeVisible();
   oldPage.release();
 
-  await expect(certificateButton(page, "Enviar primera tanda")).toBeEnabled();
+  await expect(laneButton(page, lane, "Enviar primera tanda")).toBeEnabled();
   expect(await page.getByText("Late 2026").count()).toBe(0);
   await expect(page.getByText("Search 2025")).toBeVisible();
 });
 
-test("keeps the newest base preview when search responses finish out of order", async ({ page }) => {
+laneTest("keeps the newest base preview when search responses finish out of order", async (page, lane) => {
   const oldSearch = deferred();
   let oldSearchRequestSeen = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
@@ -343,15 +374,15 @@ test("keeps the newest base preview when search responses finish out of order", 
     if (search === "old") {
       oldSearchRequestSeen = true;
       await oldSearch.promise;
-      await fulfillJson(route, preview(year, ["Old search result"]));
+      await fulfillJson(route, lane.preview(year, ["Old search result"]));
       return true;
     }
-    await fulfillJson(route, preview(year, [search === "new" ? "New search result" : "Initial result"]));
+    await fulfillJson(route, lane.preview(year, [search === "new" ? "New search result" : "Initial result"]));
     return true;
   });
 
   await expect(page.getByText("Initial result")).toBeVisible();
-  const search = certificateSearch(page);
+  const search = searchField(page, lane);
   await search.fill("old");
   await expect.poll(() => oldSearchRequestSeen).toBe(true);
   await search.fill("new");
@@ -363,33 +394,33 @@ test("keeps the newest base preview when search responses finish out of order", 
   await expect(page.getByText("New search result")).toBeVisible();
 });
 
-test("ignores a delayed per-row refresh after the preview year resets", async ({ page }) => {
+laneTest("ignores a delayed per-row refresh after the preview year resets", async (page, lane) => {
   const oldRefresh = deferred();
   let initial2026Served = false;
   let oldRefreshRequestSeen = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/certificates/annual/send" && request.method() === "POST") {
-      await fulfillJson(route, { ...sendResult(2026), mode: "single", hasMore: false, nextCursor: null });
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
+      await fulfillJson(route, { ...lane.sendResult(2026), mode: "single", hasMore: false, nextCursor: null });
       return true;
     }
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
     if (year === 2026 && initial2026Served) {
       oldRefreshRequestSeen = true;
       await oldRefresh.promise;
-      await fulfillJson(route, preview(2026, ["Refreshed 2026"]));
+      await fulfillJson(route, lane.preview(2026, ["Refreshed 2026"]));
       return true;
     }
     if (year === 2026) {
       initial2026Served = true;
-      await fulfillJson(route, preview(2026, ["Send 2026"]));
+      await fulfillJson(route, lane.preview(2026, ["Send 2026"]));
       return true;
     }
-    await fulfillJson(route, preview(2025, ["Base 2025"]));
+    await fulfillJson(route, lane.preview(2025, ["Base 2025"]));
     return true;
   });
 
@@ -398,7 +429,7 @@ test("ignores a delayed per-row refresh after the preview year resets", async ({
   await donorRow.getByRole("button", { name: "Enviar" }).click();
   await expect.poll(() => oldRefreshRequestSeen).toBe(true);
 
-  await certificateYearSelect(page).selectOption("2025");
+  await yearSelect(page, lane).selectOption("2025");
   await expect(page.getByText("Base 2025")).toBeVisible();
   oldRefresh.release();
   await settleReact(page);
@@ -407,14 +438,14 @@ test("ignores a delayed per-row refresh after the preview year resets", async ({
   await expect(page.getByText("Base 2025")).toBeVisible();
 });
 
-test("invalidates the visible preview as soon as raw search changes and rejects a page released inside the debounce", async ({ page }) => {
+laneTest("invalidates the visible preview as soon as raw search changes and rejects a page released inside the debounce", async (page, lane) => {
   const oldPage = deferred();
   let oldPageRequestSeen = false;
   let oldPageCompleted = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
@@ -423,11 +454,11 @@ test("invalidates the visible preview as soon as raw search changes and rejects 
     if (after === "raw-search-cursor") {
       oldPageRequestSeen = true;
       await oldPage.promise;
-      await fulfillJson(route, preview(year, ["Late raw page"]));
+      await fulfillJson(route, lane.preview(year, ["Late raw page"]));
       oldPageCompleted = true;
       return true;
     }
-    await fulfillJson(route, preview(year, [search ? "Raw search result" : "Raw base result"], search ? {} : {
+    await fulfillJson(route, lane.preview(year, [search ? "Raw search result" : "Raw base result"], search ? {} : {
       hasMore: true,
       nextCursor: "raw-search-cursor"
     }));
@@ -439,7 +470,7 @@ test("invalidates the visible preview as soon as raw search changes and rejects 
   await expect.poll(() => oldPageRequestSeen).toBe(true);
 
   try {
-    await certificateSearch(page).fill("nuevo");
+    await searchField(page, lane).fill("nuevo");
     expect(await page.getByText("Raw base result").count()).toBe(0);
 
     oldPage.release();
@@ -452,14 +483,14 @@ test("invalidates the visible preview as soon as raw search changes and rejects 
   }
 });
 
-test("keeps an old continuation stale when the year changes during the raw-search debounce", async ({ page }) => {
+laneTest("keeps an old continuation stale when the year changes during the raw-search debounce", async (page, lane) => {
   const oldPage = deferred();
   let oldPageRequestSeen = false;
   const requests: Array<{ year: number; search: string; after: string | null }> = [];
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
@@ -469,17 +500,17 @@ test("keeps an old continuation stale when the year changes during the raw-searc
     if (year === 2026 && after === "debounce-cursor") {
       oldPageRequestSeen = true;
       await oldPage.promise;
-      await fulfillJson(route, preview(2026, ["Late debounce page"]));
+      await fulfillJson(route, lane.preview(2026, ["Late debounce page"]));
       return true;
     }
     if (year === 2026) {
-      await fulfillJson(route, preview(2026, ["Debounce base"], {
+      await fulfillJson(route, lane.preview(2026, ["Debounce base"], {
         hasMore: true,
         nextCursor: "debounce-cursor"
       }));
       return true;
     }
-    await fulfillJson(route, preview(year, [search ? "New year searched" : "New year base"]));
+    await fulfillJson(route, lane.preview(year, [search ? "New year searched" : "New year base"]));
     return true;
   });
 
@@ -488,8 +519,8 @@ test("keeps an old continuation stale when the year changes during the raw-searc
   await expect.poll(() => oldPageRequestSeen).toBe(true);
 
   try {
-    await certificateSearch(page).fill("nuevo");
-    await certificateYearSelect(page).selectOption("2025");
+    await searchField(page, lane).fill("nuevo");
+    await yearSelect(page, lane).selectOption("2025");
     oldPage.release();
 
     await expect(page.getByText("New year searched")).toBeVisible();
@@ -500,14 +531,14 @@ test("keeps an old continuation stale when the year changes during the raw-searc
   }
 });
 
-test("suppresses a stale continuation HTTP error after a newer year succeeds", async ({ page }) => {
+laneTest("suppresses a stale continuation HTTP error after a newer year succeeds", async (page, lane) => {
   const staleError = deferred();
   let staleRequestSeen = false;
   let staleRequestCompleted = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
@@ -519,7 +550,7 @@ test("suppresses a stale continuation HTTP error after a newer year succeeds", a
       staleRequestCompleted = true;
       return true;
     }
-    await fulfillJson(route, preview(year, [`Error base ${year}`], year === 2026 ? {
+    await fulfillJson(route, lane.preview(year, [`Error base ${year}`], year === 2026 ? {
       hasMore: true,
       nextCursor: "stale-error-cursor"
     } : {}));
@@ -531,7 +562,7 @@ test("suppresses a stale continuation HTTP error after a newer year succeeds", a
   await expect.poll(() => staleRequestSeen).toBe(true);
 
   try {
-    await certificateYearSelect(page).selectOption("2025");
+    await yearSelect(page, lane).selectOption("2025");
     await expect(page.getByText("Error base 2025")).toBeVisible();
     staleError.release();
     await expect.poll(() => staleRequestCompleted).toBe(true);
@@ -544,19 +575,19 @@ test("suppresses a stale continuation HTTP error after a newer year succeeds", a
   }
 });
 
-test("suppresses a stale bulk HTTP error but still surfaces the current generation error", async ({ page }) => {
+laneTest("suppresses a stale bulk HTTP error but still surfaces the current generation error", async (page, lane) => {
   const staleBulk = deferred();
   let staleBulkSeen = false;
   let staleBulkCompleted = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
+    if (url.pathname === lane.previewPath && request.method() === "GET") {
       const year = Number(url.searchParams.get("year"));
-      await fulfillJson(route, preview(year, [`Bulk error ${year}`]));
+      await fulfillJson(route, lane.preview(year, [`Bulk error ${year}`]));
       return true;
     }
-    if (url.pathname === "/api/certificates/annual/send" && request.method() === "POST") {
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
       const year = Number(url.searchParams.get("year"));
       if (year === 2026) {
         staleBulkSeen = true;
@@ -572,28 +603,28 @@ test("suppresses a stale bulk HTTP error but still surfaces the current generati
   });
 
   await expect(page.getByText("Bulk error 2026")).toBeVisible();
-  await certificateButton(page, "Enviar primera tanda").click();
+  await laneButton(page, lane, "Enviar primera tanda").click();
   await expect.poll(() => staleBulkSeen).toBe(true);
 
   try {
-    await certificateYearSelect(page).selectOption("2025");
+    await yearSelect(page, lane).selectOption("2025");
     await expect(page.getByText("Bulk error 2025")).toBeVisible();
     staleBulk.release();
     await expect.poll(() => staleBulkCompleted).toBe(true);
-    await expect(certificateButton(page, "Enviar primera tanda")).toBeEnabled();
+    await expect(laneButton(page, lane, "Enviar primera tanda")).toBeEnabled();
     expect(await page.getByText("STALE BULK ERROR").count()).toBe(0);
 
-    await certificateButton(page, "Enviar primera tanda").click();
+    await laneButton(page, lane, "Enviar primera tanda").click();
     await expect(page.getByText("CURRENT BULK ERROR")).toBeVisible();
   } finally {
     staleBulk.release();
   }
 });
 
-test("still surfaces a current continuation HTTP error and releases its control", async ({ page }) => {
+laneTest("still surfaces a current continuation HTTP error and releases its control", async (page, lane) => {
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const after = previewCursor(route);
@@ -601,7 +632,7 @@ test("still surfaces a current continuation HTTP error and releases its control"
       await fulfillError(route, "CURRENT CONTINUATION ERROR");
       return true;
     }
-    await fulfillJson(route, preview(Number(url.searchParams.get("year")), ["Current error base"], {
+    await fulfillJson(route, lane.preview(Number(url.searchParams.get("year")), ["Current error base"], {
       hasMore: true,
       nextCursor: "current-error-cursor"
     }));
@@ -614,14 +645,14 @@ test("still surfaces a current continuation HTTP error and releases its control"
   await expect(page.getByRole("button", { name: "Ver más donantes" })).toBeEnabled();
 });
 
-test("suppresses a stale base-preview HTTP error after a newer search succeeds", async ({ page }) => {
+laneTest("suppresses a stale base-preview HTTP error after a newer search succeeds", async (page, lane) => {
   const staleBase = deferred();
   let staleBaseSeen = false;
   let staleBaseCompleted = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
@@ -633,12 +664,12 @@ test("suppresses a stale base-preview HTTP error after a newer search succeeds",
       staleBaseCompleted = true;
       return true;
     }
-    await fulfillJson(route, preview(year, [search === "new" ? "New base success" : "Base before errors"]));
+    await fulfillJson(route, lane.preview(year, [search === "new" ? "New base success" : "Base before errors"]));
     return true;
   });
 
   await expect(page.getByText("Base before errors")).toBeVisible();
-  const search = certificateSearch(page);
+  const search = searchField(page, lane);
   await search.fill("old");
   await expect.poll(() => staleBaseSeen).toBe(true);
   await search.fill("new");
@@ -655,26 +686,26 @@ test("suppresses a stale base-preview HTTP error after a newer search succeeds",
   }
 });
 
-test("still surfaces a current base-preview HTTP error", async ({ page }) => {
+laneTest("still surfaces a current base-preview HTTP error", async (page, lane) => {
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     if (searchQuery(route) === "broken") {
       await fulfillError(route, "CURRENT BASE ERROR");
       return true;
     }
-    await fulfillJson(route, preview(Number(url.searchParams.get("year")), ["Base before current error"]));
+    await fulfillJson(route, lane.preview(Number(url.searchParams.get("year")), ["Base before current error"]));
     return true;
   });
 
   await expect(page.getByText("Base before current error")).toBeVisible();
-  await certificateSearch(page).fill("broken");
+  await searchField(page, lane).fill("broken");
   await expect(page.getByText("CURRENT BASE ERROR")).toBeVisible();
 });
 
-test("suppresses a stale per-row refresh error but surfaces the current refresh error", async ({ page }) => {
+laneTest("suppresses a stale per-row refresh error but surfaces the current refresh error", async (page, lane) => {
   const staleRefresh = deferred();
   let staleRefreshSeen = false;
   let staleRefreshCompleted = false;
@@ -682,19 +713,19 @@ test("suppresses a stale per-row refresh error but surfaces the current refresh 
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/certificates/annual/send" && request.method() === "POST") {
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
       const year = Number(url.searchParams.get("year"));
-      await fulfillJson(route, { ...sendResult(year), mode: "single", hasMore: false, nextCursor: null });
+      await fulfillJson(route, { ...lane.sendResult(year), mode: "single", hasMore: false, nextCursor: null });
       return true;
     }
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
     const count = (getCount.get(year) ?? 0) + 1;
     getCount.set(year, count);
     if (count === 1) {
-      await fulfillJson(route, preview(year, [`Row refresh ${year}`]));
+      await fulfillJson(route, lane.preview(year, [`Row refresh ${year}`]));
       return true;
     }
     if (year === 2026) {
@@ -713,7 +744,7 @@ test("suppresses a stale per-row refresh error but surfaces the current refresh 
   await expect.poll(() => staleRefreshSeen).toBe(true);
 
   try {
-    await certificateYearSelect(page).selectOption("2025");
+    await yearSelect(page, lane).selectOption("2025");
     await expect(page.getByText("Row refresh 2025")).toBeVisible();
     staleRefresh.release();
     await expect.poll(() => staleRefreshCompleted).toBe(true);
@@ -727,7 +758,7 @@ test("suppresses a stale per-row refresh error but surfaces the current refresh 
   }
 });
 
-test("does not let a stale certificate finalizer re-enable a newer unresolved F960 CSV action", async ({ page }) => {
+laneTest("does not let a stale certificate finalizer re-enable a newer unresolved F960 CSV action", async (page, lane) => {
   const oldPage = deferred();
   const csv = deferred();
   let oldPageSeen = false;
@@ -746,7 +777,7 @@ test("does not let a stale certificate finalizer re-enable a newer unresolved F9
       });
       return true;
     }
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = Number(url.searchParams.get("year"));
@@ -754,10 +785,10 @@ test("does not let a stale certificate finalizer re-enable a newer unresolved F9
     if (year === 2026 && after === "finalizer-cursor") {
       oldPageSeen = true;
       await oldPage.promise;
-      await fulfillJson(route, preview(2026, ["Old finalizer page"]));
+      await fulfillJson(route, lane.preview(2026, ["Old finalizer page"]));
       return true;
     }
-    await fulfillJson(route, preview(year, [`Finalizer base ${year}`], year === 2026 ? {
+    await fulfillJson(route, lane.preview(year, [`Finalizer base ${year}`], year === 2026 ? {
       hasMore: true,
       nextCursor: "finalizer-cursor"
     } : {}));
@@ -767,7 +798,7 @@ test("does not let a stale certificate finalizer re-enable a newer unresolved F9
   await expect(page.getByText("Finalizer base 2026")).toBeVisible();
   await page.getByRole("button", { name: "Ver más donantes" }).click();
   await expect.poll(() => oldPageSeen).toBe(true);
-  await certificateYearSelect(page).selectOption("2025");
+  await yearSelect(page, lane).selectOption("2025");
   await expect(page.getByText("Finalizer base 2025")).toBeVisible();
 
   try {
@@ -786,32 +817,56 @@ test("does not let a stale certificate finalizer re-enable a newer unresolved F9
   await expect(page.getByRole("button", { name: "Descargar CSV" })).toBeEnabled();
 });
 
-test("keeps a populated U.S. annual-send completion when SV controls refresh and F960 runs", async ({ page }) => {
-  const usSend = deferred();
-  let usSendSeen = false;
+laneTest("shows this lane and the rest of Exportar when the other lane's preview fails", async (page, lane) => {
+  const other = LANES.find((candidate) => candidate !== lane)!;
+  await installAdminApp(page, async (route, url) => {
+    if (url.pathname === other.previewPath) {
+      await fulfillError(route, "OTHER LANE ERROR");
+      return true;
+    }
+    if (url.pathname === lane.previewPath) {
+      await fulfillJson(route, lane.preview(2026, ["Surviving lane donor"]));
+      return true;
+    }
+    if (url.pathname === "/api/admin/backups") {
+      await fulfillJson(route, { months: [bundleBackup("New")] });
+      return true;
+    }
+    return false;
+  });
+
+  await expect(page.getByText("OTHER LANE ERROR")).toBeVisible();
+  await expect(page.getByText("Surviving lane donor")).toBeVisible();
+  await expect(page.getByText("2025-02", { exact: true })).toBeVisible();
+});
+
+test("reports the Salvadoran failure when both previews fail", async ({ page }) => {
+  await installAdminApp(page, async (route, url) => {
+    const failing = LANES.find((candidate) => candidate.previewPath === url.pathname);
+    if (!failing) return false;
+    await fulfillError(route, `PREVIEW ERROR ${failing.name}`);
+    return true;
+  });
+
+  await expect(page.getByRole("status")).toContainText("PREVIEW ERROR El Salvador");
+});
+
+laneTest("keeps a populated annual-send completion when the other lane refreshes and F960 runs", async (page, lane) => {
+  const other = LANES.find((candidate) => candidate !== lane)!;
+  const send = deferred();
+  let sendSeen = false;
   let csvSeen = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/statements/stripe/annual" && request.method() === "GET") {
-      await fulfillJson(route, stripePreview(Number(url.searchParams.get("year")), "US ownership donor"));
+    if (url.pathname === lane.previewPath && request.method() === "GET") {
+      await fulfillJson(route, lane.preview(Number(url.searchParams.get("year")), ["Sending lane donor"]));
       return true;
     }
-    if (url.pathname === "/api/statements/stripe/annual/send" && request.method() === "POST") {
-      usSendSeen = true;
-      await usSend.promise;
-      await fulfillJson(route, {
-        year: 2026,
-        livemode: false,
-        mode: "bulk",
-        processed: 1,
-        sent: 1,
-        skipped: 0,
-        failed: 0,
-        review: 0,
-        hasMore: false,
-        nextCursor: null
-      });
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
+      sendSeen = true;
+      await send.promise;
+      await fulfillJson(route, lane.sendResult(2026));
       return true;
     }
     if (url.pathname === "/api/exports/f960.csv") {
@@ -824,46 +879,49 @@ test("keeps a populated U.S. annual-send completion when SV controls refresh and
       });
       return true;
     }
-    if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
-      await fulfillJson(route, preview(Number(url.searchParams.get("year")), ["SV control donor"]));
+    if (url.pathname === other.previewPath && request.method() === "GET") {
+      const year = Number(url.searchParams.get("year"));
+      await fulfillJson(route, other.preview(year, [`Other lane ${year}`]));
       return true;
     }
     return false;
   });
 
-  await expect(page.getByText("US ownership donor")).toBeVisible();
-  await stripePanel(page).getByRole("button", { name: "Enviar primera tanda" }).click();
-  await expect.poll(() => usSendSeen).toBe(true);
+  await expect(page.getByText("Sending lane donor")).toBeVisible();
+  await laneButton(page, lane, "Enviar primera tanda").click();
+  await expect.poll(() => sendSeen).toBe(true);
 
   try {
-    await certificateYearSelect(page).selectOption("2025");
-    await expect(page.getByText("SV control donor")).toBeVisible();
+    await yearSelect(page, other).selectOption("2025");
+    await expect(page.getByText("Other lane 2025")).toBeVisible();
     await page.getByRole("button", { name: "Descargar CSV" }).click();
     await expect.poll(() => csvSeen).toBe(true);
     await expect(page.getByRole("status")).toContainText("CSV F960 descargado");
 
-    usSend.release();
-    await expect(page.getByRole("status")).toContainText("Constancias de EE. UU. 2026: 1 enviadas");
-    await expect(stripePanel(page).getByRole("button", { name: "Iniciar nuevo recorrido" })).toBeVisible();
+    send.release();
+    await expect(page.getByRole("status")).toContainText(lane.batchSent(2026));
+    await expect(laneButton(page, lane, "Iniciar nuevo recorrido")).toBeVisible();
   } finally {
-    usSend.release();
+    send.release();
   }
 });
 
-test("claims a bulk generation and cursor synchronously so two native clicks dispatch one POST", async ({ page }) => {
+laneTest("claims a bulk generation and cursor synchronously so two native clicks dispatch one POST", async (page, lane) => {
   const bulk = deferred();
   const bodies: unknown[] = [];
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => questions.push(dialog.message()));
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/certificates/annual/send" && request.method() === "POST") {
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
       bodies.push(request.postDataJSON());
       await bulk.promise;
-      await fulfillJson(route, sendResult(2026));
+      await fulfillJson(route, lane.sendResult(2026));
       return true;
     }
-    if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
-      await fulfillJson(route, preview(2026, ["Bulk claim donor"]));
+    if (url.pathname === lane.previewPath && request.method() === "GET") {
+      await fulfillJson(route, lane.preview(2026, ["Bulk claim donor"]));
       return true;
     }
     return false;
@@ -871,34 +929,35 @@ test("claims a bulk generation and cursor synchronously so two native clicks dis
 
   await expect(page.getByText("Bulk claim donor")).toBeVisible();
   try {
-    await nativeDoubleClick(page, "Enviar primera tanda");
+    await nativeDoubleClick(page, lane, "Enviar primera tanda");
     await expect.poll(() => bodies.length).toBeGreaterThanOrEqual(1);
     await settleReact(page);
     expect(bodies).toEqual([{}]);
-    await expect(certificateButton(page, "Enviando")).toBeDisabled();
+    expect(questions).toHaveLength(1);
+    await expect(laneButton(page, lane, "Enviando")).toBeDisabled();
   } finally {
     bulk.release();
   }
-  await expect(certificateButton(page, "Iniciar nuevo recorrido")).toBeVisible();
+  await expect(laneButton(page, lane, "Iniciar nuevo recorrido")).toBeVisible();
 });
 
-test("claims preview pagination synchronously so two native clicks dispatch one continuation GET", async ({ page }) => {
+laneTest("claims preview pagination synchronously so two native clicks dispatch one continuation GET", async (page, lane) => {
   const nextPage = deferred();
   const continuationUrls: string[] = [];
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const after = previewCursor(route);
     if (after === "pagination-claim-cursor") {
       continuationUrls.push(url.toString());
       await nextPage.promise;
-      await fulfillJson(route, preview(2026, ["Pagination claimed page"]));
+      await fulfillJson(route, lane.preview(2026, ["Pagination claimed page"]));
       return true;
     }
-    await fulfillJson(route, preview(2026, ["Pagination claim base"], {
+    await fulfillJson(route, lane.preview(2026, ["Pagination claim base"], {
       hasMore: true,
       nextCursor: "pagination-claim-cursor"
     }));
@@ -907,32 +966,34 @@ test("claims preview pagination synchronously so two native clicks dispatch one 
 
   await expect(page.getByText("Pagination claim base")).toBeVisible();
   try {
-    await nativeDoubleClick(page, "Ver más donantes");
+    await nativeDoubleClick(page, lane, "Ver más donantes");
     await expect.poll(() => continuationUrls.length).toBeGreaterThanOrEqual(1);
     await settleReact(page);
     expect(continuationUrls).toHaveLength(1);
     expect(new URL(continuationUrls[0]).search).toBe("?year=2026");
-    await expect(certificateButton(page, "Cargando")).toBeDisabled();
+    await expect(laneButton(page, lane, "Cargando")).toBeDisabled();
   } finally {
     nextPage.release();
   }
   await expect(page.getByText("Pagination claimed page")).toBeVisible();
 });
 
-test("claims a recipient synchronously so two native clicks dispatch one single-recipient POST", async ({ page }) => {
+laneTest("claims a recipient synchronously so two native clicks dispatch one single-recipient POST", async (page, lane) => {
   const single = deferred();
   const bodies: unknown[] = [];
+  const questions: string[] = [];
+  page.on("dialog", (dialog) => questions.push(dialog.message()));
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/certificates/annual/send" && request.method() === "POST") {
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
       bodies.push(request.postDataJSON());
       await single.promise;
-      await fulfillJson(route, { ...sendResult(2026), mode: "single", hasMore: false, nextCursor: null });
+      await fulfillJson(route, { ...lane.sendResult(2026), mode: "single", hasMore: false, nextCursor: null });
       return true;
     }
-    if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
-      await fulfillJson(route, preview(2026, ["Single claim donor"]));
+    if (url.pathname === lane.previewPath && request.method() === "GET") {
+      await fulfillJson(route, lane.preview(2026, ["Single claim donor"]));
       return true;
     }
     return false;
@@ -948,6 +1009,7 @@ test("claims a recipient synchronously so two native clicks dispatch one single-
     await expect.poll(() => bodies.length).toBeGreaterThanOrEqual(1);
     await settleReact(page);
     expect(bodies).toEqual([{ donor: "single-claim-donor@example.org" }]);
+    expect(questions).toHaveLength(1);
     await expect(row.getByRole("button", { name: "Enviando" })).toBeDisabled();
   } finally {
     single.release();
@@ -955,51 +1017,86 @@ test("claims a recipient synchronously so two native clicks dispatch one single-
   await expect(page.getByText("Single claim donor")).toBeVisible();
 });
 
-test("keeps bulk traversal independent from search and explicitly starts over without the old cursor", async ({ page }) => {
+test("says what became of a U.S. single send that did not go out", async ({ page }) => {
+  const outcomes = [
+    {
+      answer: { sent: 0, review: 1 },
+      says: "Constancia de EE. UU. 2026 de Outcome donor en revisión: no se pudo confirmar el envío. " +
+        "No se volverá a enviar hasta que una persona lo resuelva."
+    },
+    {
+      answer: { sent: 0, skipped: 1 },
+      says: "Constancia de EE. UU. 2026 de Outcome donor omitida: ya enviada, con otro envío en curso o sin confirmar, " +
+        "o con un fallo anterior sin reintento."
+    },
+    { answer: { sent: 0, failed: 1 }, says: "No se pudo enviar la constancia a Outcome donor." }
+  ];
+  let sends = 0;
+  await installAdminApp(page, async (route, url) => {
+    const request = route.request();
+    if (url.pathname === UNITED_STATES.sendPath && request.method() === "POST") {
+      await fulfillJson(route, { ...UNITED_STATES.sendResult(2026), mode: "single", ...outcomes[sends++].answer });
+      return true;
+    }
+    if (url.pathname === UNITED_STATES.previewPath && request.method() === "GET") {
+      await fulfillJson(route, UNITED_STATES.preview(2026, ["Outcome donor"]));
+      return true;
+    }
+    return false;
+  });
+
+  const send = page.getByRole("row", { name: /Outcome donor/ }).getByRole("button", { name: "Enviar" });
+  for (const { says } of outcomes) {
+    await send.click();
+    await expect(page.getByRole("status")).toHaveText(says);
+  }
+});
+
+laneTest("keeps bulk traversal independent from search and explicitly starts over without the old cursor", async (page, lane) => {
   const bodies: unknown[] = [];
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/certificates/annual/send" && request.method() === "POST") {
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
       const body = request.postDataJSON();
       bodies.push(body);
-      await fulfillJson(route, sendResult(2026, bodies.length === 1 ? {
+      await fulfillJson(route, lane.sendResult(2026, bodies.length === 1 ? {
         hasMore: true,
         nextCursor: "bulk-independent-cursor"
       } : {}));
       return true;
     }
-    if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
+    if (url.pathname === lane.previewPath && request.method() === "GET") {
       const search = searchQuery(route) ?? "";
-      await fulfillJson(route, preview(2026, [search ? "Independent search" : "Independent base"]));
+      await fulfillJson(route, lane.preview(2026, [search ? "Independent search" : "Independent base"]));
       return true;
     }
     return false;
   });
 
   await expect(page.getByText("Independent base")).toBeVisible();
-  await certificateButton(page, "Enviar primera tanda").click();
-  await expect(certificateButton(page, "Enviar siguiente tanda")).toBeVisible();
+  await laneButton(page, lane, "Enviar primera tanda").click();
+  await expect(laneButton(page, lane, "Enviar siguiente tanda")).toBeVisible();
 
-  await certificateSearch(page).fill("nuevo");
+  await searchField(page, lane).fill("nuevo");
   await expect(page.getByText("Independent search")).toBeVisible();
-  await certificateButton(page, "Enviar siguiente tanda").click();
+  await laneButton(page, lane, "Enviar siguiente tanda").click();
   await expect.poll(() => bodies.length).toBe(2);
   expect(bodies[1]).toEqual({ after: "bulk-independent-cursor" });
 
-  await certificateButton(page, "Iniciar nuevo recorrido").click();
-  await certificateButton(page, "Enviar primera tanda").click();
+  await laneButton(page, lane, "Iniciar nuevo recorrido").click();
+  await laneButton(page, lane, "Enviar primera tanda").click();
   await expect.poll(() => bodies.length).toBe(3);
   expect(bodies[2]).toEqual({});
 });
 
-test("invalidates a pending certificate operation when the account resets", async ({ page }) => {
+laneTest("invalidates a pending certificate operation when the account resets", async (page, lane) => {
   const oldPage = deferred();
   let oldPageSeen = false;
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const after = previewCursor(route);
@@ -1009,7 +1106,7 @@ test("invalidates a pending certificate operation when the account resets", asyn
       await fulfillError(route, "STALE LOGOUT ERROR");
       return true;
     }
-    await fulfillJson(route, preview(2026, ["Logout base"], {
+    await fulfillJson(route, lane.preview(2026, ["Logout base"], {
       hasMore: true,
       nextCursor: "logout-cursor"
     }));
@@ -1032,12 +1129,12 @@ test("invalidates a pending certificate operation when the account resets", asyn
   }
 });
 
-test("refreshes a settled search revision when raw input returns to the same trimmed value", async ({ page }) => {
+laneTest("refreshes a settled search revision when raw input returns to the same trimmed value", async (page, lane) => {
   const previewGets: Array<{ year: string | null; search: string | null; hasSearch: boolean }> = [];
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     previewGets.push({
@@ -1045,13 +1142,13 @@ test("refreshes a settled search revision when raw input returns to the same tri
       search: searchQuery(route),
       hasSearch: searchQuery(route) !== null
     });
-    await fulfillJson(route, preview(Number(url.searchParams.get("year")), ["Restored settled search"]));
+    await fulfillJson(route, lane.preview(Number(url.searchParams.get("year")), ["Restored settled search"]));
     return true;
   });
 
   await expect(page.getByText("Restored settled search")).toBeVisible();
   expect(previewGets).toEqual([{ year: "2026", search: null, hasSearch: false }]);
-  const search = certificateSearch(page);
+  const search = searchField(page, lane);
 
   await search.fill("temporary");
   expect(await page.getByText("Restored settled search").count()).toBe(0);
@@ -1090,7 +1187,7 @@ test("keeps a newer F960 failure authoritative when an older CSV succeeds later"
       return true;
     }
     if (url.pathname === "/api/certificates/annual") {
-      await fulfillJson(route, preview(2026, ["F960 ownership donor"]));
+      await fulfillJson(route, SALVADORAN.preview(2026, ["F960 ownership donor"]));
       return true;
     }
     return false;
@@ -1113,31 +1210,31 @@ test("keeps a newer F960 failure authoritative when an older CSV succeeds later"
   }
 });
 
-test("serializes distinct recipient sends and permits the next row after the first settles", async ({ page }) => {
+laneTest("serializes distinct recipient sends and permits the next row after the first settles", async (page, lane) => {
   const alpha = deferred();
   let alphaSeen = false;
   const bodies: unknown[] = [];
   const twoDonors = {
-    ...preview(2026, []),
+    ...lane.preview(2026, []),
     donors: [
-      { ...donor("Alpha donor"), groupKey: "alpha@example.org", donorEmail: "alpha@example.org" },
-      { ...donor("Beta donor"), groupKey: "beta@example.org", donorEmail: "beta@example.org" }
+      lane.donor("Alpha donor", "alpha@example.org"),
+      lane.donor("Beta donor", "beta@example.org")
     ]
   };
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname === "/api/certificates/annual/send" && request.method() === "POST") {
+    if (url.pathname === lane.sendPath && request.method() === "POST") {
       const body = request.postDataJSON();
       bodies.push(body);
       if (body.donor === "alpha@example.org") {
         alphaSeen = true;
         await alpha.promise;
       }
-      await fulfillJson(route, { ...sendResult(2026), mode: "single", hasMore: false, nextCursor: null });
+      await fulfillJson(route, { ...lane.sendResult(2026), mode: "single", hasMore: false, nextCursor: null });
       return true;
     }
-    if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
+    if (url.pathname === lane.previewPath && request.method() === "GET") {
       await fulfillJson(route, twoDonors);
       return true;
     }
@@ -1157,7 +1254,7 @@ test("serializes distinct recipient sends and permits the next row after the fir
     await expect(page.getByRole("row", { name: /Beta donor/ }).getByRole("button", { name: "Enviar" })).toBeDisabled();
 
     alpha.release();
-    await expect(page.getByText("Constancia 2026 enviada a Alpha donor.")).toBeVisible();
+    await expect(page.getByText(lane.sentTo("Alpha donor"))).toBeVisible();
     await expect(page.getByRole("row", { name: /Beta donor/ }).getByRole("button", { name: "Enviar" })).toBeEnabled();
     expect(bodies).toEqual([{ donor: "alpha@example.org" }]);
 
@@ -1167,13 +1264,13 @@ test("serializes distinct recipient sends and permits the next row after the fir
       { donor: "alpha@example.org" },
       { donor: "beta@example.org" }
     ]);
-    await expect(page.getByText("Constancia 2026 enviada a Beta donor.")).toBeVisible();
+    await expect(page.getByText(lane.sentTo("Beta donor"))).toBeVisible();
   } finally {
     alpha.release();
   }
 });
 
-test("coalesces a settled-equality search with an immediate year refresh", async ({ page }) => {
+laneTest("coalesces a settled-equality search with an immediate year refresh", async (page, lane) => {
   const refreshBundlePaths = [
     "/api/documents",
     "/api/exports/f960",
@@ -1201,7 +1298,7 @@ test("coalesces a settled-equality search with an immediate year refresh", async
     if (capture && refreshBundlePaths.includes(url.pathname)) {
       bundleCounts.set(url.pathname, (bundleCounts.get(url.pathname) ?? 0) + 1);
     }
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = url.searchParams.get("year");
@@ -1209,11 +1306,11 @@ test("coalesces a settled-equality search with an immediate year refresh", async
     if (capture) {
       previewGets.push({ year, search });
     }
-    await fulfillJson(route, preview(Number(year), [`Coalesced ${year} ${search ?? "base"}`]));
+    await fulfillJson(route, lane.preview(Number(year), [`Coalesced ${year} ${search ?? "base"}`]));
     return true;
   });
 
-  const search = certificateSearch(page);
+  const search = searchField(page, lane);
   await search.fill("A");
   await expect(page.getByText("Coalesced 2026 A")).toBeVisible();
   capture = true;
@@ -1236,7 +1333,7 @@ test("coalesces a settled-equality search with an immediate year refresh", async
   resetCapture();
   await search.fill("B");
   await search.fill("A");
-  await certificateYearSelect(page).selectOption("2025");
+  await yearSelect(page, lane).selectOption("2025");
   await expect(page.getByText("Coalesced 2025 A")).toBeVisible();
   await page.waitForTimeout(550);
 
@@ -1244,7 +1341,7 @@ test("coalesces a settled-equality search with an immediate year refresh", async
   expectSingleRefreshBundle();
 });
 
-test("retries the settled year refresh after its current bundle fails", async ({ page }) => {
+laneTest("retries the settled year refresh after its current bundle fails", async (page, lane) => {
   const refreshBundlePaths = [
     "/api/documents",
     "/api/exports/f960",
@@ -1262,7 +1359,7 @@ test("retries the settled year refresh after its current bundle fails", async ({
     if (capture && refreshBundlePaths.includes(url.pathname)) {
       bundleCounts.set(url.pathname, (bundleCounts.get(url.pathname) ?? 0) + 1);
     }
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = url.searchParams.get("year");
@@ -1276,18 +1373,18 @@ test("retries the settled year refresh after its current bundle fails", async ({
         return true;
       }
     }
-    await fulfillJson(route, preview(Number(year), [`Retried ${year} ${search ?? "base"}`]));
+    await fulfillJson(route, lane.preview(Number(year), [`Retried ${year} ${search ?? "base"}`]));
     return true;
   });
 
-  const search = certificateSearch(page);
+  const search = searchField(page, lane);
   await search.fill("A");
   await expect(page.getByText("Retried 2026 A")).toBeVisible();
   capture = true;
 
   await search.fill("B");
   await search.fill("A");
-  await certificateYearSelect(page).selectOption("2025");
+  await yearSelect(page, lane).selectOption("2025");
   await expect.poll(() => delayedLeaderSeen).toBe(true);
   await page.waitForTimeout(550);
 
@@ -1307,7 +1404,7 @@ test("retries the settled year refresh after its current bundle fails", async ({
   }
 });
 
-test("discards a queued identical follower when its pending leader succeeds", async ({ page }) => {
+laneTest("discards a queued identical follower when its pending leader succeeds", async (page, lane) => {
   const refreshBundlePaths = [
     "/api/documents",
     "/api/exports/f960",
@@ -1325,7 +1422,7 @@ test("discards a queued identical follower when its pending leader succeeds", as
     if (capture && refreshBundlePaths.includes(url.pathname)) {
       bundleCounts.set(url.pathname, (bundleCounts.get(url.pathname) ?? 0) + 1);
     }
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = url.searchParams.get("year");
@@ -1335,18 +1432,18 @@ test("discards a queued identical follower when its pending leader succeeds", as
       pendingLeaderSeen = true;
       await pendingLeader.promise;
     }
-    await fulfillJson(route, preview(Number(year), [`Pending success ${year} ${search ?? "base"}`]));
+    await fulfillJson(route, lane.preview(Number(year), [`Pending success ${year} ${search ?? "base"}`]));
     return true;
   });
 
-  const search = certificateSearch(page);
+  const search = searchField(page, lane);
   await search.fill("A");
   await expect(page.getByText("Pending success 2026 A")).toBeVisible();
   capture = true;
 
   await search.fill("B");
   await search.fill("A");
-  await certificateYearSelect(page).selectOption("2025");
+  await yearSelect(page, lane).selectOption("2025");
   await expect.poll(() => pendingLeaderSeen).toBe(true);
   await page.waitForTimeout(550);
   expect(finalPreviewGets).toBe(1);
@@ -1364,7 +1461,7 @@ test("discards a queued identical follower when its pending leader succeeds", as
   }
 });
 
-test("stops after one queued retry failure and surfaces the current error", async ({ page }) => {
+laneTest("stops after one queued retry failure and surfaces the current error", async (page, lane) => {
   const delayedLeader = deferred();
   const delayedRetry = deferred();
   let finalPreviewGets = 0;
@@ -1374,7 +1471,7 @@ test("stops after one queued retry failure and surfaces the current error", asyn
 
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
-    if (url.pathname !== "/api/certificates/annual" || request.method() !== "GET") {
+    if (url.pathname !== lane.previewPath || request.method() !== "GET") {
       return false;
     }
     const year = url.searchParams.get("year");
@@ -1394,18 +1491,18 @@ test("stops after one queued retry failure and surfaces the current error", asyn
         return true;
       }
     }
-    await fulfillJson(route, preview(Number(year), [`Unexpected retry ${finalPreviewGets}`]));
+    await fulfillJson(route, lane.preview(Number(year), [`Unexpected retry ${finalPreviewGets}`]));
     return true;
   });
 
-  const search = certificateSearch(page);
+  const search = searchField(page, lane);
   await search.fill("A");
   await expect(page.getByText("Unexpected retry 0")).toBeVisible();
   capture = true;
 
   await search.fill("B");
   await search.fill("A");
-  await certificateYearSelect(page).selectOption("2025");
+  await yearSelect(page, lane).selectOption("2025");
   await expect.poll(() => delayedLeaderSeen).toBe(true);
   await page.waitForTimeout(550);
 
@@ -1423,7 +1520,7 @@ test("stops after one queued retry failure and surfaces the current error", asyn
   }
 });
 
-test("keeps every newer export bundle value when an older certificate finishes last", async ({ page }) => {
+laneTest("keeps every newer export bundle value when an older certificate finishes last", async (page, lane) => {
   const oldCertificate = deferred();
   const bundleCalls = new Map<string, number>();
   const certificateSearches: string[] = [];
@@ -1443,17 +1540,17 @@ test("keeps every newer export bundle value when an older certificate finishes l
       await fulfillJson(route, { audit: [], donorDataVerified: false });
       return true;
     }
-    if (url.pathname === "/api/certificates/annual" && request.method() === "GET") {
+    if (url.pathname === lane.previewPath && request.method() === "GET") {
       const search = searchQuery(route) ?? "";
       if (capture) certificateSearches.push(search);
       if (search === "old") {
         oldCertificateSeen = true;
         await oldCertificate.promise;
-        await fulfillJson(route, preview(2026, ["Old bundle certificate"]));
+        await fulfillJson(route, lane.preview(2026, ["Old bundle certificate"]));
         oldCertificateCompleted = true;
         return true;
       }
-      await fulfillJson(route, preview(2026, [search === "new" ? "New bundle certificate" : "Initial bundle certificate"]));
+      await fulfillJson(route, lane.preview(2026, [search === "new" ? "New bundle certificate" : "Initial bundle certificate"]));
       return true;
     }
     if (!capture || request.method() !== "GET") {
@@ -1497,7 +1594,7 @@ test("keeps every newer export bundle value when an older certificate finishes l
 
   await expect(page.getByText("Initial bundle certificate")).toBeVisible();
   capture = true;
-  const search = certificateSearch(page);
+  const search = searchField(page, lane);
   await search.fill("old");
   await expect.poll(() => oldCertificateSeen).toBe(true);
   await search.fill("new");
@@ -1564,7 +1661,7 @@ test("keeps the newer document page when an older automatic document request fin
       if (search === "old") {
         await oldCertificate.promise;
       }
-      await fulfillJson(route, preview(2026, [search === "new" ? "New document preview" : "Initial document preview"]));
+      await fulfillJson(route, SALVADORAN.preview(2026, [search === "new" ? "New document preview" : "Initial document preview"]));
       return true;
     }
     return false;
@@ -1572,7 +1669,7 @@ test("keeps the newer document page when an older automatic document request fin
 
   await expect(page.getByText("Initial document preview")).toBeVisible();
   capture = true;
-  const search = certificateSearch(page);
+  const search = searchField(page, SALVADORAN);
   await search.fill("old");
   await expect.poll(() => oldDocumentsSeen).toBe(true);
   await search.fill("new");

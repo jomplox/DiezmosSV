@@ -15,29 +15,17 @@ describe("authenticated account state boundary", () => {
 
     for (const reset of [
       "setDocuments([])",
-      "setAudit([])",
       "setUsers([])",
-      "setCredentials(null)",
-      "setEmailTemplates(null)",
       "setAdvancedDteOpen(false)",
       "setBackups([])",
-      "setAnalytics(null)",
-      "setStripeStatementPreview(null)"
+      "annualRuns.reset()"
     ]) {
       expect(appSource).toContain(reset);
     }
   });
 
   it("defense-in-depth guards privileged panels by the current account role", () => {
-    expect(appSource).toContain('view === "credentials" && can(user, "OWNER")');
+    expect(appSource).toMatch(/can\(user, "OWNER"\) && \(\s*<CredentialsSection/);
     expect(appSource).toContain('advancedDteOpen && can(user, "OPERATOR")');
-  });
-
-  it("invalidates the independent Stripe statement lane at the account boundary", () => {
-    expect(appSource).toContain("stripeStatementOperationClaimsRef.current.clear()");
-    expect(appSource).toContain("stripeStatementSearchInputGenerationRef.current += 1");
-    expect(appSource).toContain("invalidateStripeStatementPreview(certificateResetYear, \"\")");
-    expect(appSource).toContain("resetStripeStatementBulkTraversal(certificateResetYear)");
-    expect(appSource).toContain("annualReportOperationClaimsRef.current.clear()");
   });
 });

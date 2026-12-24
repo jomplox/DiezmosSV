@@ -30,6 +30,8 @@ describe("U.S. organization field rules", () => {
     ...absent,
     ["surrounding whitespace", "  Example Nonprofit\n", accepted("Example Nonprofit")],
     ["non-ASCII letters", "Fundación Ejemplo “Ñandú”", accepted("Fundación Ejemplo “Ñandú”")],
+    ["mixed case with an accented letter", "Friends of Misión Ejemplo Norte", accepted("Friends of Misión Ejemplo Norte")],
+    ["upper case without the accent", "FRIENDS OF MISION EJEMPLO NORTE", accepted("FRIENDS OF MISION EJEMPLO NORTE")],
     ["80 characters", "L".repeat(80), accepted("L".repeat(80))],
     ["81 characters", "L".repeat(81), invalid]
   ])("legal name: %s", (_label, raw, expected) => {
