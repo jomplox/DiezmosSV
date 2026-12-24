@@ -279,6 +279,7 @@ import {
   claimWompiFiscalCorrectionDocument as claimWompiFiscalCorrectionDocumentRepository,
   clearFiscalCorrectionMhDispatchStarted as clearFiscalCorrectionMhDispatchStartedRepository,
   createFiscalCorrectionAudit as createFiscalCorrectionAuditRepository,
+  deferFiscalCorrectionTransmission as deferFiscalCorrectionTransmissionRepository,
   finalizeDirectFiscalCorrectionGenerationDisabled as finalizeDirectFiscalCorrectionGenerationDisabledRepository,
   finalizeFiscalCorrection as finalizeFiscalCorrectionRepository,
   finalizeWompiFiscalCorrectionFailure as finalizeWompiFiscalCorrectionFailureRepository,
@@ -838,6 +839,15 @@ export class Repository {
       claimId,
       outcome
     );
+  }
+
+  async deferFiscalCorrectionTransmission(input: {
+    correction: FiscalCorrectionRecord;
+    documentId: string;
+    documentClaimId: string;
+    reason: string;
+  }): Promise<boolean> {
+    return deferFiscalCorrectionTransmissionRepository(this.db, this.auditContext, input);
   }
 
   async claimWompiFiscalCorrectionDocument(input: {

@@ -543,6 +543,9 @@ export async function updateClaimedDocumentSigned(
   return Boolean(updated);
 }
 
+// A correction that has failed takes nothing: a late delivery of it would claim the CDE it left
+// for the scheduled job, stop at the correction's mark, and leave the CDE claimed with nobody to
+// send it.
 export async function claimDocumentTransmission(
   db: D1Database,
   id: string,
@@ -568,9 +571,16 @@ export async function claimDocumentTransmission(
                 AND status IN ('QUEUED', 'PROCESSING', 'REVIEW_REQUIRED')
                 AND ? <> 'fiscal_correction_' || fiscal_corrections.id
            )
+           AND NOT EXISTS (
+             SELECT 1
+               FROM fiscal_corrections
+              WHERE status = 'FAILED'
+                AND ((document_id = dte_documents.id AND fiscal_claim_id = ?)
+                  OR (wompi_event_id = dte_documents.wompi_event_id AND 'fiscal_correction_' || id = ?))
+           )
          RETURNING id`
     )
-    .bind(claimId, claimedAt, claimedAt, id, expectedStatus, signedJws, claimId)
+    .bind(claimId, claimedAt, claimedAt, id, expectedStatus, signedJws, claimId, claimId, claimId)
     .first<{ id: string }>();
   return Boolean(row);
 }
@@ -942,19 +952,36 @@ export async function markDocumentTransmissionDeferred(
   claimId: string,
   reason: string
 ): Promise<boolean> {
-  const row = await db
+  const row = await deferTransmissionStatement(db, { documentId: id, claimId, reason, deferredAt: nowIso() })
+    .first<{ id: string }>();
+  return Boolean(row);
+}
+
+/** `only` adds a condition, with its own bindings, to those every deferral has. */
+export function deferTransmissionStatement(
+  db: D1Database,
+  input: { documentId: string; claimId: string; reason: string; deferredAt: string },
+  only: { sql: string; bindings: string[] } = { sql: "", bindings: [] }
+): D1PreparedStatement {
+  return db
     .prepare(
       `UPDATE dte_documents
          SET status = 'SIGNED', transmission_deferred_at = ?, sello_recibido = NULL,
              mh_estado = ?, mh_observaciones_json = ?, fiscal_operation_claim_id = NULL,
              fiscal_operation_claimed_at = NULL, fiscal_operation_kind = NULL,
              fiscal_operation_event_id = NULL, updated_at = ?
-         WHERE id = ? AND status = 'SIGNED' AND fiscal_operation_claim_id = ?
+         WHERE id = ? AND status = 'SIGNED' AND fiscal_operation_claim_id = ? ${only.sql}
          RETURNING id`
     )
-    .bind(nowIso(), "MH_NO_DISPONIBLE", JSON.stringify([reason]), nowIso(), id, claimId)
-    .first<{ id: string }>();
-  return Boolean(row);
+    .bind(
+      input.deferredAt,
+      "MH_NO_DISPONIBLE",
+      JSON.stringify([input.reason]),
+      input.deferredAt,
+      input.documentId,
+      input.claimId,
+      ...only.bindings
+    );
 }
 
 // CDE con transmisión diferida (MH no disponible al emitir): el cron de 15 minutos
