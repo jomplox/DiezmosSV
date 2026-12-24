@@ -7,10 +7,15 @@ import { newId } from "../utils/ids";
 import { BRANDING_DISPLAY_NAME_SETTING_KEY, parseBrandingSettings } from "./branding";
 import { claimProviderCreation } from "./donations";
 import { logWorkerError } from "./observability";
-import { createStripeGateway, type StripeCheckoutSnapshot } from "./stripeClient";
+import {
+  createStripeGateway,
+  STRIPE_CREATE_DURATION_LIMIT_MS,
+  type StripeCheckoutSnapshot
+} from "./stripeClient";
 import {
   buildStripeCheckoutSessionParams,
   integrationIdentifierForRequest,
+  isSameStripeAccount,
   resolveStripeConfiguration,
   StripeConfigurationError,
   stripeCheckoutRequestFingerprint,
@@ -20,6 +25,14 @@ import {
 import { assertEventMode, epochIso, optionalRecord, StripeWebhookEventError } from "./stripeEventFields";
 
 const CREATION_ATTEMPT_LIMIT = 3;
+/**
+ * How long after the last attempt "Stripe has no session" is believed: ten minutes. Until
+ * then a create may still be under way there, or have finished without showing yet. It is
+ * twice the longest one attempt can keep asking (four minutes), and two minutes more.
+ */
+const ABSENCE_WAIT_MS = 2 * STRIPE_CREATE_DURATION_LIMIT_MS + 2 * 60 * 1000;
+/** Our clock and Stripe's may differ. */
+const CLOCK_MARGIN_MS = 5 * 60 * 1000;
 const RECOVERY_WINDOW_MS = 15 * 60 * 1000;
 const RECOVERY_LEASE_MS = 60 * 1000;
 const RECOVERY_IDENTITY_LIMIT = 5;
@@ -43,14 +56,15 @@ export type StripeEmbeddedSession = StripeCheckoutSnapshot & { clientSecret: str
 export type StripeRecoveryRefusal = "RECOVERY_IN_PROGRESS" | "RECOVERY_LIMITED";
 
 /**
- * After UNAVAILABLE and CONFLICT only a new request can open a session. After the others
- * the donor repeats this one, and must: INDETERMINATE and CREATION_FAILED may both leave a
- * session at Stripe that we cannot name yet.
+ * After UNAVAILABLE, NOT_OPENED and CONFLICT only a new request can open a session. After
+ * the others the donor repeats this one, and must: INDETERMINATE and CREATION_FAILED may
+ * both leave a session at Stripe that we cannot name yet. NOT_OPENED says that Stripe has none.
  */
 export type StripeCheckoutRefusal =
   | "IN_PROGRESS"
   | "INDETERMINATE"
   | "UNAVAILABLE"
+  | "NOT_OPENED"
   | "CONFLICT"
   | "CREATION_FAILED"
   | "RETRIEVAL_FAILED"
@@ -73,8 +87,9 @@ interface CreationClaim {
  *
  * The reservation is stored before Stripe is asked. A create without a clear answer keeps
  * its idempotency key, so asking again finds the same session; only when every create under
- * a key was clearly rejected does the next one move to a new key. When the session cannot be
- * stored it is still returned: its event, or a read by session id, attaches it later.
+ * a key was clearly rejected, or Stripe has shown that it holds no session, does the next one
+ * move to a new key. When the session cannot be stored it is still returned: its event, or a
+ * read, attaches it later.
  */
 export async function openStripeCheckout(
   context: StripeCheckoutContext,
@@ -220,6 +235,26 @@ async function resumeCheckout(
   }
 
   const request = await creationRequest(context, configuration, existing.id, gift);
+  // "None" is not final until a new attempt begins: Stripe is asked again first.
+  if (existing.error_code !== "stripe_checkout_not_opened") {
+    const reclaimed = await reclaimCreation(context, configuration, existing, request);
+    if (reclaimed.kind !== "INDETERMINATE") return reclaimed;
+  }
+
+  const lookup = await lookUpSession(context, configuration, existing.id, request.fingerprint);
+  if (lookup.kind === "UNKNOWN") return { kind: "INDETERMINATE" };
+  if (lookup.kind === "FOUND") return standingCheckout(context, configuration, lookup.checkout);
+  return lookup.checkout.creation_attempt_count >= CREATION_ATTEMPT_LIMIT
+    ? { kind: "NOT_OPENED" }
+    : reclaimCreation(context, configuration, lookup.checkout, request);
+}
+
+async function reclaimCreation(
+  context: StripeCheckoutContext,
+  configuration: StripeRuntimeConfiguration,
+  existing: StripeCheckoutRecord,
+  request: Awaited<ReturnType<typeof creationRequest>>
+): Promise<CreationClaim | StripeCheckoutOpening> {
   const rejected = existing.creation_outcome_class === "DEFINITE_FAILURE";
   // Stripe refuses a key it has seen with other parameters. After a clear rejection the
   // next attempt has a key of its own.
@@ -251,6 +286,55 @@ async function resumeCheckout(
   return current
     ? standingCheckout(context, configuration, current)
     : { kind: "INDETERMINATE" };
+}
+
+/**
+ * Asks Stripe for the session of a reservation whose creates were unclear. One that names
+ * the reservation and is its gift's is attached at once. None is recorded only when it can
+ * be believed: from the account that was asked to create, and ABSENCE_WAIT_MS after the last
+ * attempt. Anything else, two sessions included, leaves the reservation as it was.
+ */
+async function lookUpSession(
+  context: StripeCheckoutContext,
+  configuration: StripeRuntimeConfiguration,
+  checkoutId: string,
+  fingerprint: string
+): Promise<{ kind: "FOUND" | "ABSENT"; checkout: StripeCheckoutRecord } | { kind: "UNKNOWN" }> {
+  const { env, repo } = context;
+  const checkout = await repo.getStripeCheckoutById(checkoutId);
+  if (!checkout) return { kind: "UNKNOWN" };
+  if (checkout.stripe_session_id) return { kind: "FOUND", checkout };
+
+  const read = await claimRecoveryRead(context, "STATUS_RECOVERY", checkout.id);
+  if (read.kind !== "CLAIMED") return { kind: "UNKNOWN" };
+  const absenceIsClear = isSameStripeAccount(checkout.request_fingerprint, fingerprint)
+    && Date.now() - Date.parse(checkout.updated_at) >= ABSENCE_WAIT_MS;
+  let session: StripeCheckoutSnapshot | undefined;
+  try {
+    const since = Math.floor((Date.parse(checkout.created_at) - CLOCK_MARGIN_MS) / 1000);
+    const named = (await createStripeGateway(configuration).listCheckoutSessionsSince(since))
+      .filter(({ clientReferenceId, metadata }) => (
+        clientReferenceId === checkout.id || metadata.checkout_id === checkout.id
+      ));
+    if (named.length > 1) throw new Error("Stripe has several Checkout Sessions for one reservation");
+    session = named[0];
+    if (session) assertReservedSession(session, checkout);
+    await repo.finalizeStripeProviderRecoveryRead({ id: read.id, outcome: "COMPLETE", now: nowIso() });
+  } catch (error) {
+    logWorkerError(env, "stripe_checkout_lookup_failed", error);
+    await repo.finalizeStripeProviderRecoveryRead({ id: read.id, outcome: "FAILED", now: nowIso() });
+    return { kind: "UNKNOWN" };
+  }
+
+  if (session) {
+    const attached = await attachSession(repo, checkout, session);
+    return attached ? { kind: "FOUND", checkout: attached } : { kind: "UNKNOWN" };
+  }
+  if (!absenceIsClear) return { kind: "UNKNOWN" };
+  const ruledOut = await repo.ruleOutStripeCheckoutSession(checkout);
+  if (ruledOut) return { kind: "ABSENT", checkout: ruledOut };
+  const current = await repo.getStripeCheckoutById(checkout.id);
+  return current?.stripe_session_id ? { kind: "FOUND", checkout: current } : { kind: "UNKNOWN" };
 }
 
 async function createSession(
@@ -444,6 +528,11 @@ function assertCreatedSession(
   session: StripeCheckoutSnapshot,
   checkout: StripeCheckoutRecord
 ): asserts session is StripeEmbeddedSession {
+  assertReservedSession(session, checkout);
+  assertEmbeddedSession(session);
+}
+
+function assertReservedSession(session: StripeCheckoutSnapshot, checkout: StripeCheckoutRecord): void {
   if (
     checkout.gift_type === "UNSPECIFIED"
     || !isReservedGift(session, checkout)
@@ -453,7 +542,6 @@ function assertCreatedSession(
   ) {
     throw new Error("Stripe Checkout response did not match the reserved donation");
   }
-  assertEmbeddedSession(session);
 }
 
 function assertEmbeddedSession(session: StripeCheckoutSnapshot): asserts session is StripeEmbeddedSession {

@@ -336,6 +336,8 @@ describe("Stripe public donation routes", () => {
     }> = [];
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
+      // Stripe shows no session under this reservation.
+      if (request.method === "GET") return stripeJson({ object: "list", data: [], has_more: false });
       providerRequests.push({
         authorization: request.headers.get("authorization") ?? "",
         body: await request.text(),
@@ -400,6 +402,16 @@ describe("Stripe public donation routes", () => {
       expect(retry.response.status, drift.name).toBe(409);
       expect(retry.body, drift.name).toMatchObject({ error: "stripe_checkout_indeterminate" });
       expect(providerRequests, drift.name).toHaveLength(originalProviderCallCount);
+      database.exec("DELETE FROM stripe_provider_recovery_reads");
+    }
+
+    // Long after the attempt, "none" from Stripe is believed only from the account that was
+    // asked to create: with another key or address it may just be another account.
+    database.exec("UPDATE stripe_checkout_sessions SET updated_at = '2000-01-01T00:00:00.000Z'");
+    for (const drift of driftCases.filter(({ name }) => name === "proxy" || name === "restricted key")) {
+      const retry = await createCheckout(drift.env!, { requestId, amount: 50, frequency: "once" });
+      expect(retry.body, drift.name).toMatchObject({ error: "stripe_checkout_indeterminate" });
+      expect(providerRequests, drift.name).toHaveLength(originalProviderCallCount);
     }
 
     expect(database.prepare(
@@ -411,8 +423,27 @@ describe("Stripe public donation routes", () => {
       creation_attempt_count: 1,
       creation_outcome_class: "AMBIGUOUS",
       idempotency_generation: 1,
-      request_fingerprint: expect.stringMatching(/^v2:[0-9a-f]{64}$/)
+      request_fingerprint: expect.stringMatching(/^v3:[0-9a-f]{64}:[0-9a-f]{64}$/)
     });
+
+    const moved = await createCheckout(driftCases[1].env!, { requestId, amount: 50, frequency: "once" });
+    expect(moved.response.status).toBe(502);
+    expect(new Set(providerRequests.slice(originalProviderCallCount).map((request) => request.idempotencyKey)))
+      .toEqual(new Set([`stripe-checkout:${requestId}:generation:2`]));
+  });
+
+  // A row stored before the fingerprint named the account cannot say which one was asked.
+  it("does not believe Stripe has no session for a reservation that does not say its account", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (_input, init) => init?.method === "GET"
+      ? stripeJson({ object: "list", data: [], has_more: false })
+      : stripeJson({ error: { type: "api_error", message: "ambiguous fixture" } }, 500, { "stripe-should-retry": "false" })));
+    const proxyEnv = stripeProxyEnv(workerEnv);
+    await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" });
+    database.exec(
+      "UPDATE stripe_checkout_sessions SET request_fingerprint = 'v2:stale', updated_at = '2000-01-01T00:00:00.000Z'"
+    );
+    const retry = await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" });
+    expect(retry.body).toMatchObject({ error: "stripe_checkout_indeterminate" });
   });
 
   it("keeps an exhausted ambiguous Checkout indeterminate on the same identity", async () => {
@@ -420,6 +451,7 @@ describe("Stripe public donation routes", () => {
     const creationBodies: string[] = [];
     vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
+      if (request.method === "GET") return stripeJson({ object: "list", data: [], has_more: false });
       creationKeys.push(request.headers.get("idempotency-key") ?? "");
       creationBodies.push(await request.text());
       return stripeJson({ error: { type: "api_error", message: "ambiguous fixture" } }, 500, {

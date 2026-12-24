@@ -364,6 +364,30 @@ export async function failStripeCheckoutCreation(
   return Number(result.meta?.changes ?? 0) > 0;
 }
 
+/**
+ * Records that Stripe has no session for a reservation, so that its next attempt moves to a
+ * new key. Null when an attempt or a session came after the row that was looked up.
+ * `updated_at` stays: it says when the last attempt was, and a later look needs that.
+ */
+export async function ruleOutStripeCheckoutSession(
+  db: D1Database,
+  lookedUp: Pick<StripeCheckoutRecord, "id" | "status" | "creation_attempt_count" | "updated_at">
+): Promise<StripeCheckoutRecord | null> {
+  return db.prepare(
+    `UPDATE stripe_checkout_sessions
+        SET status = 'FAILED', creation_outcome_class = 'DEFINITE_FAILURE',
+            error_code = 'stripe_checkout_not_opened'
+      WHERE id = ? AND status = ? AND creation_attempt_count = ? AND updated_at = ?
+        AND stripe_session_id IS NULL
+      RETURNING *`
+  ).bind(
+    lookedUp.id,
+    lookedUp.status,
+    lookedUp.creation_attempt_count,
+    lookedUp.updated_at
+  ).first<StripeCheckoutRecord>();
+}
+
 export async function reclaimStripeCheckoutCreation(
   db: D1Database,
   input: {

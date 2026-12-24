@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { MockStripeAccount, type MockStripeFailure } from "../../src/worker/services/stripeClient";
+import {
+  buildStripeCheckoutSessionParams,
+  integrationIdentifierForRequest
+} from "../../src/worker/services/stripeDonations";
 import type { Env } from "../../src/worker/types";
 import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
@@ -22,6 +26,7 @@ installWorkerFetchGlobals();
 
 const requestId = "0c2e2165-edb7-4e4b-bc50-95a7fa3cdfe5";
 const gift = { requestId, amount: 50, frequency: "once" } as const;
+const otherRequestId = "5d1f3c0e-9a55-4a0b-8f4e-1f2d3c4b5a69";
 const firstKey = `stripe-checkout:${requestId}`;
 const secondKey = `${firstKey}:generation:2`;
 
@@ -67,6 +72,13 @@ const indeterminate = {
 const unavailable = {
   status: 409,
   body: { error: "stripe_checkout_unavailable", message: "Inicie una nueva entrega para continuar con Stripe." }
+};
+const notOpened = {
+  status: 409,
+  body: {
+    error: "stripe_checkout_not_opened",
+    message: "Su entrega no llegó a iniciarse y no se ha recibido nada. Puede comenzar de nuevo."
+  }
 };
 const conflict = {
   status: 409,
@@ -142,8 +154,6 @@ describe("what a donor's request is told", () => {
 
   it.each<[string, string, typeof inProgress]>([
     ["being created", "status = 'CREATING', stripe_session_id = NULL, creation_attempt_count = 2", inProgress],
-    ["being created for the last time", "status = 'CREATING', stripe_session_id = NULL, creation_attempt_count = 3", indeterminate],
-    ["left ambiguous for the last time", "status = 'FAILED', stripe_session_id = NULL, creation_outcome_class = 'AMBIGUOUS', creation_attempt_count = 3", indeterminate],
     ["rejected for the last time", "status = 'FAILED', stripe_session_id = NULL, creation_outcome_class = 'DEFINITE_FAILURE', creation_attempt_count = 3", unavailable],
     ["complete", "status = 'COMPLETE'", unavailable],
     ["expired", "status = 'EXPIRED'", unavailable],
@@ -233,21 +243,10 @@ describe("what a donor's request is told", () => {
 });
 
 describe("the creation budget", () => {
-  const fill = (count: number, client: string) => {
-    const now = new Date();
-    const insert = database.prepare(
-      `INSERT INTO provider_creation_claims (id, provider, client_key_hash, stripe_request_id, claimed_at, expires_at)
-       VALUES (?, 'STRIPE', ?, ?, ?, ?)`
-    );
-    for (let index = 0; index < count; index += 1) {
-      insert.run(`seed_${index}`, client, `seed-${index}`, now.toISOString(), new Date(+now + 900_000).toISOString());
-    }
-  };
   const capacityAudits = () => database.prepare(
     "SELECT entity_id, metadata_json FROM audit_logs WHERE action = 'PROVIDER_CREATION_CAPACITY_EXHAUSTED'"
   ).all().map((row) => ({ ...JSON.parse(String(row.metadata_json)), entity: String(row.entity_id).split(":")[0] }));
   const exhausted = [{ scope: "PROVIDER", provider: "STRIPE", windowMinutes: 15, limit: 600, entity: "stripe" }];
-  const ownClient = () => String(database.prepare("SELECT client_key_hash FROM provider_creation_claims").get()!.client_key_hash);
 
   it("refuses a first request over capacity and leaves the evidence", async () => {
     fill(600, "others");
@@ -269,7 +268,7 @@ describe("the creation budget", () => {
     stripe.failNextCreate("rejected");
     expect(await ask()).toEqual(creationFailed);
     const client = ownClient();
-    database.exec("UPDATE stripe_checkout_sessions SET provider_creation_claim_id = NULL; DELETE FROM provider_creation_claims");
+    forgetClaims();
     fill(600, "others");
     expect(await ask()).toEqual(busy);
     expect(capacityAudits()).toEqual(exhausted);
@@ -315,13 +314,9 @@ describe("a create Stripe did not confirm", () => {
   });
 
   it("is asked for three times at most", async () => {
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      stripe.failNextCreate("timeout", { afterOpening: true });
-      expect(await ask()).toEqual(creationFailed);
-    }
+    await unclearAttempts(3);
     expect(await ask()).toEqual(indeterminate);
     expect(stripe.createKeys).toEqual([firstKey, firstKey, firstKey]);
-    expect(stripe.sessions).toHaveLength(1);
   });
 
   it("waits for an attempt under way, then takes it over under the same key", async () => {
@@ -489,7 +484,24 @@ describe("one gift opens one session at most", () => {
       abandonAttempt();
       await failedAsk("rejected");
     },
-    "an open Checkout": () => ask()
+    "an open Checkout": () => ask(),
+    "three attempts without an answer": () => unclearAttempts(3),
+    "three attempts without an answer long ago": async () => { await unclearAttempts(3); lastAttemptWasLongAgo(); },
+    "a lost answer and two without one long ago": async () => {
+      await failedAsk("timeout", true);
+      await unclearAttempts(2);
+      lastAttemptWasLongAgo();
+    },
+    "no answer and a new name long ago": async () => {
+      await failedAsk("timeout");
+      renameOrganization();
+      lastAttemptWasLongAgo();
+    },
+    "a lost answer and a new name long ago": async () => {
+      await failedAsk("timeout", true);
+      renameOrganization();
+      lastAttemptWasLongAgo();
+    }
   };
   const answers: Record<string, () => void> = {
     "answers": () => undefined,
@@ -566,7 +578,7 @@ describe("one gift opens one session at most", () => {
     await failedAsk("timeout", true);
     await failedAsk("rejected");
     await failedAsk("rejected");
-    expect(await ask()).toEqual(indeterminate);
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
     expect(stripe.createKeys).toEqual([firstKey, firstKey, firstKey]);
     expect(await complete()).toEqual({ status: 200, code: null });
     expect(await ask()).toEqual(unavailable);
@@ -599,6 +611,189 @@ describe("one gift opens one session at most", () => {
   });
 });
 
+// When neither the answers nor the attempts left can tell whether a session was opened,
+// Stripe's own list is asked. A session it shows is always the gift's. That it shows none
+// says something only once no create can still be under way there: ten minutes after the last.
+describe("looking for the session of an unclear create", () => {
+  const lastAttempt = Date.parse("2026-08-10T12:00:00.000Z");
+  const minutes = (count: number) => count * 60 * 1000;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: lastAttempt });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** An unclear create that this request cannot repeat, and the key a later one would use. */
+  const stuck: Array<[string, () => Promise<void>]> = [
+    ["its attempts are used", () => unclearAttempts(3)],
+    ["a setting changed", async () => { await unclearAttempts(1); renameOrganization(); }]
+  ];
+
+  it.each(stuck)("returns the session Stripe has once %s, however soon", async (_name, arrange) => {
+    await arrange();
+    await lateSession();
+    const attempts = stripe.createKeys.length;
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+    expect(checkouts()).toMatchObject([{ status: "OPEN", stripe_session_id: stripe.sessions[0].id, error_code: null }]);
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+    expect(stripe.createKeys).toHaveLength(attempts);
+  });
+
+  it("finds a session opened by the first of several attempts", async () => {
+    await failedAsk("timeout", true);
+    vi.setSystemTime(lastAttempt + minutes(45));
+    await unclearAttempts(2);
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+  });
+
+  it("offers a new start ten minutes after the last attempt, not before", async () => {
+    await unclearAttempts(3);
+    const unclear = checkouts();
+    vi.setSystemTime(lastAttempt + minutes(10) - 1);
+    expect(await ask()).toEqual(indeterminate);
+    expect(checkouts()).toEqual(unclear);
+
+    vi.setSystemTime(lastAttempt + minutes(10));
+    expect(await ask()).toEqual(notOpened);
+    expect(await ask()).toEqual(notOpened);
+    expect(stripe.createKeys).toEqual([firstKey, firstKey, firstKey]);
+    expect(await ask({ ...gift, requestId: otherRequestId })).toEqual({ status: 201, body: clientBody() });
+    expect(stripe.sessions).toHaveLength(1);
+  });
+
+  it("goes on under a new key ten minutes after the last attempt, not before", async () => {
+    await unclearAttempts(1);
+    renameOrganization();
+    vi.setSystemTime(lastAttempt + minutes(10) - 1);
+    expect(await ask()).toEqual(indeterminate);
+    expect(stripe.createKeys).toEqual([firstKey]);
+
+    vi.setSystemTime(lastAttempt + minutes(10));
+    expect(await ask()).toEqual({ status: 201, body: clientBody() });
+    expect(stripe.createKeys).toEqual([firstKey, secondKey]);
+    expect(stripe.sessions).toHaveLength(1);
+  });
+
+  it("counts the ten minutes from the last attempt, not the first", async () => {
+    await unclearAttempts(1);
+    vi.setSystemTime(lastAttempt + minutes(9));
+    await unclearAttempts(2);
+    vi.setSystemTime(lastAttempt + minutes(18));
+    expect(await ask()).toEqual(indeterminate);
+    vi.setSystemTime(lastAttempt + minutes(19));
+    expect(await ask()).toEqual(notOpened);
+  });
+
+  it.each(stuck)("attaches a session that appears after Stripe first showed none once %s", async (_name, arrange) => {
+    await arrange();
+    const attempts = stripe.createKeys.length;
+    expect(await ask()).toEqual(indeterminate);
+    await lateSession();
+    vi.setSystemTime(lastAttempt + minutes(30));
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+    expect(stripe.createKeys).toHaveLength(attempts);
+    expect(stripe.sessions).toHaveLength(1);
+  });
+
+  it("attaches a session that appears even after a new start was offered", async () => {
+    await unclearAttempts(3);
+    vi.setSystemTime(lastAttempt + minutes(10));
+    expect(await ask()).toEqual(notOpened);
+    await lateSession();
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+    expect(stripe.createKeys).toHaveLength(3);
+  });
+
+  // "None" was acted on, but the budget held the new create back. The next request looks again.
+  it("attaches a session that appears before the new key was used", async () => {
+    await unclearAttempts(1);
+    renameOrganization();
+    vi.setSystemTime(lastAttempt + minutes(10));
+    const client = ownClient();
+    forgetClaims();
+    fill(5, client);
+    expect(await ask()).toEqual(clientLimited);
+    await lateSession();
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+    expect(stripe.createKeys).toEqual([firstKey]);
+  });
+
+  it("returns the session of a last attempt that is still being stored", async () => {
+    await unclearAttempts(2);
+    d1.failOn(/SET stripe_session_id = \?/);
+    expect(await ask()).toEqual({ status: 201, body: clientBody() });
+    expect(checkouts()).toMatchObject([{ status: "CREATING", creation_attempt_count: 3 }]);
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+  });
+
+  it("never opens another when the session found is already complete", async () => {
+    await unclearAttempts(3);
+    await lateSession();
+    Object.assign(stripe.sessions[0], { status: "complete", paymentStatus: "paid", clientSecret: null });
+    vi.setSystemTime(lastAttempt + minutes(30));
+    expect(await ask()).toEqual(retrievalFailed);
+    expect(checkouts()).toMatchObject([{ stripe_session_id: stripe.sessions[0].id }]);
+    expect(await complete()).toEqual({ status: 200, code: null });
+    expect(await ask()).toEqual(unavailable);
+  });
+
+  const unreadable: Array<[string, () => unknown]> = [
+    ["rejects the question", () => stripe.failNextList("rejected")],
+    ["does not answer", () => stripe.failNextList("timeout")],
+    ["has two sessions for it", async () => {
+      await lateSession();
+      stripe.sessions.push({ ...stripe.sessions[0], id: "cs_test_another_fixture" });
+    }],
+    ["has one for another amount under its name", async () => { (await lateSession()).amountTotal = 7500; }],
+    ["has one in the other mode under its name", async () => { (await lateSession()).livemode = true; }],
+    ["has one that only its metadata names", async () => { (await lateSession()).clientReferenceId = null; }]
+  ];
+  it.each(unreadable)("stays unconfirmed, however late, when Stripe %s", async (_name, arrange) => {
+    await unclearAttempts(3);
+    const unclear = checkouts();
+    await arrange();
+    vi.setSystemTime(lastAttempt + minutes(60));
+    expect(await ask()).toEqual(indeterminate);
+    expect(checkouts()).toEqual(unclear);
+    expect(stripe.createKeys).toHaveLength(3);
+  });
+
+  it("asks Stripe five times in fifteen minutes at most", async () => {
+    await unclearAttempts(3);
+    vi.setSystemTime(lastAttempt + minutes(9));
+    for (let read = 1; read <= 5; read += 1) expect(await ask()).toEqual(indeterminate);
+    vi.setSystemTime(lastAttempt + minutes(11));
+    expect(await ask()).toEqual(indeterminate);
+    expect(recoveryReads()).toHaveLength(5);
+    vi.setSystemTime(lastAttempt + minutes(25));
+    expect(await ask()).toEqual(notOpened);
+  });
+
+  it("does not act on none when the session is attached meanwhile", async () => {
+    await unclearAttempts(3);
+    vi.setSystemTime(lastAttempt + minutes(10));
+    d1.pauseBefore(/error_code = 'stripe_checkout_not_opened'/, async () => {
+      await lateSession();
+      await complete();
+    });
+    expect(await ask()).toEqual(unavailable);
+    expect(checkouts()).toMatchObject([{ status: "COMPLETE" }]);
+  });
+
+  it("does not act on none when another attempt began meanwhile", async () => {
+    await unclearAttempts(1);
+    renameOrganization();
+    vi.setSystemTime(lastAttempt + minutes(10));
+    d1.pauseBefore(/error_code = 'stripe_checkout_not_opened'/, () => failedAsk("timeout", true));
+    expect(await ask()).toEqual(indeterminate);
+    expect(await ask()).toEqual({ status: 201, body: clientBody() });
+    expect(stripe.createKeys).toEqual([firstKey, secondKey, secondKey]);
+    expect(stripe.sessions).toHaveLength(1);
+  });
+});
+
 interface Answer { status: number; body: Record<string, unknown> }
 
 async function ask(body: Parameters<typeof requestCheckout>[1] = gift): Promise<Answer> {
@@ -612,6 +807,58 @@ async function ask(body: Parameters<typeof requestCheckout>[1] = gift): Promise<
 async function failedAsk(failure: MockStripeFailure, afterOpening = false): Promise<void> {
   stripe.failNextCreate(failure, { afterOpening });
   expect(await ask()).toEqual(creationFailed);
+}
+
+/** Claims others hold on the budget for creating at Stripe. */
+function fill(count: number, client: string): void {
+  const now = new Date();
+  const insert = database.prepare(
+    `INSERT INTO provider_creation_claims (id, provider, client_key_hash, stripe_request_id, claimed_at, expires_at)
+     VALUES (?, 'STRIPE', ?, ?, ?, ?)`
+  );
+  for (let index = 0; index < count; index += 1) {
+    insert.run(`seed_${index}`, client, `seed-${index}`, now.toISOString(), new Date(+now + 900_000).toISOString());
+  }
+}
+
+function ownClient(): string {
+  return String(database.prepare("SELECT client_key_hash FROM provider_creation_claims").get()!.client_key_hash);
+}
+
+function forgetClaims(): void {
+  database.exec("UPDATE stripe_checkout_sessions SET provider_creation_claim_id = NULL; DELETE FROM provider_creation_claims");
+}
+
+async function unclearAttempts(count: number): Promise<void> {
+  for (let attempt = 1; attempt <= count; attempt += 1) await failedAsk("timeout");
+}
+
+/** The session of a create that got no answer turns up at Stripe only now. */
+async function lateSession(): Promise<MockStripeAccount["sessions"][number]> {
+  const reserved = database.prepare("SELECT id FROM stripe_checkout_sessions WHERE request_id = ?").get(requestId)!;
+  const params = buildStripeCheckoutSessionParams({
+    checkoutId: String(reserved.id),
+    requestId,
+    amountCents: 5000,
+    frequency: "ONCE",
+    giftType: "TITHE",
+    organizationName: "Organización de Prueba",
+    appOrigin: stripeTestOrigin,
+    paymentMethodConfigurationId: "pmc_mock",
+    integrationIdentifier: await integrationIdentifierForRequest(requestId)
+  });
+  const { createKeys } = stripe;
+  stripe.create(params, firstKey);
+  createKeys.pop();
+  return stripe.sessions[0];
+}
+
+function renameOrganization(): void {
+  database.exec("UPDATE app_settings SET value = 'Otro Nombre de Prueba' WHERE key = 'branding_display_name'");
+}
+
+function lastAttemptWasLongAgo(): void {
+  database.exec("UPDATE stripe_checkout_sessions SET updated_at = '2000-01-01T00:00:00.000Z'");
 }
 
 async function status(sessionId = stripe.sessions[0].id, values: Partial<Env> = {}): Promise<Answer> {
