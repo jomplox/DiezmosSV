@@ -6,6 +6,7 @@ import { RETENTION_FOREIGN_KEY_PROTOCOL } from "../../src/worker/services/retent
 import { Repository } from "../../src/worker/storage/repository";
 import { SqliteD1 } from "./support/sqliteD1";
 import { migratedDatabase, migratedDatabaseThrough } from "./support/migratedDatabase";
+import { insertRow } from "./support/rows";
 
 const migrationsDirectory = resolve(import.meta.dirname, "../../migrations");
 
@@ -3158,7 +3159,7 @@ describe("fiscal repository SQL on SQLite", () => {
       acceptedAt: "2026-07-01T15:00:00.000Z",
       actorId: "user_operator",
       raw: { estado: "PROCESADO" }
-    })).toBe(true);
+    })).toEqual({ notice: null });
 
     expect(database.prepare(
       `SELECT status, fiscal_operation_claim_id, fiscal_operation_kind,
@@ -3375,22 +3376,24 @@ describe("fiscal repository SQL on SQLite", () => {
       post_accept_email_dispatch_started_at: expect.any(String)
     });
 
-    await repository.recordEmailDelivery({
-      documentId: "doc_finalization_crash",
-      toEmail: "donor@example.org",
+    insertRow(database, "email_deliveries", {
+      id: "email_evidence_1",
+      document_id: "doc_finalization_crash",
+      to_email: "donor@example.org",
       status: "FAILED",
-      emailType: "dteReceipt",
-      documentStatusAtSend: "REJECTED"
+      email_type: "dteReceipt",
+      document_status_at_send: "REJECTED"
     });
     expect(await repository.hasHandledEmail("doc_finalization_crash", "dteReceipt", "ACCEPTED")).toBe(false);
     expect(await repository.claimDocumentPostAcceptFinalization("doc_finalization_crash", "owner_with_rejected_evidence")).toBe(false);
 
-    await repository.recordEmailDelivery({
-      documentId: "doc_finalization_crash",
-      toEmail: "donor@example.org",
+    insertRow(database, "email_deliveries", {
+      id: "email_evidence_2",
+      document_id: "doc_finalization_crash",
+      to_email: "donor@example.org",
       status: "FAILED",
-      emailType: "dteReceipt",
-      documentStatusAtSend: "ACCEPTED"
+      email_type: "dteReceipt",
+      document_status_at_send: "ACCEPTED"
     });
     expect(await repository.hasHandledEmail("doc_finalization_crash", "dteReceipt", "ACCEPTED")).toBe(true);
     expect(await repository.claimDocumentPostAcceptFinalization("doc_finalization_crash", "owner_with_evidence")).toBe(true);
@@ -4654,7 +4657,8 @@ function seedFailedCorrectionOwnedDocument(
     input.documentStatus === "PENDING" ? null : `signed-${suffix}`,
     `2026-07-18T12:${suffix}:00.000Z`,
     `fiscal_correction_${correctionId}`,
-    `2026-07-18T12:${suffix}:01.000Z`,
+    // A correction still at work took its claim just now; after an hour it would need attention too.
+    input.correctionStatus === "PROCESSING" ? new Date().toISOString() : `2026-07-18T12:${suffix}:01.000Z`,
     `2026-07-18T12:${suffix}:00.000Z`,
     `2026-07-18T12:${suffix}:01.000Z`
   );

@@ -90,7 +90,7 @@ auditable, and cheap to run.
 | 🏷️ **White-label** | Rebrand the panel, donor pages, donor email, **the receipt PDF, and the annual certificate** with your church's display name, accent color, support address, and logos (stored in R2) from the **Marca** settings — no fork needed. An uploaded logo is fitted into the same reserved ink band as the built-in default, so the surrounding layout stays valid. |
 | 🛡️ **Secure access** | PBKDF2 password hashing, bearer-token sessions, role-based access control, self-service password reset, and D1-backed rate limiting on login, password reset, and public donation endpoints — with per-claim audit provenance. |
 | 📬 **Branded email** | All donor email is sent as branded HTML. Owners can edit separate subject/body templates for Salvadoran CDE receipts and invalidations, and for U.S. Stripe immediate acknowledgments, refund corrections/revocations, and annual statements. The U.S. PDF attachments remain fixed legal documents. |
-| 🚨 **Operational alerting** | Alerts a configurable email address on emission failures, receipt-delivery failures, MH unavailability, stalled events, retention failures, and MH signer-certificate expiry. Each incident also emits a privacy-safe `operational_alert` Workers Logs event for independent Cloudflare Observability alerting and Notifications delivery. |
+| 🚨 **Operational alerting** | Alerts a configurable email address on emission failures, receipt-delivery failures, MH unavailability, CDEs left without an MH result, stalled events, retention failures, and MH signer-certificate expiry. Each incident also emits a privacy-safe `operational_alert` Workers Logs event for independent Cloudflare Observability alerting and Notifications delivery. |
 | 🗃️ **Legal retention** | A monthly cron exports an immutable, hash-verified snapshot of all legal records to R2 for multi-year tax retention independent of D1. The **Respaldos mensuales** panel browses, verifies, and downloads each month as a ZIP. |
 
 > 💸 **Run it before you have credentials.** The default (local) `wrangler.toml` config sets
@@ -155,7 +155,7 @@ licensed OTFs are never committed; only the generated woff2 subsets are.
 | **D1** | `DB` | Wompi events, DTE documents, signed events, tokens, users, sessions, audit log, contingency periods, app settings. |
 | **Queues** | `ISSUANCE_QUEUE` → `diezmossv-local-issuance-example` (+ `-dlq`) | Async issuance (batch ≤ 10, up to 3 retries) for three message kinds: an approved Wompi webhook, a hand-issued advanced CDE, and a fiscal correction — each identified by its own ownership token, and a message carrying none is rejected outright. Messages that exhaust retries land in a dead-letter queue that audits and alerts on each one. |
 | **R2** | `ARCHIVE` → `diezmossv-<env>-archive-example` | Monthly legal-retention export bucket (NDJSON snapshots + SHA-256 manifest), plus the branding logo objects (`branding/logo`, `branding/donor-logo`). |
-| **Cron Triggers** | `*/15 * * * *` · `0 9 1 * *` | Every 15 min, eleven independently-guarded sweeps: expired login/rate-limit claim cleanup, deferred-transmission retry, post-accept finalization retry, accepted-Wompi finalization retry, stalled pre-CDE event sweep, stalled fiscal-correction recovery, missed-webhook reconciliation against the Wompi payment-link API, missed-callback reconciliation against the n1co order API, donation-intent expiry + Wompi link deactivation, and the signer-certificate expiry check. One failing sweep never aborts the tick. Monthly (09:00 UTC on the 1st): R2 retention export. |
+| **Cron Triggers** | `*/15 * * * *` · `0 9 1 * *` | Every 15 min, twelve independently-guarded sweeps: expired login/rate-limit claim cleanup, deferred-transmission retry, post-accept finalization retry, accepted-Wompi finalization retry, owed invalidation-notice retry, stalled pre-CDE event sweep, stalled fiscal-correction recovery, missed-webhook reconciliation against the Wompi payment-link API, missed-callback reconciliation against the n1co order API, donation-intent expiry + Wompi link deactivation, and the signer-certificate expiry check. One failing sweep never aborts the tick. Monthly (09:00 UTC on the 1st): R2 retention export. |
 | **Static assets** | `ASSETS` → `./dist/client` | React admin panel served from the Worker with SPA fallback. |
 
 `compatibility_date = 2026-06-02` with `nodejs_compat` enabled for crypto operations. `APP_ORIGIN`
@@ -1029,7 +1029,10 @@ Configuración.
   time; **ADMIN** and above.
 - **Fallos** lists both CDE-level failures (`FAILED` and MH `REJECTED`) **and pre-CDE issuance
   failures** — approved Wompi events that died before a document existed — with searchable error
-  evidence and guided recovery, so no approved donation is silently lost.
+  evidence and guided recovery, so no approved donation is silently lost. It also lists a CDE whose
+  transmission has gone an hour without a recorded MH result; one alert a day names it until someone
+  reconciles it, and the Worker never resends it. An invalidated CDE whose notice to the donor waits
+  for a person is listed too, as **Aviso por revisar**.
 - **Analítica** charts Wompi-lane trends (amounts, counts, diezmo/ofrenda mix) bucketed in
   America/El_Salvador (fixed UTC-6). Hand-issued CDEs (quick/advanced) are excluded from the charts
   **by design** — they carry no `wompi_event_id`. The headline totals count every channel (online,

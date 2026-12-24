@@ -891,6 +891,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setDocumentsLoadingMore(true);
     try {
       await fetchDocumentPage({ append: true, cursor: documentNextCursor });
+    } catch (error) {
+      handleApiFailure(error);
     } finally {
       setDocumentsLoadingMore(false);
     }
@@ -1713,7 +1715,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
                     <option value="INVALIDATED">Invalidados</option>
                   </select>
                 )}
-                <button className="icon-button" onClick={() => void refresh()} title="Actualizar">
+                <button className="icon-button" onClick={() => void refresh().catch(handleApiFailure)} title="Actualizar">
                   <RefreshCw size={17} />
                 </button>
               </div>
@@ -2935,29 +2937,28 @@ function invalidationToast(result: { accepted?: boolean; result?: { estado?: str
   return "Invalidación enviada al Ministerio de Hacienda";
 }
 
-export function isRetryableDocument(document: Pick<DteDocument, "status" | "transmission_deferred_at" | "fiscal_operation_claim_id">): boolean {
-  if (document.fiscal_operation_claim_id) {
-    return false;
-  }
-  // Espejo del worker: un CDE diferido (SIGNED + transmission_deferred_at) no se
-  // reintenta manualmente — el cron de 15 minutos es el dueño del reintento. Un
-  // SIGNED plano (sin marcador) sigue siendo reintetable.
-  if (document.status === "SIGNED" && document.transmission_deferred_at) {
-    return false;
-  }
-  return ["SIGNED", "FAILED", "CONTINGENCY_PENDING"].includes(document.status);
-}
-
 export function isCorrectionReconciliationDocument(
   document: Pick<DteDocument, "status" | "fiscal_operation_claim_id">
 ): boolean {
-  const isCorrectionOwned =
-    document.fiscal_operation_claim_id?.startsWith("fiscal_correction_") === true;
+  // The correction of a payment, or of a rejected CDE. Neither says whether it was sent to MH.
+  const isCorrectionOwned = ["fiscal_correction_", "fiscal_claim_"]
+    .some((prefix) => document.fiscal_operation_claim_id?.startsWith(prefix));
   return isCorrectionOwned && (
     document.status === "PENDING"
     || document.status === "SIGNED"
     || document.status === "CONTINGENCY_PENDING"
   );
+}
+
+// Only an old claim brings a SIGNED CDE to Fallos. This one is of an ordinary dispatch, taken just
+// before the CDE is sent: MH may have it, and no result was stored.
+export function isTransmissionReconciliationDocument(
+  document: Pick<DteDocument, "status" | "fiscal_operation_claim_id" | "fiscal_operation_kind">
+): boolean {
+  return document.status === "SIGNED"
+    && Boolean(document.fiscal_operation_claim_id)
+    && document.fiscal_operation_kind === "TRANSMISSION"
+    && !isCorrectionReconciliationDocument(document);
 }
 
 function fiscalCorrectionTargetKey(target: FiscalCorrectionTarget): string {

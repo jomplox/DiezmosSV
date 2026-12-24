@@ -177,6 +177,7 @@ export async function buildRig(caller: Caller, changes: Partial<DteDocumentRecor
     database,
     d1,
     mh,
+    runtime,
     run,
     transmitted,
     document: () => onlyDocument(database),

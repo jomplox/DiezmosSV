@@ -213,6 +213,7 @@ export function buildStripeCheckoutSessionParams(input: {
   return params;
 }
 
+/** `v3:<account asked>:<whole request>`. The account is told by its restricted key and address, as digests. */
 export async function stripeCheckoutRequestFingerprint(
   params: Stripe.Checkout.SessionCreateParams,
   configuration: StripeRuntimeConfiguration
@@ -227,7 +228,21 @@ export async function stripeCheckoutRequestFingerprint(
     mock: configuration.mock,
     params
   });
-  return `v2:${await sha256Hex(utf8Bytes(canonical))}`;
+  const account = await sha256Hex(utf8Bytes(stableJson({
+    account_key_sha256: accountKeyDigest,
+    api_proxy_url: configuration.apiProxyUrl
+  })));
+  return `v3:${account}:${await sha256Hex(utf8Bytes(canonical))}`;
+}
+
+/**
+ * Whether two requests certainly went to the same Stripe account. A rotated key of one
+ * account looks like another account, and a fingerprint older than `v3` never matches.
+ */
+export function isSameStripeAccount(fingerprint: string, other: string): boolean {
+  const [version, account] = fingerprint.split(":");
+  const [otherVersion, otherAccount] = other.split(":");
+  return version === "v3" && otherVersion === "v3" && account === otherAccount;
 }
 
 export function resolveStripeConfiguration(

@@ -17,11 +17,14 @@ interface StripeDonationFormProps {
 
 type StripeFormView =
   | { kind: "loading" }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: string; startsAgain: boolean }
   | { kind: "ready"; config: StripeCheckoutClientConfig };
 
 const STRIPE_FORM_ERROR = "No pudimos preparar su entrega con Stripe. Inténtelo de nuevo.";
 const STRIPE_FORM_LOADING = "Preparando su formulario seguro con Stripe…";
+
+/** Stripe never opened this gift's form, so the next try is a new gift. */
+export class StripeGiftNotOpenedError extends Error {}
 
 export function StripeDonationForm({ session, onRetry }: StripeDonationFormProps) {
   const [view, setView] = useState<StripeFormView>({ kind: "loading" });
@@ -36,12 +39,13 @@ export function StripeDonationForm({ session, onRetry }: StripeDonationFormProps
       if (!active) return;
       setView(isStripeCheckoutClientConfig(config)
         ? { kind: "ready", config }
-        : { kind: "error", message: STRIPE_FORM_ERROR });
+        : { kind: "error", message: STRIPE_FORM_ERROR, startsAgain: false });
     }).catch((error: unknown) => {
       if (!active) return;
       setView({
         kind: "error",
-        message: error instanceof Error && error.message.trim() ? error.message : STRIPE_FORM_ERROR
+        message: error instanceof Error && error.message.trim() ? error.message : STRIPE_FORM_ERROR,
+        startsAgain: error instanceof StripeGiftNotOpenedError
       });
     });
     return () => {
@@ -53,7 +57,9 @@ export function StripeDonationForm({ session, onRetry }: StripeDonationFormProps
     return (
       <div className="donar-hosted-surface donar-stripe-embedded donar-stripe-load-error">
         <p className="error donar-error" role="alert">{view.message}</p>
-        <button className="secondary" type="button" onClick={onRetry}>Intentar de nuevo</button>
+        <button className="secondary" type="button" onClick={onRetry}>
+          {view.startsAgain ? "Comenzar de nuevo" : "Intentar de nuevo"}
+        </button>
       </div>
     );
   }

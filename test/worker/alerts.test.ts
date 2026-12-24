@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { sendOperationalAlert } from "../../src/worker/services/alerts";
 import { Repository } from "../../src/worker/storage/repository";
 import type { Env } from "../../src/worker/types";
+import { makeIntent } from "./fixtures";
 import { migratedDatabase } from "./support/migratedDatabase";
-import { insertRow, storedRows } from "./support/rows";
+import { buildRig } from "./support/mhDispatchRig";
+import { insertRow, storedRows, updateRow } from "./support/rows";
 import { meeting, SqliteD1, sqliteD1 } from "./support/sqliteD1";
 
 describe("operational alert dispatch", () => {
@@ -261,7 +263,7 @@ describe("operational alert dispatch", () => {
         entityId: "dte_lookup_failure",
         incidentId: "attempt_lookup_failure"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(true);
 
     expect(
       spy.mock.calls.filter(([entry]) =>
@@ -275,6 +277,31 @@ describe("operational alert dispatch", () => {
         entity_type: "dte_document"
       }
     ]]);
+  });
+
+  it("leaves no unhandled rejection when the claim and the branding both fail", async () => {
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    const d1 = new SqliteD1(db);
+    // Everything after the recipients are read.
+    d1.failOn(() => d1.statements.length > 1, { times: Infinity });
+    const env = { DB: d1.database, MOCK_EXTERNAL_SERVICES: "false" } as Env;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    onTestFinished(() => { process.off("unhandledRejection", unhandled); });
+
+    await sendOperationalAlert(env, new Repository(env.DB), {
+      kind: "DTE_FAILED",
+      title: "Fallo al emitir DTE",
+      detail: "detalle",
+      entityType: "dte_document",
+      entityId: "dte_1",
+      incidentId: "attempt_1"
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it("suppresses a second alert for the same entity and kind", async () => {
@@ -544,7 +571,7 @@ describe("operational alert dispatch", () => {
         entityId: "wompi_1",
         incidentId: "wompi_attempt_1"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
 
     expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_FAILED:WOMPI_EVENT_STALLED", entity_type: "wompi_event", entity_id: "wompi_1" })
@@ -579,6 +606,93 @@ describe("operational alert dispatch", () => {
         entityId: "wompi_2",
         incidentId: "wompi_attempt_2"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
+  });
+
+  describe("when the mail provider never answers", () => {
+    afterEach(() => vi.useRealTimers());
+
+    const alert = {
+      kind: "MH_UNAVAILABLE",
+      title: "Hacienda no disponible",
+      detail: "detalle",
+      entityType: "dte_document",
+      entityId: "dte_1",
+      incidentId: "incident_1"
+    };
+    const never = () => new Promise<never>(() => undefined);
+
+    it("gives up after 20 seconds, still tells the others, and does not send that alert again", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const db = migratedDatabase();
+      insertRow(db, "app_settings", { key: "alert_email", value: "stuck@example.org, owner@example.org" });
+      const send = vi.fn((message: unknown) =>
+        (message as { to: string }).to === "stuck@example.org" ? never() : Promise.resolve({ messageId: "alert-1" })
+      );
+      const env = {
+        DB: sqliteD1(db),
+        ISSUANCE_QUEUE: {} as Queue,
+        ASSETS: {} as Fetcher,
+        MOCK_EXTERNAL_SERVICES: "false",
+        EMAIL_FROM: "alerts@example.org",
+        EMAIL: { send } as unknown as SendEmail
+      } as Env;
+      let settled = false;
+      const sending = sendOperationalAlert(env, new Repository(env.DB), alert).then(() => { settled = true; });
+
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2), { interval: 1 });
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(settled).toBe(true), { interval: 1 });
+      await sending;
+
+      // The provider may have taken it, so its outcome is unknown and nobody sends it twice.
+      const deliveries = storedRows(db, "operational_alert_deliveries");
+      expect(deliveries).toHaveLength(2);
+      expect(deliveries).toContainEqual(expect.objectContaining({ status: "SENT" }));
+      expect(deliveries).toContainEqual(expect.objectContaining({
+        status: "FAILED", outcome_class: "UNKNOWN", failure_code: "EMAIL_SEND_TIMEOUT", retry_safe: 0
+      }));
+      await sendOperationalAlert(env, new Repository(env.DB), alert);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("lets the scheduled job reach its later sweeps", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const rig = await buildRig("Wompi correction, no CDE yet");
+      rig.database.exec("DELETE FROM fiscal_corrections");
+      insertRow(rig.database, "app_settings", { key: "alert_email", value: "owner@example.org" });
+      updateRow(rig.database, "wompi_events", "wompi_1", {
+        received_at: "2026-01-01T00:00:00.000Z",
+        issuance_last_attempt_at: "2026-01-01T00:00:00.000Z"
+      });
+      for (const number of [1, 2, 3]) {
+        insertRow(rig.database, "audit_logs", {
+          id: `audit_${number}`,
+          actor_type: "SYSTEM",
+          action: "WOMPI_EVENT_REQUEUED",
+          entity_type: "wompi_event",
+          entity_id: "wompi_1",
+          summary: "Reencolado",
+          metadata_json: "{}",
+          created_at: `2026-01-02T0${number}:00:00.000Z`
+        });
+      }
+      insertRow(rig.database, "donation_intents", {
+        ...makeIntent({ id: "di_1", wompi_id_enlace: null }),
+        expires_at: "2026-01-01T00:00:00.000Z"
+      });
+      const intentStatus = () => storedRows(rig.database, "donation_intents")[0].status;
+      const send = vi.mocked((rig.runtime.EMAIL as SendEmail).send);
+      send.mockImplementation(never);
+
+      void rig.run["scheduled job"]();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { interval: 1 });
+      expect(intentStatus()).not.toBe("EXPIRED");
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => expect(intentStatus()).toBe("EXPIRED"), { interval: 1 });
+    });
   });
 });

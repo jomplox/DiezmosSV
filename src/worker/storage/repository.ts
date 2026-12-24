@@ -112,6 +112,7 @@ import {
   hasValidStripePortalCapability as hasValidStripePortalCapabilityRepository,
   issueStripePortalEmailLink as issueStripePortalEmailLinkRepository,
   getStripeCheckoutByPortalEmailLink as getStripeCheckoutByPortalEmailLinkRepository,
+  ruleOutStripeCheckoutSession as ruleOutStripeCheckoutSessionRepository,
   rotateStripePortalCapability as rotateStripePortalCapabilityRepository,
   reserveStripeCheckout as reserveStripeCheckoutRepository,
   saveStripeAcknowledgmentSnapshot as saveStripeAcknowledgmentSnapshotRepository,
@@ -153,9 +154,9 @@ import {
   discardUnsentEmailDelivery as discardUnsentEmailDeliveryRepository,
   finalizeOperationalAlertDelivery as finalizeOperationalAlertDeliveryRepository,
   getLatestReceiptEmailDelivery as getLatestReceiptEmailDeliveryRepository,
+  listOwedInvalidationNotices as listOwedInvalidationNoticesRepository,
   markEmailDeliveryDispatchStarted as markEmailDeliveryDispatchStartedRepository,
   markOperationalAlertDispatchStarted as markOperationalAlertDispatchStartedRepository,
-  recordEmailDelivery as recordEmailDeliveryRepository,
   type EmailDeliveryOutcomeClass,
   type ManualEmailDeliveryClaim,
   type OperationalAlertDeliveryClaim,
@@ -208,6 +209,7 @@ import {
   type DonationLedgerPage
 } from "./repository/donationsLedger";
 import {
+  auditDeadLetter as auditDeadLetterRepository,
   claimCorrectedWompiEventIssuance as claimCorrectedWompiEventIssuanceRepository,
   claimInitialWompiIssuanceAttempt as claimInitialWompiIssuanceAttemptRepository,
   claimStalledWompiIssuanceAttempt as claimStalledWompiIssuanceAttemptRepository,
@@ -227,6 +229,7 @@ import {
   recordWompiIssuanceFailure as recordWompiIssuanceFailureRepository,
   releaseWompiEventIssuance as releaseWompiEventIssuanceRepository,
   reserveWompiDocumentIdentifiers as reserveWompiDocumentIdentifiersRepository,
+  type DeadLetterTarget,
   type WompiEventInsertResult
 } from "./repository/wompiIssuance";
 import {
@@ -248,6 +251,7 @@ import {
   listAcceptedWompiDocumentsMissingFinalization as listAcceptedWompiDocumentsMissingFinalizationRepository,
   listDeferredTransmissionDocuments as listDeferredTransmissionDocumentsRepository,
   listDteDocuments as listDteDocumentsRepository,
+  listOldTransmissionClaims as listOldTransmissionClaimsRepository,
   listPendingPostAcceptFinalizations as listPendingPostAcceptFinalizationsRepository,
   markDocumentFailed as markDocumentFailedRepository,
   markDocumentPostAcceptEmailDispatchStarted as markDocumentPostAcceptEmailDispatchStartedRepository,
@@ -264,7 +268,8 @@ import {
   updateDocumentDonorEmail as updateDocumentDonorEmailRepository,
   updateDocumentSigned as updateDocumentSignedRepository,
   type DteDocumentHost,
-  type DteDocumentListPage
+  type DteDocumentListPage,
+  type OldTransmissionClaim
 } from "./repository/dteDocuments";
 
 import {
@@ -434,6 +439,12 @@ export class Repository {
     input: Parameters<typeof failStripeCheckoutCreationRepository>[1]
   ): Promise<boolean> {
     return failStripeCheckoutCreationRepository(this.db, input);
+  }
+
+  async ruleOutStripeCheckoutSession(
+    lookedUp: Parameters<typeof ruleOutStripeCheckoutSessionRepository>[1]
+  ): Promise<StripeCheckoutRecord | null> {
+    return ruleOutStripeCheckoutSessionRepository(this.db, lookedUp);
   }
 
   async reclaimStripeCheckoutCreation(
@@ -1000,13 +1011,17 @@ export class Repository {
     wompiEventId: string,
     attemptId: string,
     legacyMessage = false
-  ): Promise<boolean> {
+  ): Promise<DeadLetterTarget | null> {
     return markWompiIssuanceDeadLetteredRepository(
       this.db,
       wompiEventId,
       attemptId,
       legacyMessage
     );
+  }
+
+  async auditDeadLetter(entityType: string, entityId: string, attemptId: string): Promise<boolean> {
+    return auditDeadLetterRepository(this.db, entityType, entityId, attemptId);
   }
 
   async markWompiIssuanceIgnored(wompiEventId: string): Promise<void> {
@@ -1449,7 +1464,7 @@ export class Repository {
     acceptedAt: string | null;
     actorId: string;
     raw: unknown;
-  }): Promise<boolean> {
+  }): ReturnType<typeof completeDocumentInvalidationRepository> {
     return completeDocumentInvalidationRepository(this.db, input);
   }
 
@@ -1479,6 +1494,10 @@ export class Repository {
 
   async listDeferredTransmissionDocuments(limit = 100): Promise<DteDocumentRecord[]> {
     return listDeferredTransmissionDocumentsRepository(this.db, limit);
+  }
+
+  async listOldTransmissionClaims(environment: Ambiente): Promise<OldTransmissionClaim[]> {
+    return listOldTransmissionClaimsRepository(this.db, environment);
   }
 
   async listAcceptedWompiDocumentsMissingFinalization(limit = 100): Promise<DteDocumentRecord[]> {
@@ -1624,22 +1643,6 @@ export class Repository {
     return listDteEventsByTypeRepository(this.db, eventType, limit);
   }
 
-  async recordEmailDelivery(input: {
-    documentId: string;
-    toEmail: string;
-    status: "SENT" | "FAILED";
-    providerResponse?: unknown;
-    emailType?: string | null;
-    documentStatusAtSend?: string | null;
-    templateVersion?: string | null;
-    pdfRendererVersion?: string | null;
-    pdfSha256?: string | null;
-    dteJsonSha256?: string | null;
-    providerDeliveryId?: string | null;
-  }): Promise<void> {
-    return recordEmailDeliveryRepository(this.db, input);
-  }
-
   // Claim one receipt type before contacting the external provider. A current
   // PENDING claim and SENT evidence both block a competing delivery. Only a FAILED
   // outcome explicitly proven retry-safe, or a stale pre-dispatch PENDING claim,
@@ -1666,6 +1669,12 @@ export class Repository {
     resendRequestId: string;
   }): Promise<ManualEmailDeliveryClaim> {
     return claimManualEmailDeliveryRepository(this.db, input);
+  }
+
+  async listOwedInvalidationNotices(
+    options: Parameters<typeof listOwedInvalidationNoticesRepository>[1]
+  ): ReturnType<typeof listOwedInvalidationNoticesRepository> {
+    return listOwedInvalidationNoticesRepository(this.db, options);
   }
 
   async markEmailDeliveryDispatchStarted(id: string, claimToken: string): Promise<boolean> {

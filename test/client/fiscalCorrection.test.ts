@@ -310,8 +310,6 @@ describe("Fallos fiscal correction wiring", () => {
     expect(appSource).toContain('selected.status === "REJECTED"');
     expect(appSource).toContain('onCorrect({ kind: "DTE_DOCUMENT", id: selected.id })');
     expect(appSource).toContain("Corregir y reintentar");
-    expect(appSource).not.toContain('["SIGNED", "REJECTED", "FAILED", "CONTINGENCY_PENDING"]');
-    expect(appSource).toContain('["SIGNED", "FAILED", "CONTINGENCY_PENDING"]');
   });
 
   it("loads and submits only the allowlisted receptor to the guarded endpoints", () => {

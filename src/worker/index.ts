@@ -44,7 +44,7 @@ import {
   validateDraftIntentInput,
   validateIntentInput
 } from "./services/donations";
-import { emailDeliveryAuditEvidence, EmailService, receiptEmailType } from "./services/email";
+import { EmailService, receiptEmailType } from "./services/email";
 import {
   EMAIL_REPLY_TO_SETTING_KEY,
   EMAIL_SENDER_NAME_SETTING_KEY,
@@ -77,6 +77,7 @@ import { processStripeWebhookEvent } from "./services/stripeWebhook";
 import { deliverNextStripeAcknowledgment } from "./services/stripeAcknowledgment";
 import { adoptLegacyStripeSubscription, StripeLegacyAdoptionError } from "./services/stripeLegacyAdoption";
 import { logWorkerError } from "./services/observability";
+import { retryInvalidationNotices, sendInvalidationNotice } from "./services/invalidationNotice";
 import { deliverReceipt } from "./services/receiptDelivery";
 import { stagingSmokeRunId } from "./services/stagingSmoke";
 import {
@@ -158,6 +159,15 @@ import {
   WOMPI_NOTIFY_DONOR_EMAIL_SETTING_KEY,
   WompiNotificationValidationError
 } from "./services/wompiNotifications";
+import {
+  invalidateRefusal,
+  isTransmissionDeferred,
+  resendRefusal,
+  retryRefusal,
+  type InvalidateRefusal,
+  type ResendRefusal,
+  type RetryRefusal
+} from "../shared/documentActions";
 import { donorFilterLengthError } from "../shared/donorFilters";
 import { isValidEmail } from "../shared/email";
 import { elSalvadorDateOnly, formatElSalvadorDate } from "../shared/legalWindows";
@@ -187,8 +197,10 @@ import {
   UserMutationConflictError
 } from "./storage/repository";
 import { isLedgerDay, parseLedgerCursor } from "./storage/repository/donationsLedger";
-import type { Ambiente, DonationIntentRecord, DteDocumentRecord, Env, IssuanceMessage, MhResponse, WompiWebhook } from "./types";
-import { addHours, cdeInvalidationDeadline, isWithinDeadline, nowIso } from "./utils/dates";
+import { EMAIL_DELIVERY_CLAIM_LEASE_MS } from "./storage/repository/deliveries";
+import { DEAD_LETTER_SUMMARY } from "./storage/repository/wompiIssuance";
+import type { Ambiente, DonationIntentRecord, Env, IssuanceMessage, MhResponse, WompiWebhook } from "./types";
+import { addHours, cdeInvalidationDeadline, nowIso } from "./utils/dates";
 import { base64UrlFromBytes, sha256Hex, timingSafeEqual, utf8Bytes } from "./utils/encoding";
 import { isRecord, normalizeUuidV4 } from "./utils/guards";
 import { newId } from "./utils/ids";
@@ -586,7 +598,7 @@ export default {
     } catch (error) {
       // retryAll applies only to messages without an earlier per-message ack/retry;
       // Cloudflare's first explicit disposition wins for already-processed messages.
-      batch.retryAll();
+      batch.retryAll(isDeadLetterQueue(batch) ? { delaySeconds: DEAD_LETTER_RETRY_SECONDS } : undefined);
       logWorkerError(env, "queue_handler_failed", error);
     }
   },
@@ -602,8 +614,10 @@ export default {
   }
 };
 
+const isDeadLetterQueue = (batch: MessageBatch<IssuanceMessage>) => batch.queue.endsWith("-dlq");
+
 async function handleQueueBatch(batch: MessageBatch<IssuanceMessage>, env: Env): Promise<void> {
-  if (batch.queue.endsWith("-dlq")) {
+  if (isDeadLetterQueue(batch)) {
     await handleDeadLetterBatch(batch, env);
     return;
   }
@@ -774,6 +788,11 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
     logWorkerError(env, "accepted_wompi_finalization_retry_failed", error);
   }
   try {
+    await retryInvalidationNotices(env, repo);
+  } catch (error) {
+    logWorkerError(env, "invalidation_notice_retry_failed", error);
+  }
+  try {
     await pipeline.sweepStalledWompiEvents();
   } catch (error) {
     logWorkerError(env, "stalled_wompi_event_sweep_failed", error);
@@ -823,7 +842,18 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
   } catch (error) {
     logWorkerError(env, "certificate_expiry_check_failed", error);
   }
+  // Last: it sends one e-mail per CDE, and a mail provider that never answers holds up what follows.
+  try {
+    await pipeline.alertOnOldTransmissionClaims();
+  } catch (error) {
+    logWorkerError(env, "transmission_claim_alert_sweep_failed", error);
+  }
 }
+
+// Long enough for D1 or the mail provider to come back, since the queue's own limit on deliveries
+// ends the retries. Also longer than the claim on an alert is held, so the next delivery can take
+// over the claim of a Worker that stopped before sending.
+const DEAD_LETTER_RETRY_SECONDS = EMAIL_DELIVERY_CLAIM_LEASE_MS / 1000 + 5 * 60;
 
 async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: Env): Promise<void> {
   const repo = new Repository(env.DB);
@@ -835,51 +865,41 @@ async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: 
     }
     const documentId = message.body.advancedDocumentId;
     const wompiEventId = message.body.wompiEventId;
-    const entityType = documentId ? "dte_document" : "wompi_event";
-    const entityId = documentId ?? wompiEventId ?? "desconocido";
+    let entityType = documentId ? "dte_document" : "wompi_event";
+    let entityId = documentId ?? wompiEventId ?? "desconocido";
     let incidentId = message.body.issuanceAttemptId ?? message.id ?? entityId;
-    const summary = "Mensaje de emisión agotó sus reintentos en cola; conservado para revisión";
     if (wompiEventId) {
       const legacyMessage = !message.body.issuanceAttemptId;
       const attemptId = message.body.issuanceAttemptId ?? legacyIssuanceAttemptId(wompiEventId);
       incidentId = attemptId;
-      const current = await repo.markWompiIssuanceDeadLettered(
+      const unfinished = await repo.markWompiIssuanceDeadLettered(
         wompiEventId,
         attemptId,
         legacyMessage
       );
-      if (!current) {
+      if (!unfinished) {
         message.ack();
         continue;
       }
-      const audited = await repo.createWompiAttemptAudit({
-        wompiEventId,
-        attemptId,
-        action: "ISSUANCE_DEAD_LETTERED",
-        summary,
-        metadata: { attemptId }
-      });
-      if (!audited) {
-        message.ack();
-        continue;
-      }
-    } else {
-      await repo.createAudit({
-        action: "ISSUANCE_DEAD_LETTERED",
-        entityType,
-        entityId,
-        summary
-      });
+      entityType = unfinished.entity_type;
+      entityId = unfinished.entity_id;
+    } else if (!(await repo.auditDeadLetter(entityType, entityId, incidentId))) {
+      message.ack();
+      continue;
     }
-    await sendOperationalAlert(env, repo, {
+    const alertNotSent = await sendOperationalAlert(env, repo, {
       kind: "ISSUANCE_DEAD_LETTERED",
       title: "Mensaje de emisión agotó reintentos",
-      detail: summary,
+      detail: DEAD_LETTER_SUMMARY,
       entityType,
       entityId,
       incidentId
     });
-    message.ack();
+    if (alertNotSent) {
+      message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
+    } else {
+      message.ack();
+    }
   }
 }
 
@@ -1717,8 +1737,8 @@ function stripeCheckoutContext(ctx: ApiRouteContext): StripeCheckoutContext {
   return { env: ctx.env, repo: ctx.repo, url: ctx.url, clientIp: clientIpFrom(ctx.request) };
 }
 
-// The donor's browser starts a new gift only on a 409 `stripe_checkout_unavailable`; after
-// any other answer it repeats the same request.
+// The donor's browser starts a new gift only on a 409 `stripe_checkout_unavailable` or
+// `stripe_checkout_not_opened`; after any other answer it repeats the same request.
 const STRIPE_CHECKOUT_REFUSALS: Record<StripeCheckoutRefusal, { status: number; error: string; message: string }> = {
   IN_PROGRESS: {
     status: 409,
@@ -1734,6 +1754,11 @@ const STRIPE_CHECKOUT_REFUSALS: Record<StripeCheckoutRefusal, { status: number; 
     status: 409,
     error: "stripe_checkout_unavailable",
     message: "Inicie una nueva entrega para continuar con Stripe."
+  },
+  NOT_OPENED: {
+    status: 409,
+    error: "stripe_checkout_not_opened",
+    message: "Su entrega no llegó a iniciarse y no se ha recibido nada. Puede comenzar de nuevo."
   },
   CONFLICT: {
     status: 409,
@@ -4207,20 +4232,25 @@ function mhRejectionMessage(result: MhResponse): string {
   return result.estado || "Invalidación rechazada por el Ministerio de Hacienda";
 }
 
-function isRetryableDocument(document: Pick<DteDocumentRecord, "status" | "transmission_deferred_at" | "fiscal_operation_claim_id">): boolean {
-  if (document.fiscal_operation_claim_id) {
-    return false;
-  }
-  // Un CDE diferido (SIGNED + transmission_deferred_at) NO es reintetable manualmente:
-  // el cron de 15 minutos es el único dueño del reintento, porque el camino manual
-  // genérico no completa la intención ni envía el comprobante definitivo. Un SIGNED
-  // "plano" (transitorio de pipeline atascado, sin marcador) sigue siendo reintetable
-  // como siempre.
-  if (document.status === "SIGNED" && document.transmission_deferred_at) {
-    return false;
-  }
-  return ["SIGNED", "FAILED", "CONTINGENCY_PENDING"].includes(document.status);
-}
+const FINALIZATION_PENDING_MESSAGE = "El comprobante aceptado aún está completando su registro y envío definitivo.";
+
+const RESEND_REFUSAL_MESSAGES: Record<ResendRefusal, string> = {
+  document_finalization_pending: FINALIZATION_PENDING_MESSAGE,
+  fiscal_outcome_pending_reconciliation:
+    "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto."
+};
+
+const RETRY_REFUSAL_MESSAGES: Record<RetryRefusal, string> = {
+  fiscal_outcome_pending_reconciliation: "MH pudo haber procesado la operación. Concilie el resultado antes de cualquier reintento.",
+  document_correction_required: "Corrija los datos rechazados antes de crear un nuevo intento fiscal.",
+  document_not_retryable: "Este DTE no tiene fallos pendientes para reintentar."
+};
+
+// The panel has its own words for the ones without a message.
+const INVALIDATE_REFUSAL_MESSAGES: Partial<Record<InvalidateRefusal, string>> = {
+  fiscal_outcome_pending_reconciliation: "MH pudo haber procesado la operación. Concilie el resultado antes de otra invalidación.",
+  document_finalization_pending: FINALIZATION_PENDING_MESSAGE
+};
 
 function normalizeEmail(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -5154,20 +5184,9 @@ async function handleDocumentRoute(
   }
 
   if (action === "resend" && request.method === "POST") {
-    if (document.status === "ACCEPTED" && !document.post_accept_finalized_at) {
-      return jsonResponse(
-        { error: "document_finalization_pending", message: "El comprobante aceptado aún está completando su registro y envío definitivo." },
-        { status: 409 }
-      );
-    }
-    if (document.fiscal_operation_claim_id) {
-      return jsonResponse(
-        {
-          error: "fiscal_outcome_pending_reconciliation",
-          message: "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto."
-        },
-        { status: 409 }
-      );
+    const refusal = resendRefusal(document);
+    if (refusal) {
+      return jsonResponse({ error: refusal, message: RESEND_REFUSAL_MESSAGES[refusal] }, { status: 409 });
     }
     const body = (await readJsonObject(request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as {
       email?: string;
@@ -5304,32 +5323,9 @@ async function handleDocumentRoute(
   }
 
   if (action === "retry" && request.method === "POST") {
-    if (document.fiscal_operation_claim_id) {
-      return jsonResponse(
-        {
-          error: "fiscal_outcome_pending_reconciliation",
-          message: "MH pudo haber procesado la operación. Concilie el resultado antes de cualquier reintento."
-        },
-        { status: 409 }
-      );
-    }
-    if (document.status === "REJECTED") {
-      return jsonResponse(
-        {
-          error: "document_correction_required",
-          message: "Corrija los datos rechazados antes de crear un nuevo intento fiscal."
-        },
-        { status: 409 }
-      );
-    }
-    if (!isRetryableDocument(document)) {
-      return jsonResponse(
-        {
-          error: "document_not_retryable",
-          message: "Este DTE no tiene fallos pendientes para reintentar."
-        },
-        { status: 409 }
-      );
+    const refusal = retryRefusal(document);
+    if (refusal) {
+      return jsonResponse({ error: refusal, message: RETRY_REFUSAL_MESSAGES[refusal] }, { status: 409 });
     }
     assertDeploymentAllowsAmbiente(env, document.environment);
     if (!document.signed_jws) {
@@ -5361,7 +5357,7 @@ async function handleDocumentRoute(
       // MH never received the CDE, so it is deferred like a new one: the scheduled job
       // keeps trying.
       const updated = await new IssuancePipeline(env).deferTransmission(document.id, claimId, dispatch.error.message);
-      if (updated.status !== "SIGNED" || !updated.transmission_deferred_at) {
+      if (!isTransmissionDeferred(updated)) {
         return retryInProgress("La operación fiscal ya no pertenece a este reintento.");
       }
       await repo.createAudit({ actorType: "USER", actorId: actor.id, action: "DTE_RETRY_ENQUEUED", entityType: "dte_document", entityId: document.id, summary: "Hacienda no disponible; transmisión diferida" });
@@ -5379,27 +5375,14 @@ async function handleDocumentRoute(
   }
 
   if (action === "invalidate" && request.method === "POST") {
-    if (document.fiscal_operation_claim_id) {
-      return jsonResponse(
-        {
-          error: "fiscal_outcome_pending_reconciliation",
-          message: "MH pudo haber procesado la operación. Concilie el resultado antes de otra invalidación."
-        },
-        { status: 409 }
-      );
+    const refusal = invalidateRefusal(document);
+    if (refusal && refusal !== "outside_legal_window") {
+      return jsonResponse({ error: refusal, message: INVALIDATE_REFUSAL_MESSAGES[refusal] }, { status: 409 });
     }
-    if (document.status !== "ACCEPTED" || !document.sello_recibido || !document.accepted_at) {
-      return jsonResponse({ error: "document_not_accepted" }, { status: 409 });
-    }
-    if (!document.post_accept_finalized_at) {
-      return jsonResponse(
-        { error: "document_finalization_pending", message: "El comprobante aceptado aún está completando su registro y envío definitivo." },
-        { status: 409 }
-      );
-    }
-    const deadline = cdeInvalidationDeadline(document.accepted_at);
-    if (!isWithinDeadline(deadline)) {
-      return jsonResponse({ error: "outside_legal_window", deadline }, { status: 409 });
+    // Past that check the CDE is accepted, so it has a date.
+    const deadline = cdeInvalidationDeadline(document.accepted_at!);
+    if (refusal) {
+      return jsonResponse({ error: refusal, deadline }, { status: 409 });
     }
     assertDeploymentAllowsAmbiente(env, document.environment);
     const body = await readJsonObject(request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "throw" });
@@ -5471,61 +5454,10 @@ async function handleDocumentRoute(
     if (!completed) {
       throw new Error("La invalidación no pudo completar atómicamente su evento y documento");
     }
-    let emailSent = false;
-    let emailError: string | undefined;
-    if (result.accepted) {
-      const invalidatedDocument = (await repo.getDteDocument(document.id)) ?? { ...document, status: "INVALIDATED" };
-      if (invalidatedDocument.donor_email) {
-        try {
-          const templates = parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
-          const branding = await loadEmailBranding(repo, env);
-          const emailResponse = await new EmailService(env, templates, branding).sendInvalidationNotice(invalidatedDocument, invalidatedDocument.donor_email);
-          await repo.recordEmailDelivery({
-            documentId: document.id,
-            toEmail: invalidatedDocument.donor_email,
-            status: "SENT",
-            providerResponse: emailResponse.providerResponse,
-            emailType: emailResponse.emailType,
-            documentStatusAtSend: emailResponse.documentStatusAtSend,
-            templateVersion: emailResponse.templateVersion,
-            pdfRendererVersion: emailResponse.pdfRendererVersion,
-            pdfSha256: emailResponse.pdfSha256,
-            dteJsonSha256: emailResponse.dteJsonSha256,
-            providerDeliveryId: emailResponse.providerDeliveryId
-          });
-          await repo.createAudit({
-            actorType: "USER",
-            actorId: actor.id,
-            action: "EMAIL_INVALIDATION_SENT",
-            entityType: "dte_document",
-            entityId: document.id,
-            summary: "Aviso de invalidación enviado al correo registrado.",
-            metadata: emailDeliveryAuditEvidence(emailResponse)
-          });
-          emailSent = true;
-        } catch (error) {
-          emailError = "No se pudo enviar el aviso de invalidación.";
-          await repo.recordEmailDelivery({
-            documentId: document.id,
-            toEmail: invalidatedDocument.donor_email,
-            status: "FAILED",
-            providerResponse: { code: "EMAIL_INVALIDATION_SEND_FAILED" },
-            emailType: "dteInvalidation",
-            documentStatusAtSend: invalidatedDocument.status
-          });
-          await repo.createAudit({
-            actorType: "USER",
-            actorId: actor.id,
-            action: "EMAIL_INVALIDATION_FAILED",
-            entityType: "dte_document",
-            entityId: document.id,
-            summary: emailError,
-            metadata: { failureCode: "EMAIL_INVALIDATION_SEND_FAILED" }
-          });
-        }
-      }
-    }
-    const responseBody = { accepted: result.accepted, eventId, deadline, result, emailSent, ...(emailError ? { emailError } : {}) };
+    const notice: { emailSent: boolean; emailError?: string } = result.accepted
+      ? await sendInvalidationNotice(env, repo, { documentId: document.id, claim: completed.notice, actorId: actor.id })
+      : { emailSent: false };
+    const responseBody = { accepted: result.accepted, eventId, deadline, result, ...notice };
     if (!result.accepted) {
       return jsonResponse(
         {
