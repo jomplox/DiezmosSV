@@ -205,7 +205,9 @@ La sección **Fallos** reúne varias situaciones distintas:
 - Un CDE **Firmado** o **Pendiente** aparece aquí cuando su mensaje agotó los reintentos
   automáticos antes de empezar a enviarlo a Hacienda. El sistema ya no lo enviará solo. Si está
   **Firmado**, pulse una sola vez **Reintentar DTE**; si está **Pendiente**, o si vuelve a
-  aparecer, anote el código de generación y contacte a soporte técnico.
+  aparecer, anote el código de generación y contacte a soporte técnico. Los pasos de soporte para
+  uno **Pendiente** están en
+  [Sending a CDE that is still PENDING](fiscal-claim-reconciliation.md#sending-a-cde-that-is-still-pending).
 - Un CDE **Aceptado** también aparece aquí cuando el comprobante fiscal quedó correcto
   pero su correo falló o quedó con resultado incierto. La fila muestra **Correo fallido**
   cuando el proveedor confirmó un fallo y **Correo por revisar** cuando el sistema no

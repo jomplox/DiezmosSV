@@ -263,7 +263,7 @@ describe("operational alert dispatch", () => {
         entityId: "dte_lookup_failure",
         incidentId: "attempt_lookup_failure"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(true);
 
     expect(
       spy.mock.calls.filter(([entry]) =>
@@ -571,7 +571,7 @@ describe("operational alert dispatch", () => {
         entityId: "wompi_1",
         incidentId: "wompi_attempt_1"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
 
     expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_FAILED:WOMPI_EVENT_STALLED", entity_type: "wompi_event", entity_id: "wompi_1" })
@@ -606,7 +606,7 @@ describe("operational alert dispatch", () => {
         entityId: "wompi_2",
         incidentId: "wompi_attempt_2"
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(false);
   });
 
   describe("when the mail provider never answers", () => {

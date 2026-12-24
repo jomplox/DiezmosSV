@@ -25,6 +25,7 @@ type AlertTargetResult = {
   channel: AlertChannel;
   executed: boolean;
   status: "SENT" | "FAILED" | "UNRESOLVED";
+  notSent: boolean;
 };
 
 export function normalizeAlertRecipients(value: unknown): string | null {
@@ -39,10 +40,14 @@ export function normalizeAlertRecipients(value: unknown): string | null {
   return recipients ? recipients.join(", ") : null;
 }
 
-export async function sendOperationalAlert(env: Env, repo: Repository, alert: OperationalAlert): Promise<void> {
+/**
+ * True when some recipient was certainly not sent the alert, so calling again later with the same
+ * incident can still send it. An alert that the provider may have is never sent again.
+ */
+export async function sendOperationalAlert(env: Env, repo: Repository, alert: OperationalAlert): Promise<boolean> {
   const incidentId = alert.incidentId.trim();
   if (!incidentId) {
-    return;
+    return false;
   }
   logOperationalAlert(env, alert.kind, alert.entityType);
   const safeAlert = sanitizeOperationalAlert(alert);
@@ -53,6 +58,7 @@ export async function sendOperationalAlert(env: Env, repo: Repository, alert: Op
     recipients = parseAlertRecipients(await repo.getSetting(ALERT_EMAIL_SETTING_KEY)) ?? [];
   } catch {
     await recordChannelResult(repo, safeAlert, incidentId, "email", "FAILED");
+    return true;
   }
 
   const targets: Array<Promise<AlertTargetResult>> = [];
@@ -90,7 +96,7 @@ export async function sendOperationalAlert(env: Env, repo: Repository, alert: Op
   const results = settled.map<AlertTargetResult>((result) =>
     result.status === "fulfilled"
       ? result.value
-      : { channel: "email", executed: false, status: "FAILED" }
+      : { channel: "email", executed: false, status: "FAILED", notSent: false }
   );
   if (results.some((result) => result.executed)) {
     const status = results.every((result) => result.status === "SENT")
@@ -98,6 +104,7 @@ export async function sendOperationalAlert(env: Env, repo: Repository, alert: Op
       : "FAILED";
     await recordChannelResult(repo, safeAlert, incidentId, "email", status);
   }
+  return results.some((result) => result.notSent);
 }
 
 async function dispatchTarget(
@@ -119,13 +126,14 @@ async function dispatchTarget(
       targetKey
     });
   } catch {
-    return { channel, executed: false, status: "FAILED" };
+    return { channel, executed: false, status: "FAILED", notSent: true };
   }
   if (claim.kind === "already_sent") {
-    return { channel, executed: false, status: "SENT" };
+    return { channel, executed: false, status: "SENT", notSent: false };
   }
   if (claim.kind !== "claimed") {
-    return { channel, executed: false, status: "UNRESOLVED" };
+    const notSent = claim.kind === "in_progress" && !claim.dispatchStarted;
+    return { channel, executed: false, status: "UNRESOLVED", notSent };
   }
 
   // Tries the write twice, because a claim left PENDING after its dispatch is never sent again.
@@ -159,11 +167,11 @@ async function dispatchTarget(
       failureCode: failure.code,
       retrySafe: failure.retrySafe
     });
-    return { channel, executed: true, status: "FAILED" };
+    return { channel, executed: true, status: "FAILED", notSent: failure.retrySafe };
   }
   // Outside the try: once the provider accepted the alert, nothing may record it as failed.
   await record({ status: "SENT" });
-  return { channel, executed: true, status: "SENT" };
+  return { channel, executed: true, status: "SENT", notSent: false };
 }
 
 // Counts from the moment the dispatch is marked, so an alert that is given up on always has an

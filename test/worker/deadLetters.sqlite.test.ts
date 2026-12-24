@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import type { DteDocumentRecord, Env, IssuanceMessage } from "../../src/worker/types";
@@ -14,6 +15,8 @@ const OWNER = "owner@example.org";
 const MESSAGE = { wompiEventId: "wompi_1", issuanceAttemptId: "attempt_1" };
 const MARK = "SET issuance_status = 'DEAD_LETTERED'";
 const ALERT = { to: OWNER, subject: "Mensaje de emisión agotó reintentos" };
+// Longer than the 15 minutes that a claim on an alert is held.
+const LATER = "retry in 1200 s";
 
 describe("a dead letter of a payment without a CDE", () => {
   it.each([
@@ -111,6 +114,140 @@ describe("a dead letter of a payment whose CDE was left unfinished", () => {
   });
 });
 
+describe("a dead letter that finds its CDE", () => {
+  const signing = "UPDATE dte_documents SET signed_jws = ?";
+
+  it.each([
+    ["queue, Wompi CDE", MESSAGE],
+    ["queue, panel CDE", { advancedDocumentId: "doc_1" }]
+  ] as const)("still PENDING is alerted and listed, and support sends it once with a new message (%s)", async (caller, body) => {
+    const rig = await alertedRig(caller);
+    // Every delivery stops while the CDE is being signed, and cannot store the failure either.
+    rig.d1.failOn(signing, { times: 4 });
+    rig.d1.failOn(STATEMENTS.fail, { times: 4 });
+    for (let delivery = 0; delivery < 4; delivery += 1) expect(await deliver(rig, "issuance", body)).toBe("retry");
+    expect(rig.document()).toMatchObject({ status: "PENDING", signed_jws: null, fiscal_operation_claim_id: null });
+
+    expect(await deliver(rig, "issuance-dlq", body)).toBe("ack");
+    expect(audited(rig)).toEqual(["dte_document doc_1"]);
+    expect(alerts(rig)).toEqual([ALERT]);
+    expect(await fallos(rig)).toEqual(["doc_1"]);
+    expect(await rig.run["operator retry"]()).toMatchObject({ status: 409 });
+
+    const step = supportStep();
+    expect(step.check(rig)).toEqual({
+      id: "doc_1", status: "PENDING", signed: 0, claimed: 0, deferred: 0, mh_answered: 0, open_corrections: 0
+    });
+    for (let copy = 0; copy < 2; copy += 1) expect(await deliver(rig, "issuance", step.message)).toBe("ack");
+    expect(rig.transmitted).toHaveLength(1);
+    expect(rig.document()).toMatchObject({ status: "ACCEPTED", fiscal_operation_claim_id: null });
+    expect(rig.document().post_accept_finalized_at).toBeTruthy();
+    expect(await fallos(rig)).toEqual([]);
+  });
+
+  it("still PENDING is alerted again when support's message is dead-lettered too", async () => {
+    const rig = await alertedRig("queue, Wompi CDE");
+    await deliver(rig, "issuance-dlq");
+    await deliver(rig, "issuance-dlq", supportStep().message);
+    expect(alerts(rig)).toEqual([ALERT, ALERT]);
+  });
+
+  it.each<[string, Parameters<typeof buildRig>[0], (rig: Rig) => void, Record<string, number>]>([
+    ["is claimed", "queue, Wompi CDE", (rig) => rig.change({ fiscal_operation_claim_id: "fiscal_1", fiscal_operation_claimed_at: "2026-06-01T12:00:00.000Z", fiscal_operation_kind: "TRANSMISSION" }), { claimed: 1 }],
+    ["has a correction under way", "Wompi correction", () => undefined, { open_corrections: 1 }],
+    ["was signed", "queue, Wompi CDE", (rig) => rig.change({ signed_jws: "header.payload.signature" }), { signed: 1 }],
+    ["has an answer from MH", "queue, Wompi CDE", (rig) => rig.change({ mh_estado: "PROCESADO" }), { mh_answered: 1 }]
+  ])("is not for support to send when it %s", async (_name, caller, arrange, found) => {
+    const rig = await buildRig(caller);
+    arrange(rig);
+    expect(supportStep().check(rig)).toMatchObject({ status: "PENDING", ...found });
+  });
+
+  it("in contingency is alerted and listed", async () => {
+    const rig = await claimNeverTaken();
+    rig.change({ status: "CONTINGENCY_PENDING" });
+    expect(await deliver(rig, "issuance-dlq")).toBe("ack");
+    expect(alerts(rig)).toEqual([ALERT]);
+    expect(await fallos(rig)).toEqual(["doc_1"]);
+  });
+
+  it("says so for a message from before attempts had an id", async () => {
+    const rig = await claimNeverTaken();
+    updateRow(rig.database, "wompi_events", "wompi_1", { issuance_attempt_id: null });
+    expect(await deliver(rig, "issuance-dlq", { wompiEventId: "wompi_1" })).toBe("ack");
+    expect(audited(rig)).toEqual(["dte_document doc_1"]);
+    expect(alerts(rig)).toEqual([ALERT]);
+  });
+});
+
+describe("the alert of a dead letter", () => {
+  const PANEL = { advancedDocumentId: "doc_1" };
+  const refuses = (error: Error) => (rig: Rig) => {
+    vi.mocked((rig.runtime.EMAIL as NonNullable<Env["EMAIL"]>).send).mockRejectedValueOnce(error);
+  };
+  const cannot = (statement: Parameters<Rig["d1"]["failOn"]>[0]) => (rig: Rig) => { rig.d1.failOn(statement); };
+
+  const notSent: Array<[string, (rig: Rig) => void]> = [
+    ["the recipients cannot be read", cannot("SELECT value FROM app_settings")],
+    ["it cannot be claimed", cannot("INSERT INTO operational_alert_deliveries")],
+    ["its dispatch cannot be marked", cannot("SET provider_dispatch_started_at = ?")],
+    ["the provider is over its limit", refuses(Object.assign(new Error("slow down"), { code: "E_RATE_LIMIT_EXCEEDED" }))]
+  ];
+  it.each(notSent.flatMap(([name, arrange]) => [
+    { name, arrange, kind: "a payment", body: MESSAGE },
+    { name, arrange, kind: "a panel CDE", body: PANEL }
+  ]))("is sent on a later delivery when $name ($kind)", async ({ arrange, body }) => {
+    const rig = body === PANEL ? await alertedRig("queue, panel CDE") : await paymentWithoutCde();
+    arrange(rig);
+    expect(await deliver(rig, "issuance-dlq", body)).toBe(LATER);
+    expect(sent(rig)).toBe(0);
+    for (let delivery = 0; delivery < 2; delivery += 1) expect(await deliver(rig, "issuance-dlq", body)).toBe("ack");
+    expect(sent(rig)).toBe(1);
+    expect(audited(rig)).toHaveLength(1);
+  });
+
+  it("is sent once the claim of a lost run is over", async () => {
+    const rig = await paymentWithoutCde();
+    rig.d1.failOn("SET provider_dispatch_started_at = ?");
+    // Neither of the two writes that would free the claim is stored.
+    rig.d1.failOn("SET status = ?, finalized_at", { times: 2 });
+    for (let delivery = 0; delivery < 2; delivery += 1) expect(await deliver(rig, "issuance-dlq")).toBe(LATER);
+    const [claim] = storedRows(rig.database, "operational_alert_deliveries");
+    expect(claim).toMatchObject({ status: "PENDING", provider_dispatch_started_at: null });
+    updateRow(rig.database, "operational_alert_deliveries", claim.id, {
+      claim_attempted_at: new Date(Date.now() - 20 * 60_000).toISOString()
+    });
+    expect(await deliver(rig, "issuance-dlq")).toBe("ack");
+    expect(sent(rig)).toBe(1);
+  });
+
+  it("goes again only to the recipient who did not get it", async () => {
+    const rig = await paymentWithoutCde();
+    updateSetting(rig, `${OWNER},second@example.org`);
+    refuses(Object.assign(new Error("slow down"), { code: "E_RATE_LIMIT_EXCEEDED" }))(rig);
+    expect(await deliver(rig, "issuance-dlq")).toBe(LATER);
+    expect(sent(rig)).toBe(1);
+    expect(await deliver(rig, "issuance-dlq")).toBe("ack");
+    const { calls } = vi.mocked((rig.runtime.EMAIL as NonNullable<Env["EMAIL"]>).send).mock;
+    expect(calls).toHaveLength(3);
+    expect(sent(rig)).toBe(2);
+  });
+
+  it("is not sent again when the provider may have it", async () => {
+    const rig = await paymentWithoutCde();
+    refuses(new Error("connection reset"))(rig);
+    for (let delivery = 0; delivery < 2; delivery += 1) expect(await deliver(rig, "issuance-dlq")).toBe("ack");
+    expect(alerts(rig)).toHaveLength(1);
+  });
+
+  it("is given up when nobody is set to receive it", async () => {
+    const rig = await paymentWithoutCde();
+    rig.database.exec("DELETE FROM app_settings");
+    expect(await deliver(rig, "issuance-dlq")).toBe("ack");
+    expect(audited(rig)).toHaveLength(1);
+  });
+});
+
 it("a dead-lettered CDE of the panel is listed in Fallos until it is claimed or deferred", async () => {
   const rig = await alertedRig("queue, panel CDE");
   const body = { advancedDocumentId: "doc_1" };
@@ -140,6 +277,18 @@ it("looks up the dead letters of Fallos through the index", async () => {
   expect([...reads]).toEqual(["SEARCH audit_logs USING COVERING INDEX idx_audit_logs_action_entity (action=? AND entity_id=?)"]);
 });
 
+/** The query and the message of docs/fiscal-claim-reconciliation.md, as they stand there. */
+function supportStep() {
+  const runbook = readFileSync("docs/fiscal-claim-reconciliation.md", "utf8");
+  const section = runbook.split("\n## ").find((text) => text.startsWith("Sending a CDE that is still PENDING"))!;
+  const example = "11111111-1111-4111-8111-111111111111";
+  const query = section.match(/--command "([^"]+)"/)![1];
+  return {
+    check: (rig: Rig) => ({ ...rig.database.prepare(query.replace(example, rig.document().codigo_generacion)).get() }),
+    message: JSON.parse(section.match(/```json\n([\s\S]*?)```/)![1].replace(`dte_${example}`, "doc_1")) as IssuanceMessage
+  };
+}
+
 async function alertedRig(caller: Parameters<typeof buildRig>[0]): Promise<Rig> {
   const rig = await buildRig(caller);
   insertRow(rig.database, "app_settings", { key: "alert_email", value: OWNER });
@@ -165,7 +314,7 @@ async function deliver(rig: Rig, queue: string, body: IssuanceMessage = MESSAGE)
   await worker.queue(
     {
       queue,
-      messages: [{ id: "message_1", body, ack: () => calls.push("ack"), retry: () => calls.push("retry") }],
+      messages: [{ id: "message_1", body, ack: () => calls.push("ack"), retry: (options?: QueueRetryOptions) => calls.push(options ? `retry in ${options.delaySeconds} s` : "retry") }],
       retryAll: () => calls.push("retryAll")
     } as unknown as MessageBatch<IssuanceMessage>,
     rig.runtime
@@ -183,6 +332,13 @@ const alerts = (rig: Rig) =>
     .map(([message]) => message as unknown as { to: string; subject: string })
     .filter(({ to }) => to === OWNER)
     .map(({ to, subject }) => ({ to, subject }));
+
+/** The alerts that the provider took. */
+const sent = (rig: Rig) =>
+  storedRows(rig.database, "operational_alert_deliveries").filter(({ status }) => status === "SENT").length;
+
+const updateSetting = (rig: Rig, recipients: string) =>
+  rig.database.prepare("UPDATE app_settings SET value = ? WHERE key = 'alert_email'").run(recipients);
 
 const alertLogs = () =>
   vi.mocked(console.error).mock.calls.filter(([entry]) => entry?.alert_kind === "issuance_dead_lettered").length;

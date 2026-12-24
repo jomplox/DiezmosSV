@@ -208,6 +208,7 @@ import {
   type DonationLedgerPage
 } from "./repository/donationsLedger";
 import {
+  auditDeadLetter as auditDeadLetterRepository,
   claimCorrectedWompiEventIssuance as claimCorrectedWompiEventIssuanceRepository,
   claimInitialWompiIssuanceAttempt as claimInitialWompiIssuanceAttemptRepository,
   claimStalledWompiIssuanceAttempt as claimStalledWompiIssuanceAttemptRepository,
@@ -1005,6 +1006,10 @@ export class Repository {
       attemptId,
       legacyMessage
     );
+  }
+
+  async auditDeadLetter(entityType: string, entityId: string, attemptId: string): Promise<void> {
+    return auditDeadLetterRepository(this.db, entityType, entityId, attemptId);
   }
 
   async markWompiIssuanceIgnored(wompiEventId: string): Promise<void> {

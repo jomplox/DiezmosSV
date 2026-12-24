@@ -1034,6 +1034,27 @@ export async function markWompiIssuanceDeadLettered(
   return results[2].results[0] ?? null;
 }
 
+/** The audit of a dead letter that names no payment: one for each message, however often it is delivered. */
+export async function auditDeadLetter(
+  db: D1Database,
+  entityType: string,
+  entityId: string,
+  attemptId: string
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary, metadata_json)
+         SELECT ?, 'SYSTEM', 'ISSUANCE_DEAD_LETTERED', ?, ?, ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM audit_logs
+             WHERE action = 'ISSUANCE_DEAD_LETTERED' AND entity_id = ?
+               AND json_extract(metadata_json, '$.attemptId') = ?
+          )`
+    )
+    .bind(newId("audit"), entityType, entityId, DEAD_LETTER_SUMMARY, JSON.stringify({ attemptId }), entityId, attemptId)
+    .run();
+}
+
 export async function markWompiIssuanceIgnored(
   db: D1Database,
   wompiEventId: string

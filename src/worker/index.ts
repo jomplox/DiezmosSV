@@ -188,6 +188,7 @@ import {
   UserMutationConflictError
 } from "./storage/repository";
 import { isLedgerDay, parseLedgerCursor } from "./storage/repository/donationsLedger";
+import { EMAIL_DELIVERY_CLAIM_LEASE_MS } from "./storage/repository/deliveries";
 import { DEAD_LETTER_SUMMARY } from "./storage/repository/wompiIssuance";
 import type { Ambiente, DonationIntentRecord, DteDocumentRecord, Env, IssuanceMessage, MhResponse, WompiWebhook } from "./types";
 import { addHours, cdeInvalidationDeadline, isWithinDeadline, nowIso } from "./utils/dates";
@@ -832,6 +833,10 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
   }
 }
 
+// Longer than the claim on an alert is held, so the next delivery can take over the claim of a
+// Worker that stopped before sending. The queue's own limit on deliveries still ends the retries.
+const UNSENT_ALERT_RETRY_SECONDS = EMAIL_DELIVERY_CLAIM_LEASE_MS / 1000 + 5 * 60;
+
 async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: Env): Promise<void> {
   const repo = new Repository(env.DB);
   const pipeline = new IssuancePipeline(env);
@@ -861,14 +866,9 @@ async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: 
       entityType = unfinished.entity_type;
       entityId = unfinished.entity_id;
     } else {
-      await repo.createAudit({
-        action: "ISSUANCE_DEAD_LETTERED",
-        entityType,
-        entityId,
-        summary: DEAD_LETTER_SUMMARY
-      });
+      await repo.auditDeadLetter(entityType, entityId, incidentId);
     }
-    await sendOperationalAlert(env, repo, {
+    const alertNotSent = await sendOperationalAlert(env, repo, {
       kind: "ISSUANCE_DEAD_LETTERED",
       title: "Mensaje de emisión agotó reintentos",
       detail: DEAD_LETTER_SUMMARY,
@@ -876,7 +876,11 @@ async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: 
       entityId,
       incidentId
     });
-    message.ack();
+    if (alertNotSent) {
+      message.retry({ delaySeconds: UNSENT_ALERT_RETRY_SECONDS });
+    } else {
+      message.ack();
+    }
   }
 }
 
