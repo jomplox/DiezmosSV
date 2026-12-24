@@ -128,6 +128,76 @@ describe("annual certificate delivery on real SQLite", () => {
     expect(second).toMatchObject({ processed: 1, sent: 0, failed: 0, review: 1 });
   });
 
+  it("holds a donor whose individual send ended unclear instead of sending again in bulk", async () => {
+    providerSend.mockRejectedValueOnce(new Error("connection reset after accept"));
+
+    const individual = await run({ donor: DONOR_EMAIL });
+    const bulk = await run();
+
+    expect(providerSend).toHaveBeenCalledTimes(1);
+    expect(individual).toMatchObject({ mode: "single", sent: 0, failed: 0, review: 1 });
+    expect(bulk).toMatchObject({ processed: 1, sent: 0, skipped: 0, failed: 0, review: 1 });
+  });
+
+  it("does not send in bulk after an individual send whose audit failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    database.exec(
+      `CREATE TRIGGER refuse_sent_audit BEFORE INSERT ON audit_logs
+       WHEN NEW.action = 'DONOR_CERTIFICATE_SENT'
+       BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`
+    );
+
+    const individual = await run({ donor: DONOR_EMAIL });
+    database.exec("DROP TRIGGER refuse_sent_audit");
+    const bulk = await run();
+
+    expect(providerSend).toHaveBeenCalledTimes(1);
+    expect(individual).toMatchObject({ mode: "single", sent: 1, failed: 0, review: 0 });
+    expect(bulk).toMatchObject({ processed: 1, sent: 0, skipped: 1, failed: 0, review: 0 });
+  });
+
+  it("sends once when a bulk run starts while an individual send is in flight", async () => {
+    let releaseIndividual = (): void => undefined;
+    let individualReached = (): void => undefined;
+    const reached = new Promise<void>((resolve) => { individualReached = resolve; });
+    providerSend.mockImplementationOnce(() => new Promise((resolve) => {
+      releaseIndividual = () => resolve({ messageId: "accepted-by-provider" });
+      individualReached();
+    }));
+
+    const individualSend = run({ donor: DONOR_EMAIL });
+    await reached;
+    const bulk = await run();
+    releaseIndividual();
+    const individual = await individualSend;
+
+    expect(providerSend).toHaveBeenCalledTimes(1);
+    expect(individual).toMatchObject({ mode: "single", sent: 1, failed: 0, review: 0 });
+    expect(bulk).toMatchObject({ processed: 1, sent: 0, failed: 0, review: 1 });
+  });
+
+  it("sends on the next run after the provider confirms the e-mail was not delivered", async () => {
+    providerSend.mockRejectedValueOnce(Object.assign(new Error("delivery failed"), { code: "E_DELIVERY_FAILED" }));
+
+    const first = await run();
+    const second = await run();
+
+    expect(providerSend).toHaveBeenCalledTimes(2);
+    expect(first).toMatchObject({ processed: 1, sent: 0, failed: 1, review: 0 });
+    expect(second).toMatchObject({ processed: 1, sent: 1, failed: 0, review: 0 });
+    expect(audits(database, "DONOR_CERTIFICATE_REVIEW")).toHaveLength(0);
+  });
+
+  it("sends to both donors when their e-mails differ only in an accented capital", async () => {
+    database.prepare("UPDATE dte_documents SET donor_email = 'JOSÉ@example.org' WHERE id = 'gift_1'").run();
+    database.prepare("UPDATE dte_documents SET donor_email = 'josé@example.org' WHERE id = 'gift_2'").run();
+
+    const result = await run();
+
+    expect(result).toMatchObject({ processed: 2, sent: 2, skipped: 0, failed: 0, review: 0 });
+    expect(providerSend).toHaveBeenCalledTimes(2);
+  });
+
   it("sends on the next run after a failure before the provider is contacted", async () => {
     const first = await run({}, { EMAIL_FROM: "" });
     expect(providerSend).not.toHaveBeenCalled();
