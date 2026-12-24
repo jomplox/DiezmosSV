@@ -258,7 +258,7 @@ describe("a CDE without a donor e-mail", () => {
   });
 });
 
-describe("an automatic receipt already claimed", () => {
+describe("an automatic receipt that another run claimed first", () => {
   const FRESH = new Date().toISOString();
   const STALE = new Date(Date.now() - 16 * 60 * 1000).toISOString();
 
@@ -266,6 +266,8 @@ describe("an automatic receipt already claimed", () => {
     ["being prepared by another run", { status: "PENDING", claim_attempted_at: FRESH, provider_dispatch_started_at: null }, 0],
     ["handed to the provider with no answer", { status: "PENDING", claim_attempted_at: STALE, provider_dispatch_started_at: STALE }, 0],
     ["already sent", { status: "SENT", claim_attempted_at: STALE, provider_dispatch_started_at: STALE }, 0],
+    ["failed with an unknown result", { status: "FAILED", outcome_class: "UNKNOWN", retry_safe: 0 }, 0],
+    ["failed without leaving", { status: "FAILED", outcome_class: "NOT_SENT", retry_safe: 1 }, 1],
     ["left unfinished before the provider", { status: "PENDING", claim_attempted_at: STALE, provider_dispatch_started_at: null }, 1]
   ])("%s", async (_case, existing, expectedMessages) => {
     for (const kind of ["final", "transitorio"] as const) {
@@ -276,7 +278,8 @@ describe("an automatic receipt already claimed", () => {
         id: "email_existing", document_id: "doc_1", to_email: DONOR, ...type, ...existing,
         idempotency_key: key, claim_token: "email_claim_other", attempt_no: 1
       };
-      insertRow(rig.database, "email_deliveries", row);
+      // Right before the claim: a row there from the start is turned away by an earlier check.
+      rig.d1.pauseBefore("INSERT INTO email_deliveries", () => insertRow(rig.database, "email_deliveries", row));
 
       await rig.send();
 
