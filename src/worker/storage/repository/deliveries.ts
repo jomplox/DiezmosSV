@@ -554,6 +554,19 @@ export async function markEmailDeliveryDispatchStarted(
   return Boolean(row);
 }
 
+// Drop a claim whose e-mail was deliberately not sent. Recording it as FAILED would
+// make it the document's latest receipt and flag an accepted CDE as a mail failure.
+export async function discardUnsentEmailDelivery(
+  db: D1Database,
+  id: string,
+  claimToken: string
+): Promise<void> {
+  await db
+    .prepare("DELETE FROM email_deliveries WHERE id = ? AND status = 'PENDING' AND claim_token = ?")
+    .bind(id, claimToken)
+    .run();
+}
+
 // Finalize the exact PENDING row won above. This deliberately updates instead of
 // appending a second delivery row, keeping the claim and its outcome one evidence
 // record even when the provider fails.
