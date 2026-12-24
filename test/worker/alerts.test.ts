@@ -3,6 +3,7 @@ import { sendOperationalAlert } from "../../src/worker/services/alerts";
 import { Repository } from "../../src/worker/storage/repository";
 import type { Env } from "../../src/worker/types";
 import { makeIntent } from "./fixtures";
+import { awaited } from "./support/awaited";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { buildRig } from "./support/mhDispatchRig";
 import { insertRow, storedRows, updateRow } from "./support/rows";
@@ -646,11 +647,12 @@ describe("operational alert dispatch", () => {
       let settled = false;
       const sending = sendOperationalAlert(env, new Repository(env.DB), alert).then(() => { settled = true; });
 
-      await onlyOneWaits();
+      await awaited("one alert is stuck at the provider and the other is recorded as sent", onlyOneWaits());
+      expect(vi.getTimerCount()).toBe(1);
       await vi.advanceTimersByTimeAsync(19_000);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1_000);
-      await sending;
+      await awaited("the stuck alert is given up on", sending);
 
       // The provider may have taken it, so its outcome is unknown and nobody sends it twice.
       const deliveries = storedRows(db, "operational_alert_deliveries");
@@ -697,10 +699,10 @@ describe("operational alert dispatch", () => {
       });
 
       const job = rig.run["scheduled job"]();
-      await asked();
+      await awaited("the job asks the provider to send the alert", asked());
       expect(intentStatus()).not.toBe("EXPIRED");
       await vi.advanceTimersByTimeAsync(20_000);
-      await job;
+      await awaited("the job ends", job);
       expect(intentStatus()).toBe("EXPIRED");
     });
   });

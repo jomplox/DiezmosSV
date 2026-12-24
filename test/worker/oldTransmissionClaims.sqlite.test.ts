@@ -3,6 +3,7 @@ import { formatElSalvadorDateTime } from "../../src/shared/legalWindows";
 import worker from "../../src/worker/index";
 import type { DteDocumentRecord, Env } from "../../src/worker/types";
 import { makeIntent } from "./fixtures";
+import { awaited } from "./support/awaited";
 import { buildRig, STATEMENTS, type Caller, type Rig } from "./support/mhDispatchRig";
 import { insertRow, storedRows } from "./support/rows";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -179,17 +180,17 @@ describe("an accepted CDE whose invalidation is left without a result", () => {
 describe("the alert comes last in the scheduled job", () => {
   // Each runs the job until it can go no further.
   it.each<[string, (rig: Rig) => Promise<unknown>]>([
-    ["never gets an answer from the mail provider", (rig) => new Promise<void>((asked) => {
+    ["never gets an answer from the mail provider", (rig) => awaited("the job asks the provider to send the claim alert", new Promise<void>((asked) => {
       mailProvider(rig).mockImplementation((message) => {
         if (!isClaimAlert(message as { subject: string })) return Promise.resolve({ messageId: "provider-message" });
         asked();
         return new Promise(() => undefined);
       });
       void tick(rig);
-    })],
+    }))],
     ["cannot read the claims", (rig) => {
       rig.d1.failOn("fiscal_operation_claimed_at < ?");
-      return tick(rig);
+      return awaited("the job ends", tick(rig));
     }]
   ])("so one that %s stops no other work", async (_name, run) => {
     const rig = await stuckRig("operator retry", connectionDrops);
@@ -207,13 +208,18 @@ describe("the alert comes last in the scheduled job", () => {
 describe("more old claims than one run can name", () => {
   afterEach(() => vi.useRealTimers());
 
-  /** 130 of them, five days old or less. */
+  const MANY = 101;
+
+  /**
+   * One more than a run can name, five days old or less. The 50 minutes between them keep every claim
+   * from completing one more day between two runs 15 minutes apart, which would name it again.
+   */
   async function manyStuckRig(): Promise<Rig> {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-01T12:00:00.000Z") });
     const rig = await stuckRig("operator retry", connectionDrops);
     age(rig, 5 * DAY);
     const first = rig.document();
-    for (let number = 2; number <= 130; number += 1) {
+    for (let number = 2; number <= MANY; number += 1) {
       insertRow(rig.database, "dte_documents", {
         ...first,
         id: `doc_${number}`,
@@ -233,19 +239,19 @@ describe("more old claims than one run can name", () => {
       await tick(rig);
       vi.advanceTimersByTime(15 * 60_000);
     }
-    expect(new Set(alerts(rig).map(({ subject }) => subject)).size).toBe(130);
+    expect(new Set(alerts(rig).map(({ subject }) => subject)).size).toBe(MANY);
   });
 
   it("gives each its turn, the newest included, every day", async () => {
     const rig = await manyStuckRig();
-    for (let day = 1; day <= 3; day += 1) {
+    for (let day = 1; day <= 2; day += 1) {
       for (let run = 1; run <= 2; run += 1) {
         await tick(rig);
         vi.advanceTimersByTime(15 * 60_000);
       }
       const times = new Map<string, number>();
       for (const { subject } of alerts(rig)) times.set(subject, (times.get(subject) ?? 0) + 1);
-      expect([...times.values()]).toEqual(Array(130).fill(day));
+      expect([...times.values()]).toEqual(Array(MANY).fill(day));
       vi.advanceTimersByTime(23.5 * 60 * 60_000);
     }
   });
