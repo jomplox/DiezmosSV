@@ -489,16 +489,21 @@ export async function sendAnnualCertificates(
       const donor = donorSummary(documents, snapshot);
       const pdfBytes = await renderCertificateDossierPdf({ year, donor, emisor, issuedOnLabel, accentColor: branding.brandColor, logo });
       const totalLabel = formatCents(donor.totalCents);
-      const claim = await repo.claimOperationalAlertDelivery({
+      // The group key is the e-mail as the donor list groups it, so two donors never share a claim.
+      const claimAs = (incidentId: string) => repo.claimOperationalAlertDelivery({
         kind: DONOR_CERTIFICATE_CLAIM_KIND,
         entityType: DONOR_CERTIFICATE_ENTITY_TYPE,
-        entityId: `${year}:${currentDonorEmail.toLowerCase()}`,
-        // Every bulk run shares one claim per donor and year. A single send is a deliberate
-        // copy, so it gets a claim of its own.
-        incidentId: single ? `${year}:${newId("request")}` : String(year),
+        entityId: `${year}:${target.groupKey}`,
+        incidentId,
         channel: "email",
-        targetKey: currentDonorEmail.toLowerCase()
+        targetKey: target.groupKey
       });
+      // Bulk and single sends share one claim per donor and year, so a bulk run sees both.
+      let claim = await claimAs(String(year));
+      if (single && claim.kind !== "claimed") {
+        // Staff asked for another copy on purpose: it gets a claim of its own.
+        claim = await claimAs(`${year}:${newId("request")}`);
+      }
       if (claim.kind === "already_sent") {
         result.skipped += 1;
         continue;
@@ -555,7 +560,8 @@ export async function sendAnnualCertificates(
           status: "FAILED",
           outcomeClass: failure.outcomeClass,
           failureCode: failure.code,
-          retrySafe: failure.retrySafe
+          // Only an unclear result waits for a person; a confirmed non-delivery is sent again.
+          retrySafe: failure.outcomeClass !== "UNKNOWN"
         }));
         if (failure.outcomeClass !== "UNKNOWN") {
           throw failure;
