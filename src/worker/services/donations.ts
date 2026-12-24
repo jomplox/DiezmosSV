@@ -220,6 +220,39 @@ export function intentThrottleSinceIso(): string {
   return new Date(Date.now() - INTENT_THROTTLE_WINDOW_MINUTES * 60_000).toISOString();
 }
 
+export function intentThrottleExpiresIso(): string {
+  return new Date(Date.now() + INTENT_THROTTLE_WINDOW_MINUTES * 60_000).toISOString();
+}
+
+/** Asks the shared budget for one more object at a provider, before anything is stored or sent. */
+export async function claimProviderCreation(
+  repo: Repository,
+  creation: {
+    provider: "WOMPI" | "STRIPE";
+    stripeRequestId: string | null;
+    clientIp: string;
+    now: string;
+  }
+): ReturnType<Repository["claimProviderCreationBudget"]> {
+  const { provider, stripeRequestId, clientIp, now } = creation;
+  const [clientKeyHash, legacyClientKeyHash] = await Promise.all([
+    sha256Hex(utf8Bytes(providerCreationRateIdentity(clientIp))),
+    sha256Hex(utf8Bytes(clientIp.trim()))
+  ]);
+  return repo.claimProviderCreationBudget({
+    provider,
+    clientKeyHash,
+    legacyClientKeyHash,
+    stripeRequestId,
+    now,
+    cutoff: intentThrottleSinceIso(),
+    expiresAt: intentThrottleExpiresIso(),
+    clientLimit: PROVIDER_CREATION_CLIENT_LIMIT,
+    providerLimit: PROVIDER_CREATION_PROVIDER_LIMIT,
+    globalLimit: PROVIDER_CREATION_GLOBAL_LIMIT
+  });
+}
+
 // Provider budgets never hash raw header text directly. Canonical IPv4 remains
 // host-specific; valid IPv6 is collapsed to a lower-case, zero-padded /64.
 // Ambiguous forwarding syntax and malformed values share one unknown bucket.

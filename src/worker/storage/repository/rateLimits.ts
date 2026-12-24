@@ -1,4 +1,6 @@
+import type { AuditRequestContext } from "../../services/requestContext";
 import { newId } from "../../utils/ids";
+import { auditInsert } from "./audit";
 
 export type StripeProviderRecoveryClaim =
   | { kind: "CLAIMED"; id: string }
@@ -491,23 +493,99 @@ export async function claimLoginAttempt(
   return row !== null;
 }
 
-export async function countRecentAccountLoginFailures(
+/**
+ * Counts a password guess before the password is checked, so guesses sent together cannot
+ * all be weighed against the same failures. Null when the account already has `limit`
+ * failures and unfinished guesses from this address.
+ *
+ * `accountFailures` is what the account had, from every address, just before this guess.
+ *
+ * An unfinished guess is a login_rate_limits row under a key made of the account, the
+ * address and the guess. `releaseLoginGuess` or `recordLoginFailure` removes it; if neither
+ * runs it counts until the window has passed, and the scheduled cleanup deletes it.
+ */
+export async function claimLoginGuess(
   db: D1Database,
-  normalizedEmail: string,
-  sinceIso: string
-): Promise<number> {
-  const row = await db
-    .prepare(
-      `SELECT COUNT(*) AS count
-         FROM audit_logs
-        WHERE action = 'LOGIN_FAILED'
-          AND entity_type = 'user'
-          AND entity_id = ?
-          AND created_at >= ?`
+  input: {
+    email: string;
+    ip: string | null;
+    emailKeyHash: string;
+    ipKeyHash: string;
+    now: string;
+    cutoff: string;
+    expiresAt: string;
+    limit: number;
+  }
+): Promise<{ id: string; accountFailures: number } | null> {
+  const account = `login-guess:${input.emailKeyHash}:`;
+  const fromAddress = `${account}${input.ipKeyHash}:`;
+  // One transaction, so no other guess lands between the count and the claim.
+  const [counted, claimed] = await db.batch([
+    db.prepare(
+      `SELECT (
+         SELECT COUNT(*) FROM audit_logs
+          WHERE action = 'LOGIN_FAILED' AND entity_type = 'user' AND entity_id = ? AND created_at >= ?
+       ) + (
+         SELECT COUNT(*) FROM login_rate_limits
+          WHERE key_hash >= ? AND key_hash < ? AND window_started_at >= ?
+       ) AS count`
+    ).bind(input.email, input.cutoff, ...keysUnder(account), input.cutoff),
+    db.prepare(
+      `INSERT INTO login_rate_limits (key_hash, window_started_at, attempt_count, expires_at)
+       SELECT ?, ?, 1, ?
+        WHERE (
+          SELECT COUNT(*) FROM audit_logs
+           WHERE action = 'LOGIN_FAILED' AND entity_id = ? AND created_at >= ? AND actor_ip IS ?
+        ) + (
+          SELECT COUNT(*) FROM login_rate_limits
+           WHERE key_hash >= ? AND key_hash < ? AND window_started_at >= ?
+        ) < ?
+       RETURNING key_hash`
+    ).bind(
+      `${fromAddress}${crypto.randomUUID()}`,
+      input.now,
+      input.expiresAt,
+      input.email,
+      input.cutoff,
+      input.ip,
+      ...keysUnder(fromAddress),
+      input.cutoff,
+      input.limit
     )
-    .bind(normalizedEmail, sinceIso)
-    .first<{ count: number }>();
-  return Number(row?.count ?? 0);
+  ]) as [D1Result<{ count: number }>, D1Result<{ key_hash: string }>];
+  const id = claimed.results[0]?.key_hash;
+  return id ? { id, accountFailures: Number(counted.results[0].count) } : null;
+}
+
+/** The bounds of every key that starts with `prefix`, which ends in ":"; ";" is the next character. */
+function keysUnder(prefix: string): [string, string] {
+  return [prefix, `${prefix.slice(0, -1)};`];
+}
+
+function deleteLoginGuess(db: D1Database, id: string): D1PreparedStatement {
+  return db.prepare("DELETE FROM login_rate_limits WHERE key_hash = ?").bind(id);
+}
+
+/** The guess was right, so it counts for nothing. */
+export async function releaseLoginGuess(db: D1Database, id: string): Promise<void> {
+  await deleteLoginGuess(db, id).run();
+}
+
+/** Puts a LOGIN_FAILED row in the guess's place, so that it is counted once throughout. */
+export async function recordLoginFailure(
+  db: D1Database,
+  auditContext: AuditRequestContext | undefined,
+  guess: { id: string; email: string; summary: string }
+): Promise<void> {
+  await db.batch([
+    auditInsert(db, auditContext, {
+      action: "LOGIN_FAILED",
+      entityType: "user",
+      entityId: guess.email,
+      summary: guess.summary
+    }),
+    deleteLoginGuess(db, guess.id)
+  ]);
 }
 
 export async function deleteExpiredLoginRateLimits(

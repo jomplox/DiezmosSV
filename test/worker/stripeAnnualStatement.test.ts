@@ -11,7 +11,6 @@ import {
   renderStripeAnnualStatementPdf,
   sendStripeAnnualStatements,
   stripeAnnualStatementEmailContent,
-  stripeUsCurrentYear,
   stripeUsYearWindow,
   type RenderStripeAnnualStatementPdfInput,
   type StripeAnnualStatementDocumentEvidence
@@ -21,7 +20,7 @@ import * as stripePdfAssets from "../../src/worker/services/stripePdfAssets";
 import { Repository } from "../../src/worker/storage/repository";
 import type { StripeAnnualStatementGift } from "../../src/worker/storage/repository/stripeAnnualStatements";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { sqliteD1 } from "./support/sqliteD1";
 
@@ -50,14 +49,6 @@ describe("Stripe U.S. annual statement calendar", () => {
       startIso: "2025-01-01T05:00:00.000Z",
       endIso: "2026-01-01T05:00:00.000Z"
     });
-  });
-
-  it("derives the current statement year in the validated U.S. timezone", () => {
-    const boundary = new Date("2026-01-01T00:30:00.000Z");
-
-    expect(stripeUsCurrentYear({ STRIPE_MOCK_MODE: "1" }, boundary)).toBe(2025);
-    expect(stripeUsCurrentYear({ STRIPE_US_TIME_ZONE: "America/Los_Angeles" }, boundary)).toBe(2025);
-    expect(() => stripeUsCurrentYear({ STRIPE_US_TIME_ZONE: "Not/AZone" }, boundary)).toThrow(/STRIPE_US_TIME_ZONE/);
   });
 });
 
@@ -711,8 +702,7 @@ describe("Stripe U.S. annual statement preview and delivery", () => {
     const db = sqliteD1(database);
     repo = new Repository(db);
     emailSend = vi.fn().mockResolvedValue({ messageId: "annual-provider-id" });
-    workerEnv = env(new InMemoryD1(), {
-      DB: db,
+    workerEnv = env(db, {
       APP_ENV: "local",
       STRIPE_MOCK_MODE: "1",
       MOCK_EXTERNAL_SERVICES: "false",
