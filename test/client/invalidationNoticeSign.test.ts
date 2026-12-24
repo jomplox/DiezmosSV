@@ -19,7 +19,7 @@ const panel = (document: DteDocument) => {
   const noop = () => undefined;
   return text(renderToStaticMarkup(createElement(DetailPanel, {
     selected: document, audit: [], busy: "", now: new Date("2026-07-01T15:00:00.000Z"), onAction: noop,
-    canCorrect: false, onCorrect: noop, onInvalidateRequest: noop, onDownload: noop, emailEditingId: null,
+    canAct: false, onCorrect: noop, onInvalidateRequest: noop, onDownload: noop, emailEditingId: null,
     emailDraft: "", onStartEmailEdit: noop, onEmailDraftChange: noop, onCancelEmailEdit: noop, onSaveEmail: noop
   })));
 };

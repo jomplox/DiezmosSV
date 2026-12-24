@@ -3640,6 +3640,10 @@ dd {
   min-width: 0;
 }
 
+.actions small {
+  grid-column: 1 / -1;
+}
+
 .rejection-detail {
   display: grid;
   gap: 10px;
@@ -5595,6 +5599,13 @@ pre {
   border-color: var(--sidebar-bg);
   border-radius: 12px;
   pointer-events: auto;
+  /* Above an open dialog: a failure of what the dialog asked for shows here. */
+  z-index: 30;
+  max-width: calc(100vw - 44px);
+}
+
+.toast svg {
+  flex-shrink: 0;
 }
 
 @media (max-width: 1320px) {

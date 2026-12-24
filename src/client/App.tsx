@@ -61,10 +61,12 @@ import {
   FiscalCorrectionDialog,
   fiscalCorrectionDraftForTarget,
   fiscalCorrectionSubmissionForTarget,
+  fiscalCorrectionNeedsOperator,
   fiscalCorrectionSubmissionMessage,
   type FiscalCorrectionPendingSubmission,
   type FiscalCorrectionSubmitResponse
 } from "./fiscalCorrectionDialog";
+import { elSalvadorDayKey, elSalvadorMonthKey } from "../shared/elSalvadorCalendar";
 import { PASSWORD_POLICY_REQUIREMENTS, passwordPolicyFailures, passwordPolicySatisfied } from "../shared/passwordPolicy";
 import { isValidEmail } from "../shared/email";
 import { formatCents, formatUsdAmount } from "../shared/money";
@@ -134,9 +136,15 @@ const TOAST_DISMISS_MS = 6000;
 // The requests made before anyone has signed in.
 const signedOutRequest = createAdminRequest("");
 
-function failureText(error: unknown): string {
-  return userFacingErrorMessage(error instanceof Error ? error.message : String(error));
+interface Notice {
+  text: string;
+  failed: boolean;
+  source?: string;
 }
+
+// The source of what Documentos, Fallos and the reload of a section could not load.
+const LIST = "list";
+const INVALID_RANGE = "Revise el rango de fechas";
 
 interface RunActionControl {
   isOwner: () => boolean;
@@ -347,9 +355,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [documentNextCursor, setDocumentNextCursor] = useState<string | null>(null);
   const [documentsHasMore, setDocumentsHasMore] = useState(false);
   const [documentsLoadingMore, setDocumentsLoadingMore] = useState(false);
-  const [toast, setToast] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
   const listLoads = useRef(createLoadOrder());
-  const listFailure = useRef("");
   const [authNotice, setAuthNotice] = useState("");
   const [authBootstrapStatus, setAuthBootstrapStatus] = useState<AuthBootstrapStatus | null>(null);
   const [busy, setBusy] = useState("");
@@ -379,7 +386,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     request: accountApi,
     runAction,
     confirm: (question) => window.confirm(question),
-    notify: setToast
+    notify: setToast,
+    notifyFailure: setFailureToast
   });
   const automaticRefreshFlightRef = useRef<AutomaticRefreshFlight | null>(null);
   // CRM contacts export customization: period preset (with optional custom range), a
@@ -460,12 +468,12 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }, []);
 
   useEffect(() => {
-    if (!toast) {
+    if (!notice || notice.failed) {
       return;
     }
-    const handle = window.setTimeout(() => setToast(""), TOAST_DISMISS_MS);
+    const handle = window.setTimeout(() => setNotice(null), TOAST_DISMISS_MS);
     return () => window.clearTimeout(handle);
-  }, [toast]);
+  }, [notice]);
 
   useEffect(() => {
     const handle = window.setTimeout(() => setDebouncedQuery(query.trim()), DOCUMENT_SEARCH_DEBOUNCE_MS);
@@ -654,6 +662,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }
 
   async function fetchDocumentPage(
+    load: { land: () => boolean },
     options: { append?: boolean; cursor?: string | null; query?: string; status?: string } = {},
     control?: RunActionControl
   ) {
@@ -667,6 +676,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     params.set("limit", String(DOCUMENT_PAGE_SIZE));
     const page = await accountApi<DocumentListPage>(`/api/documents?${params}`);
     commitRefreshState(control, () => {
+      if (!load.land()) return;
       setDocuments((current) => options.append ? [...current, ...page.documents] : page.documents);
       setDocumentNextCursor(page.nextCursor);
       setDocumentsHasMore(page.hasMore);
@@ -718,9 +728,11 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
   }
 
-  async function refresh(control?: RunActionControl) {
+  async function refresh(control?: RunActionControl, load = listLoads.current.start()) {
+    // A page of the list this one replaces no longer lands, so the button does not wait for it.
+    setDocumentsLoadingMore(false);
     await Promise.all([
-      fetchDocumentPage({}, control),
+      fetchDocumentPage(load, {}, control),
       view === "failures" ? fetchPreCdeFailures(control) : Promise.resolve()
     ]);
     if (control && !control.isOwner()) {
@@ -738,11 +750,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
     if (view === "exports" && can(user, "ADMIN")) {
       if (exportStartDate && exportEndDate && exportStartDate > exportEndDate) {
-        commitRefreshState(control, () => {
-          setExportPreview({ rows: [], rowCount: 0, amountTotal: "0.00" });
-          setToast("Revise el rango de fechas");
-        });
-        return;
+        commitRefreshState(control, () => setExportPreview({ rows: [], rowCount: 0, amountTotal: "0.00" }));
+        throw new Error(INVALID_RANGE);
       }
       const params = exportParams(exportStartDate, exportEndDate);
       commitRefreshState(control, () => setExportsLoadFailed(false));
@@ -779,6 +788,11 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
   }
 
+  // An action can end after the operator has changed section or filter. It loads again what is on
+  // screen then, not what was there when it began.
+  const refreshShown = useRef(refresh);
+  refreshShown.current = refresh;
+
   function automaticRefreshControl(token: symbol): RunActionControl {
     const isOwner = () => (
       accountStateGuardRef.current.isCurrent(renderAccountStateVersion)
@@ -806,10 +820,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       retryUsed
     };
     const control = automaticRefreshControl(token);
-    const { reportsFailure } = listLoads.current.start();
-    void refresh(control)
+    const load = listLoads.current.start();
+    void refresh(control, load)
       .then(() => {
-        if (reportsFailure()) dismissListFailure();
+        if (load.reportsFailure()) dismissFailure(LIST);
         const currentFlight = automaticRefreshFlightRef.current;
         if (!currentFlight || currentFlight.token !== token) {
           return;
@@ -826,7 +840,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           return;
         }
         const shouldRetry = currentFlight.followerQueued && !currentFlight.retryUsed;
-        if (reportsFailure()) reportListFailure(error);
+        if (load.reportsFailure()) handleApiFailure(error, LIST);
         if (automaticRefreshFlightRef.current?.token !== token) {
           return;
         }
@@ -856,7 +870,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setDocumentNextCursor(null);
     setDocumentsHasMore(false);
     setDocumentsLoadingMore(false);
-    setToast("");
+    setNotice(null);
     setBusy("");
     setAnnualReportAction("");
     setPendingInvalidationId(null);
@@ -895,38 +909,41 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setUserSettings(emptyUserSettings());
   }
 
-  // Documentos and Fallos say why their list did not load, until it does.
-  function reportListFailure(error: unknown) {
-    handleApiFailure(error);
-    listFailure.current = failureText(error);
+  function setToast(text: string) {
+    setNotice({ text, failed: false });
   }
 
-  function dismissListFailure() {
-    const shown = listFailure.current;
-    setToast((current) => (current === shown ? "" : current));
+  // Stays until the operator dismisses it or another notice replaces it. One that names its
+  // source also goes once that source does what it could not.
+  function setFailureToast(text: string, source?: string) {
+    setNotice({ text, failed: true, source });
+  }
+
+  function dismissFailure(source: string) {
+    setNotice((current) => (current?.source === source ? null : current));
   }
 
   async function reloadDocuments() {
-    const { reportsFailure } = listLoads.current.start();
+    const load = listLoads.current.start();
     try {
-      await refresh();
-      if (reportsFailure()) dismissListFailure();
+      await refresh(undefined, load);
+      if (load.reportsFailure()) dismissFailure(LIST);
     } catch (error) {
-      if (reportsFailure()) reportListFailure(error);
+      if (load.reportsFailure()) handleApiFailure(error, LIST);
     }
   }
 
   async function loadMoreDocuments() {
     if (!documentNextCursor || documentsLoadingMore) return;
-    const { reportsFailure } = listLoads.current.follow();
+    const load = listLoads.current.follow();
     setDocumentsLoadingMore(true);
     try {
-      await fetchDocumentPage({ append: true, cursor: documentNextCursor });
-      if (reportsFailure()) dismissListFailure();
+      await fetchDocumentPage(load, { append: true, cursor: documentNextCursor });
+      if (load.reportsFailure()) dismissFailure(LIST);
     } catch (error) {
-      if (reportsFailure()) reportListFailure(error);
+      if (load.reportsFailure()) handleApiFailure(error, LIST);
     } finally {
-      setDocumentsLoadingMore(false);
+      if (load.reportsFailure()) setDocumentsLoadingMore(false);
     }
   }
 
@@ -998,7 +1015,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       if (!control.commit(() => setToast("Reintento de creación en cola")) || !control.isOwner()) {
         return;
       }
-      await refresh(control);
+      await refreshShown.current(control);
     });
   }
 
@@ -1054,6 +1071,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setBusy("fiscal-correction-submit");
     let accepted = false;
     let acceptedMessage = "";
+    let show = setToast;
     try {
       // No receptor in the body: the server re-uses the document's own, so this cannot
       // become an unaudited correction.
@@ -1064,6 +1082,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       fiscalCorrectionSubmissions.current.delete(targetKey);
       accepted = true;
       acceptedMessage = fiscalCorrectionSubmissionMessage(result);
+      if (fiscalCorrectionNeedsOperator(result.status)) show = setFailureToast;
     } catch (error) {
       if (isApiError(error)) {
         fiscalCorrectionSubmissions.current.delete(targetKey);
@@ -1086,9 +1105,9 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
     if (!accepted) return;
     closeFiscalCorrection();
-    setToast(acceptedMessage);
+    show(acceptedMessage);
     try {
-      await refresh();
+      await refreshShown.current();
       setSelectedDocumentDetailVersion((current) => current + 1);
     } catch {
       // The reissue is queued regardless; a failed refresh must not look like failure.
@@ -1111,6 +1130,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setBusy("fiscal-correction-submit");
     let accepted = false;
     let acceptedMessage = "";
+    let show = setToast;
     try {
       const result = await accountApi<FiscalCorrectionSubmitResponse>(path, {
         method: "POST",
@@ -1122,6 +1142,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       fiscalCorrectionSubmissions.current.delete(targetKey);
       accepted = true;
       acceptedMessage = fiscalCorrectionSubmissionMessage(result);
+      if (fiscalCorrectionNeedsOperator(result.status)) show = setFailureToast;
     } catch (error) {
       if (isApiError(error)) {
         fiscalCorrectionSubmissions.current.delete(targetKey);
@@ -1145,9 +1166,9 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
     if (!accepted) return;
     closeFiscalCorrection();
-    setToast(acceptedMessage);
+    show(acceptedMessage);
     try {
-      await refresh();
+      await refreshShown.current();
       setSelectedDocumentDetailVersion((current) => current + 1);
     } catch (error) {
       handleApiFailure(error);
@@ -1157,7 +1178,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   async function createTestDte() {
     const validationError = quickDteValidationMessage(testInput);
     if (validationError) {
-      setToast(validationError);
+      setFailureToast(validationError);
       return;
     }
     await runAction("test-dte", async (control) => {
@@ -1172,7 +1193,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       if (!control.isOwner()) {
         return;
       }
-      await refresh(control);
+      await refreshShown.current(control);
     });
   }
 
@@ -1213,7 +1234,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       if (!control.isOwner()) {
         return;
       }
-      await refresh(control);
+      await refreshShown.current(control);
     });
   }
 
@@ -1222,7 +1243,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     if (action === "invalidate") {
       const validationError = invalidationFormValidationMessage(invalidationForm);
       if (validationError) {
-        setToast(validationError);
+        setFailureToast(validationError);
         return;
       }
     }
@@ -1264,7 +1285,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         }
         if (isApiError(error) && error.details.error === "receipt_superseded" && control.isOwner()) {
           // The CDE is no longer what the panel shows. A failed reload must not hide why.
-          await refresh(control).catch(() => undefined);
+          await refreshShown.current(control).catch(() => undefined);
           control.commit(() => setSelectedDocumentDetailVersion((current) => current + 1));
         }
         throw error;
@@ -1273,7 +1294,9 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         if (action === "resend") {
           resendRequestIds.current.delete(target.id);
         }
-        setToast(action === "resend" ? target.status === "INVALIDATED" ? "Aviso reenviado" : "Correo reenviado" : action === "retry" ? retryToast(result) : invalidationToast(result));
+        // The donor was not told, so that notice stays as a failure does.
+        const show = action === "invalidate" && result.emailError ? setFailureToast : setToast;
+        show(action === "resend" ? target.status === "INVALIDATED" ? "Aviso reenviado" : "Correo reenviado" : action === "retry" ? retryToast(result) : invalidationToast(result));
         if (action === "invalidate") setPendingInvalidationId(null);
         if (action === "resend") {
           setSelectedDocumentDetailVersion((current) => current + 1);
@@ -1285,10 +1308,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         if (!control.isOwner()) {
           return;
         }
-        await refresh(control);
+        await refreshShown.current(control);
         control.commit(() => setSelectedDocumentDetailVersion((current) => current + 1));
       } else if (control.isOwner()) {
-        await refresh(control);
+        await refreshShown.current(control);
       }
     });
   }
@@ -1297,7 +1320,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     if (!target) return;
     const email = emailDraft.trim();
     if (!isValidEmail(email)) {
-      setToast("Ingrese un correo válido");
+      setFailureToast("Ingrese un correo válido");
       return;
     }
     await runAction("email", async (control) => {
@@ -1308,7 +1331,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         setEmailEditingId(null);
         setEmailDraft("");
       }) && control.isOwner()) {
-        await refresh(control);
+        await refreshShown.current(control);
       }
     });
   }
@@ -1325,7 +1348,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
 
   async function downloadF960(format: "csv" | "xlsx") {
     if (exportStartDate && exportEndDate && exportStartDate > exportEndDate) {
-      setToast("Revise el rango de fechas");
+      setFailureToast(INVALID_RANGE, LIST);
       return;
     }
     await runAction(`export-${format}`, async (control) => {
@@ -1386,7 +1409,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       const result = await accountApi<BackupVerifyResult>(`/api/admin/backups/${month}/verify`, { method: "POST" });
       control.commit(() => {
         setBackupVerifyByMonth((current) => ({ ...current, [month]: result }));
-        setToast(result.ok ? `Respaldo de ${month} verificado: íntegro.` : `Respaldo de ${month}: se detectaron discrepancias.`);
+        if (result.ok) setToast(`Respaldo de ${month} verificado: íntegro.`);
+        else setFailureToast(`Respaldo de ${month}: se detectaron discrepancias.`);
       });
     });
   }
@@ -1431,16 +1455,16 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     const name = newUser.name.trim();
     const email = newUser.email.trim().toLowerCase();
     if (!name || !email) {
-      setToast("Ingrese nombre y correo del usuario");
+      setFailureToast("Ingrese nombre y correo del usuario");
       return;
     }
     if (!isValidEmail(email)) {
-      setToast("Ingrese un correo válido");
+      setFailureToast("Ingrese un correo válido");
       return;
     }
     const passwordError = passwordPolicyMessage(newUser.password);
     if (passwordError) {
-      setToast(passwordError);
+      setFailureToast(passwordError);
       return;
     }
     await runAction("create-user", async (control) => {
@@ -1454,7 +1478,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       })) {
         return;
       }
-      await refresh(control);
+      await refreshShown.current(control);
     });
   }
 
@@ -1479,7 +1503,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     const name = userSettings.name.trim();
     const email = userSettings.email.trim();
     if (!name || !email) {
-      setToast("Ingrese nombre y correo del usuario");
+      setFailureToast("Ingrese nombre y correo del usuario");
       return;
     }
     await runAction("user-settings", async (control) => {
@@ -1508,7 +1532,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     if (!selectedUserId) return;
     const passwordError = passwordPolicyMessage(userSettings.password);
     if (passwordError) {
-      setToast(passwordError);
+      setFailureToast(passwordError);
       return;
     }
     await runAction("user-password", async (control) => {
@@ -1554,9 +1578,12 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
     try {
       await runAccountOperation(() => action(control));
+      if (isOwner()) {
+        dismissFailure(ownershipDomain);
+      }
     } catch (error) {
       if (isOwner()) {
-        handleApiFailure(error);
+        handleApiFailure(error, ownershipDomain);
       }
     } finally {
       if (
@@ -1595,7 +1622,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     );
   }
 
-  function handleApiFailure(error: unknown) {
+  function handleApiFailure(error: unknown, source?: string) {
     if (error instanceof StaleAccountStateError) {
       return;
     }
@@ -1603,8 +1630,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       expireSession();
       return;
     }
-    listFailure.current = "";
-    setToast(failureText(error));
+    setFailureToast(userFacingErrorMessage(error instanceof Error ? error.message : String(error)), source);
   }
 
   function expireSession() {
@@ -1799,7 +1825,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
                 busy={busy}
                 now={now}
                 onAction={documentAction}
-                canCorrect={can(user, "OPERATOR")}
+                canAct={can(user, "OPERATOR")}
                 onCorrect={(target) => {
                   if (!selected) return;
                   void openFiscalCorrection(target, {
@@ -1985,6 +2011,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
               setBranding(next);
             }}
             onNotice={setToast}
+            onFailureNotice={setFailureToast}
             onError={handleApiFailure}
           />
         )}
@@ -2038,9 +2065,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         />
       )}
       <div className="toast-region" role="status" aria-live="polite">
-        {toast && (
-          <button className="toast" onClick={() => setToast("")}>
-            {toast}
+        {notice && (
+          <button className="toast" onClick={() => setNotice(null)}>
+            {notice.text}
+            {notice.failed && <X size={16} aria-hidden="true" />}
           </button>
         )}
       </div>
@@ -3076,13 +3104,11 @@ export function formatDateTime(value?: string | null): string {
 }
 
 function currentMonthStartValue(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  return `${elSalvadorMonthKey(new Date().toISOString())}-01`;
 }
 
 function todayDateValue(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return elSalvadorDayKey(new Date().toISOString());
 }
 
 export function monthStart(value: string): Date {
@@ -3090,8 +3116,7 @@ export function monthStart(value: string): Date {
   if (match) {
     return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
   }
-  const now = new Date();
-  return new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1));
+  return new Date(currentMonthStartValue());
 }
 
 export function addMonths(value: Date, offset: number): Date {

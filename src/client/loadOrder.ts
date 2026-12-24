@@ -45,10 +45,15 @@ export function createLoadOrder() {
         fills: (field: string) => version >= landed && fills(field, version)
       };
     },
-    // A page added to the list on screen starts no load: it only stops reporting once one starts.
+    // A page added to the list on screen starts no load. It continues that list, so it lands
+    // unless another load has started or landed since, and it stops reporting once one starts.
     follow() {
       const version = newestLoad;
-      return { reportsFailure: () => version === newestLoad };
+      const continued = landed;
+      return {
+        land: () => version === newestLoad && continued === landed,
+        reportsFailure: () => version === newestLoad
+      };
     },
     // Putting a field back to the value it loaded with is no edit.
     edited(field: string, isLoadedValue: boolean) {

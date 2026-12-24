@@ -52,6 +52,8 @@ function openRuns() {
   const calls: Call[] = [];
   const questions: string[] = [];
   const notices: string[] = [];
+  // The notices that stay until the operator dismisses them, which are also in `notices`.
+  const staying: string[] = [];
   const errors: string[] = [];
   const actions: string[] = [];
   let onQuestion = () => true;
@@ -81,7 +83,8 @@ function openRuns() {
       questions.push(question);
       return onQuestion();
     },
-    notify: (text) => void notices.push(text)
+    notify: (text) => void notices.push(text),
+    notifyFailure: (text) => void (notices.push(text), staying.push(text))
   };
   const lanes = runs.in(context);
   const run = (lane: LaneName) => ({
@@ -96,6 +99,7 @@ function openRuns() {
     calls,
     questions,
     notices,
+    staying,
     errors,
     actions,
     answerQuestionsWith: (answer: () => boolean) => {
@@ -541,6 +545,8 @@ describe("what each lane says", () => {
     }
     await app.run(lane).sendBatch();
     app.run(lane).restartBatches();
+    // All but what went well: a constancia sent, a batch without failures or reviews, a restart.
+    expect(app.staying).toEqual(app.notices.filter((_, index) => ![0, 5, 7].includes(index)));
     return { questions: [...new Set(app.questions)], notices: app.notices };
   }
 
@@ -574,7 +580,7 @@ describe("what each lane says", () => {
         "No se pudo enviar la constancia a Ana.",
         "Constancia de EE. UU. 2026 de Ana en revisión: no se pudo confirmar el envío y el correo pudo haber llegado. No la envíe por su cuenta; contacte a soporte.",
         "Constancia de EE. UU. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar, o con un fallo anterior sin reintento. El correo pudo haber llegado o no. No la envíe por su cuenta; si el donante no la tiene, contacte a soporte.",
-        "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión. Los correos en revisión pudieron haber llegado: no los envíe por su cuenta; contacte a soporte.",
+        "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión. Los correos en revisión, en curso o sin confirmar pudieron haber llegado: no los envíe por su cuenta; contacte a soporte.",
         "Constancias de EE. UU. 2026: 1 enviadas, 0 omitidas, 0 fallidas, 0 en revisión.",
         "El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.",
         "Recorrido de constancias de EE. UU. reiniciado."
@@ -591,7 +597,7 @@ describe("what each lane says", () => {
     void app.run("unitedStates").sendDonor(donorOf.unitedStates("Ana"));
     await app.calls.at(-1)!.answer(sent({ sent: 0, held: 1 }));
     expect(app.notices).toEqual([
-      "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 1 con otro envío en curso o sin confirmar, 0 fallidas, 0 en revisión.",
+      "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 1 con otro envío en curso o sin confirmar, 0 fallidas, 0 en revisión. Los correos en revisión, en curso o sin confirmar pudieron haber llegado: no los envíe por su cuenta; contacte a soporte.",
       expect.stringMatching(/^Constancia de EE\. UU\. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar/)
     ]);
   });
@@ -604,7 +610,7 @@ describe("what each lane says", () => {
     const app = openRuns();
     await app.show(lane, ["Ana"]);
     await app.run(lane).sendDonor(donorOf[lane]("Ana", extra));
-    expect(app.notices).toEqual(notices);
+    expect(app.staying).toEqual(notices);
     expect(app.questions).toEqual([]);
     expect(app.calls).toHaveLength(1);
   });

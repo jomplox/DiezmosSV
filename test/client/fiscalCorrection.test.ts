@@ -469,7 +469,7 @@ describe("Fallos fiscal correction wiring", () => {
       appSource.match(/async function submitFiscalCorrection[\s\S]*?\n  async function createTestDte/)?.[0] ?? "";
     expect(submitBlock).toContain("accountApi<FiscalCorrectionSubmitResponse>");
     expect(submitBlock).toContain("fiscalCorrectionSubmissionMessage(result)");
-    expect(submitBlock).toContain("await refresh()");
+    expect(submitBlock).toContain("await refreshShown.current()");
     expect(submitBlock).toContain("setSelectedDocumentDetailVersion((current) => current + 1)");
   });
 

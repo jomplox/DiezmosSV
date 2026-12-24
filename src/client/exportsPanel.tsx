@@ -17,6 +17,7 @@ import type {
   StripeAnnualStatementPreviewDonor
 } from "./types";
 import { openNativeDatePicker } from "./datePicker";
+import { elSalvadorDateParts } from "../shared/elSalvadorCalendar";
 import { formatCount, formatUsdAmount } from "../shared/money";
 import { environmentLabel } from "./displayText";
 import {
@@ -311,7 +312,7 @@ function F960PreviewTable({ rows, loading, loadFailed, resetKey }: { rows: F960P
 }
 
 export function certificateYearOptions(): number[] {
-  const current = new Date().getFullYear();
+  const current = elSalvadorDateParts(new Date().toISOString()).year;
   return [current, current - 1, current - 2, current - 3];
 }
 
@@ -338,7 +339,7 @@ export type ContactsPeriod = "todo" | "esteAno" | "anioAnterior" | "personalizad
 // range (export everything). "Este año" / "Año anterior" are full calendar years; the
 // custom preset uses the two date inputs verbatim.
 export function contactsPeriodRange(period: ContactsPeriod, from: string, to: string): { from: string; to: string } | null {
-  const year = new Date().getFullYear();
+  const { year } = elSalvadorDateParts(new Date().toISOString());
   if (period === "esteAno") {
     return { from: `${year}-01-01`, to: `${year}-12-31` };
   }

@@ -73,8 +73,8 @@ export const UNITED_STATES_LANE: AnnualLane<StripeAnnualStatementPreviewDonor> =
     `Constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ` +
     (result.held ? `${result.held} con otro envío en curso o sin confirmar, ` : "") +
     `${result.failed} fallidas, ${result.review} en revisión.` +
-    (result.review > 0
-      ? " Los correos en revisión pudieron haber llegado: no los envíe por su cuenta; contacte a soporte."
+    (result.review > 0 || result.held
+      ? " Los correos en revisión, en curso o sin confirmar pudieron haber llegado: no los envíe por su cuenta; contacte a soporte."
       : ""),
   donorSent: (result, donorName) =>
     result.sent > 0

@@ -214,7 +214,10 @@ interface MhAuthResponse {
 }
 
 async function readAuthResponse(response: Response): Promise<MhAuthResponse> {
-  const text = await response.text();
+  return parseAuthResponse(await response.text());
+}
+
+function parseAuthResponse(text: string): MhAuthResponse {
   if (!text) return {};
   try {
     const parsed: unknown = JSON.parse(text);
@@ -229,16 +232,32 @@ async function readAuthResponse(response: Response): Promise<MhAuthResponse> {
 // The HTTP status already decided this sign-in. Its body only explains why, so a body that
 // breaks or does not end counts as empty.
 async function readRefusedAuthResponse(response: Response): Promise<MhAuthResponse> {
+  const reader = response.body?.getReader();
+  if (!reader) return {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<MhAuthResponse>((resolve) => {
-    timer = setTimeout(() => resolve({}), MH_REFUSAL_READ_TIMEOUT_MS);
+    timer = setTimeout(() => {
+      resolve({});
+      // Frees the connection. The answer above does not wait for it.
+      reader.cancel().catch(() => undefined);
+    }, MH_REFUSAL_READ_TIMEOUT_MS);
   });
   try {
-    return await Promise.race([readAuthResponse(response), timedOut]);
+    return await Promise.race([readText(reader).then(parseAuthResponse), timedOut]);
   } catch {
     return {};
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function readText(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    text += decoder.decode(value, { stream: true });
   }
 }
 
@@ -267,6 +286,13 @@ function mhRefusal(
 
 // MH's own words reach the audit and the admin. A message that repeats a credential is
 // dropped whole, and what could be a document number or a token is masked in the others.
+// Still open, under 20 characters without a space:
+// - part of a credential: a cut-off echo, or what is left around digits masked inside it;
+// - letters changed: \u00f1, &ntilde;, &quot;, %F1, ñ in two characters or misread, no accents;
+// - other encodings: hexadecimal, encoded three times, reversed;
+// - a credential with fewer than MH_DISGUISED_ECHO_MIN_LENGTH letters and digits, unless it
+//   comes as written or encoded;
+// - personal data that is no credential, such as an e-mail address or a number of 7 digits.
 function safeRefusalMessage(value: unknown, credentials: string[]): string | null {
   if (typeof value !== "string") return null;
   const echoes = credentials.flatMap((credential) => credentialEchoes(credential.trim()));
