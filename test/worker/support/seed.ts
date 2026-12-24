@@ -6,8 +6,11 @@ import { sha256Hex, utf8Bytes } from "../../../src/worker/utils/encoding";
 import { emisorConfig } from "./dteFixtures";
 
 // Each helper states one domain fact and records it the way the Worker does, through the
-// real Repository, so a seeded row can only be one the Worker could have written. Values a
-// test does not name get a valid default. For a setting, call `Repository.setSetting`.
+// real Repository, so the rows it names hold together as the Worker's do. Values a test does
+// not name get a valid default. For a setting, call `Repository.setSetting`.
+//
+// Not recorded: the audit log and email deliveries that go with each fact, and the link id
+// that ties a Wompi payment to its donation intent. A test that reads those records them.
 
 /** An enabled account with an open session. `headers` signs a request in as it. */
 export async function seedAccount(
@@ -65,7 +68,10 @@ export async function seedDonationIntent(
     urlEnlace: `https://s.wompi.sv/${idEnlace}`,
     urlEnlaceLargo: `https://pagos.wompi.sv/IntentoPago/Redirect?id=${idEnlace}`
   });
-  if (documentId) recorded(await repo.markIntentCompleted(id, documentId), "completed intent");
+  if (documentId) {
+    await repo.markIntentPaid(id, idEnlace);
+    recorded(await repo.markIntentCompleted(id, documentId), "completed intent");
+  }
   // The Worker leaves created_at to the database clock, so a past date is written here.
   if (createdAt) await db.prepare("UPDATE donation_intents SET created_at = ? WHERE id = ?").bind(createdAt, id).run();
   return (await repo.getDonationIntent(id))!;
@@ -106,20 +112,20 @@ export async function seedCde(
   // holding both needs a point of sale for each.
   const pointOfSale = environment === "01" ? { codPuntoVentaMH: "P001", controlPrefix: "M001P001" } : {};
   const config = { ...emisorConfig(), ...pointOfSale } as EmisorConfig;
-  const options = {
-    sequence: await repo.nextControlSequence(environment, config.controlPrefix),
-    environment,
-    issuedAt: new Date(issuedAt)
-  };
   const amount = (amountCents / 100).toFixed(2);
-  let wompiEventId: string | null = null;
-  let plainJson: Record<string, unknown>;
+  let id: string;
   if (quickCdePayment) {
-    plainJson = buildDirectCdeDocument(
+    const plainJson = buildDirectCdeDocument(
       { amount, donorName, donorEmail: donorEmail ?? undefined, donorDocument: "10000001-9" },
       config,
-      { ...options, payment: quickCdePayment }
+      {
+        sequence: await repo.nextControlSequence(environment, config.controlPrefix),
+        environment,
+        issuedAt: new Date(issuedAt),
+        payment: quickCdePayment
+      }
     );
+    ({ id } = await repo.createDteDocument({ ...cdeDocumentSummary(plainJson), wompiEventId: null, plainJson, issuedAt }));
   } else {
     const payment: WompiWebhook = {
       IdCuenta: "account",
@@ -132,11 +138,23 @@ export async function seedCde(
     };
     const event = await repo.insertWompiEvent(payment, JSON.stringify(payment), {}, environment);
     if (event.kind !== "inserted") throw new Error(`transaction ${transactionId} is already seeded`);
-    wompiEventId = event.record.id;
-    plainJson = buildCdeDocument(payment, config, options);
+    const wompiEventId = event.record.id;
+    const attemptId = await repo.claimInitialWompiIssuanceAttempt(wompiEventId);
+    recorded(await repo.markWompiIssuanceProcessing(wompiEventId, attemptId!), "issuance attempt");
+    const issuanceClaimId = crypto.randomUUID();
+    recorded(await repo.claimWompiEventIssuance(wompiEventId, issuanceClaimId), "issuance claim");
+    const reserved = await repo.reserveWompiDocumentIdentifiers(wompiEventId, environment, config.controlPrefix);
+    const plainJson = buildCdeDocument(payment, config, { ...reserved, environment, issuedAt: new Date(issuedAt) });
+    const document = await repo.createClaimedWompiDteDocument({
+      ...cdeDocumentSummary(plainJson),
+      wompiEventId,
+      issuanceClaimId,
+      plainJson,
+      issuedAt
+    });
+    recorded(document !== null, "CDE");
+    id = document!.id;
   }
-  const summary = cdeDocumentSummary(plainJson);
-  const { id } = await repo.createDteDocument({ ...summary, wompiEventId, plainJson, issuedAt });
 
   const jws = "header.payload.signature";
   recorded(await repo.updateDocumentSigned(id, jws, "PENDING"), "signature");
