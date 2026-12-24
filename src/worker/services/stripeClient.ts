@@ -143,8 +143,23 @@ class ApiStripeGateway implements StripeGateway {
     params: Stripe.Checkout.SessionCreateParams,
     idempotencyKey: string
   ): Promise<StripeCheckoutSnapshot> {
-    const session = await this.stripe.checkout.sessions.create(params, { idempotencyKey });
-    return checkoutSnapshot(session);
+    let requests = 0;
+    const countRequest = () => { requests += 1; };
+    this.stripe.on("request", countRequest);
+    try {
+      return checkoutSnapshot(await this.stripe.checkout.sessions.create(params, { idempotencyKey }));
+    } catch (error) {
+      // The SDK repeats a request that got no clear answer and throws only the last error.
+      // That error may be a rejection although an earlier request opened the session.
+      if (requests <= 1) throw error;
+      throw new Stripe.errors.StripeConnectionError({
+        type: "api_error",
+        message: "Stripe Checkout creation was repeated without a clear answer",
+        detail: error instanceof Error ? error : undefined
+      });
+    } finally {
+      this.stripe.off("request", countRequest);
+    }
   }
 
   async retrieveCheckoutSession(sessionId: string): Promise<StripeCheckoutSnapshot> {

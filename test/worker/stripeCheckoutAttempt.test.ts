@@ -482,6 +482,13 @@ describe("one gift opens one session at most", () => {
     "a lost answer": () => failedAsk("timeout", true),
     "a refusal for rate": () => failedAsk("rate_limited"),
     "an abandoned attempt": async () => { await openUnattached(); abandonAttempt(); },
+    "a lost answer and a rejection": async () => { await failedAsk("timeout", true); await failedAsk("rejected"); },
+    "a lost answer and no answer": async () => { await failedAsk("timeout", true); await failedAsk("timeout"); },
+    "an abandoned attempt and a rejection": async () => {
+      await openUnattached();
+      abandonAttempt();
+      await failedAsk("rejected");
+    },
     "an open Checkout": () => ask()
   };
   const answers: Record<string, () => void> = {
@@ -494,10 +501,7 @@ describe("one gift opens one session at most", () => {
     "its completed event": async () => { if (stripe.sessions[0]) await complete(); },
     "a status recovery": async () => { if (stripe.sessions[0]) await status(); }
   };
-  // A rejection of a gift that may already have a session is the exception pinned below.
-  const maybeOpened = ["a lost answer", "an abandoned attempt"];
   const cases = Object.keys(before).flatMap((history) => Object.keys(answers)
-    .filter((answer) => answer !== "rejects" || !maybeOpened.includes(history))
     .map((answer) => [history, answer] as const));
 
   async function arrange(history: string, answer: string): Promise<number> {
@@ -548,14 +552,42 @@ describe("one gift opens one session at most", () => {
     }
   });
 
-  // Today's exception. The rejection replaces the record that an earlier attempt was
-  // ambiguous, so the next one takes a new key and Stripe opens a second session.
-  it.each(maybeOpened)("except when Stripe rejects a retry after %s", async (history) => {
+  // The rejection says nothing about the earlier attempt, which did open a session.
+  it.each(["a lost answer", "an abandoned attempt"])("keeps the first key when Stripe rejects a retry after %s", async (history) => {
     await arrange(history, "rejects");
     expect(await ask()).toEqual(creationFailed);
-    expect((await ask()).status).toBe(201);
-    expect(stripe.createKeys).toEqual([firstKey, firstKey, secondKey]);
-    expect(stripe.sessions).toHaveLength(2);
+    expect(checkouts()).toMatchObject([{ status: "FAILED", creation_outcome_class: "AMBIGUOUS", idempotency_generation: 1 }]);
+    expect(await ask()).toEqual({ status: 201, body: clientBody() });
+    expect(stripe.createKeys).toEqual([firstKey, firstKey, firstKey]);
+    expect(stripe.sessions).toHaveLength(1);
+  });
+
+  it("stops asking Stripe when an unclear create is followed by rejections only", async () => {
+    await failedAsk("timeout", true);
+    await failedAsk("rejected");
+    await failedAsk("rejected");
+    expect(await ask()).toEqual(indeterminate);
+    expect(stripe.createKeys).toEqual([firstKey, firstKey, firstKey]);
+    expect(await complete()).toEqual({ status: 200, code: null });
+    expect(await ask()).toEqual(unavailable);
+  });
+
+  it("keeps the new key when the retry after a clear rejection is unclear", async () => {
+    await failedAsk("rejected");
+    await failedAsk("timeout", true);
+    await ask();
+    expect(stripe.createKeys).toEqual([firstKey, secondKey, secondKey]);
+    expect(stripe.sessions).toHaveLength(1);
+  });
+
+  // The donor holds the session although storing it failed, and a later attempt was unclear.
+  it("returns the session a status read found after an unclear create", async () => {
+    await openUnattached();
+    abandonAttempt();
+    await failedAsk("timeout");
+    expect(await status()).toMatchObject({ status: 200, body: { status: "OPEN" } });
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+    expect(stripe.createKeys).toEqual([firstKey, firstKey]);
   });
 
   it("settles a gift whose completed event arrives while its session is being attached", async () => {

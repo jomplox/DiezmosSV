@@ -335,19 +335,15 @@ export async function attachStripeCheckoutSession(
   }
   await db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET stripe_session_id = ?,
-            status = CASE WHEN status = 'CREATING' THEN 'OPEN' ELSE status END,
-            expires_at = ?,
-            error_code = CASE WHEN status = 'CREATING' THEN NULL ELSE error_code END,
-            creation_outcome_class = CASE
-              WHEN status = 'CREATING' THEN NULL ELSE creation_outcome_class END,
-            updated_at = ?
+        SET stripe_session_id = ?, status = 'OPEN', expires_at = ?,
+            error_code = NULL, creation_outcome_class = NULL, updated_at = ?
       WHERE id = ? AND stripe_session_id IS NULL`
   ).bind(input.stripeSessionId, input.expiresAt, input.now, input.id).run();
   const attached = await getStripeCheckoutById(db, input.id);
   return attached?.stripe_session_id === input.stripeSessionId ? attached : null;
 }
 
+/** Once one attempt under a key was unclear, a later rejection cannot show that it opened no session. */
 export async function failStripeCheckoutCreation(
   db: D1Database,
   input: {
@@ -359,7 +355,10 @@ export async function failStripeCheckoutCreation(
 ): Promise<boolean> {
   const result = await db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET status = 'FAILED', error_code = ?, creation_outcome_class = ?, updated_at = ?
+        SET status = 'FAILED', error_code = ?,
+            creation_outcome_class = CASE
+              WHEN creation_outcome_class = 'AMBIGUOUS' THEN 'AMBIGUOUS' ELSE ? END,
+            updated_at = ?
       WHERE id = ? AND status = 'CREATING' AND stripe_session_id IS NULL`
   ).bind(input.errorCode, input.outcomeClass, input.now, input.id).run();
   return Number(result.meta?.changes ?? 0) > 0;
@@ -404,7 +403,7 @@ export async function reclaimStripeCheckoutCreation(
   return db.prepare(
     `UPDATE stripe_checkout_sessions
         SET status = 'CREATING', creation_attempt_count = creation_attempt_count + 1,
-            error_code = NULL, updated_at = ?
+            creation_outcome_class = 'AMBIGUOUS', error_code = NULL, updated_at = ?
       WHERE id = ? AND stripe_session_id IS NULL
         AND creation_attempt_count < 3
         AND creation_outcome_class IS NOT 'DEFINITE_FAILURE'
