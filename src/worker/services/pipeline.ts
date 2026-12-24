@@ -1498,7 +1498,7 @@ export class IssuancePipeline {
       await sendOperationalAlert(this.env, this.repo, {
         kind: "MH_RESULT_PENDING",
         title: `CDE sin resultado de Hacienda: ${record.numero_control}`,
-        detail: `El CDE ${record.numero_control} (código de generación ${record.codigo_generacion}) se empezó a enviar a Hacienda el ${formatElSalvadorDateTime(claimedAt)}, hora de El Salvador, y no tiene un resultado registrado. Hacienda pudo haberlo recibido, por eso el sistema no lo enviará de nuevo. El CDE aparece en Fallos. No lo reintente ni lo invalide: anote el código de generación y contacte a la persona que despliega la aplicación para conciliarlo con Hacienda.`,
+        detail: `El CDE ${record.numero_control} (código de generación ${record.codigo_generacion}) se empezó a enviar a Hacienda el ${formatElSalvadorDateTime(claimedAt)}, hora de El Salvador, y no tiene un resultado registrado. Hacienda pudo haberlo recibido, por eso el sistema no lo enviará de nuevo. El CDE aparece en Fallos. No lo reintente ni lo invalide: anote el código de generación y contacte a la persona que despliega la aplicación, quien debe conciliarlo con Hacienda según docs/fiscal-claim-reconciliation.md.`,
         entityType: "dte_document",
         entityId: record.id,
         incidentId: `${record.fiscal_operation_claim_id}:${daysOld}`

@@ -53,6 +53,7 @@ describe("a CDE left claimed without a result", () => {
     await tick(rig);
     expect(alerts(rig)).toEqual([{ to: OWNER, subject: `CDE sin resultado de Hacienda: ${numero_control}` }]);
     expect(alertText(rig)).toContain(codigo_generacion);
+    expect(alertText(rig)).toContain("docs/fiscal-claim-reconciliation.md");
     expect(vi.mocked(console.error)).toHaveBeenCalledWith(
       expect.objectContaining({ event: "operational_alert", alert_kind: "mh_result_pending" })
     );
