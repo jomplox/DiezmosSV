@@ -5950,7 +5950,17 @@ async function handleDocumentRoute(
       });
     } catch (error) {
       if (error instanceof MhPreDispatchError) {
-        await repo.releaseDocumentFiscalOperation(document.id, claimId);
+        // MH never received the CDE, so it is deferred like a new one: the scheduled job
+        // keeps trying. Any other failure keeps the claim, because MH may have it.
+        const updated = await new IssuancePipeline(env).deferTransmission(document.id, claimId, error.message);
+        if (updated.status !== "SIGNED" || !updated.transmission_deferred_at) {
+          return jsonResponse(
+            { error: "document_retry_in_progress", message: "La operación fiscal ya no pertenece a este reintento." },
+            { status: 409 }
+          );
+        }
+        await repo.createAudit({ actorType: "USER", actorId: actor.id, action: "DTE_RETRY_ENQUEUED", entityType: "dte_document", entityId: document.id, summary: "Hacienda no disponible; transmisión diferida" });
+        return jsonResponse({ ok: true, deferred: true }, { status: 202 });
       }
       throw error;
     }

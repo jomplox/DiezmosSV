@@ -1021,7 +1021,7 @@ describe("document retry", () => {
     expect(fetchMock).toHaveBeenCalledTimes(callsAfterAmbiguousResult);
   });
 
-  it("releases a signed retry claim when MH authentication fails before dispatch", async () => {
+  it("defers a signed retry when MH authentication fails before dispatch, leaving no claim behind", async () => {
     const db = new InMemoryD1();
     db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
     db.documents.push(testDocument({
@@ -1048,10 +1048,14 @@ describe("document retry", () => {
       runtime
     );
 
-    expect((await retry()).status).toBe(500);
+    expect((await retry()).status).toBe(202);
     expect(db.documents[0].fiscal_operation_claim_id).toBeNull();
-    expect((await retry()).status).toBe(500);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(db.documents[0].transmission_deferred_at).toEqual(expect.any(String));
+    // Once deferred, the scheduled job owns the retry.
+    const again = await retry();
+    expect(again.status).toBe(409);
+    await expect(again.json()).resolves.toMatchObject({ error: "document_not_retryable" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("requires an explicit receptor correction for a rejected Wompi CDE", async () => {

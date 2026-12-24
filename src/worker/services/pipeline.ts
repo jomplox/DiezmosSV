@@ -1492,7 +1492,7 @@ export class IssuancePipeline {
   // Difiere la transmisión de un CDE ya firmado (forma normal). El donante recibe de
   // inmediato el comprobante TRANSITORIO — pdf.ts imprime "TRANSITORIO" como sello
   // cuando sello_recibido es null — y el cron reintenta la transmisión.
-  private async deferTransmission(documentId: string, claimId: string, reason: string): Promise<DteDocumentRecord> {
+  async deferTransmission(documentId: string, claimId: string, reason: string): Promise<DteDocumentRecord> {
     const deferred = await this.repo.markDocumentTransmissionDeferred(documentId, claimId, reason);
     const updated = await this.repo.getDteDocument(documentId);
     if (!updated) {

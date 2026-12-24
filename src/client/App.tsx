@@ -1657,6 +1657,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         result?: { estado?: string };
         emailSent?: boolean;
         emailError?: string;
+        deferred?: boolean;
       };
       try {
         result = await accountApi<typeof result>(
@@ -1681,7 +1682,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
         if (action === "resend") {
           resendRequestIds.current.delete(target.id);
         }
-        setToast(action === "resend" ? "Correo reenviado" : action === "retry" ? "Reintento ejecutado" : invalidationToast(result));
+        setToast(action === "resend" ? "Correo reenviado" : action === "retry" ? retryToast(result) : invalidationToast(result));
         if (action === "invalidate") setPendingInvalidationId(null);
         if (action === "resend") {
           setSelectedDocumentDetailVersion((current) => current + 1);
@@ -4446,6 +4447,10 @@ function UserCreateForm({
 
 export function StatusPill({ status }: { status: string }) {
   return <span className={`status ${status.toLowerCase()}`}>{statusLabel(status).toUpperCase()}</span>;
+}
+
+export function retryToast(result: { deferred?: boolean }): string {
+  return result.deferred ? "Hacienda no está disponible; el sistema seguirá intentando" : "Reintento ejecutado";
 }
 
 function invalidationToast(result: { accepted?: boolean; result?: { estado?: string }; emailSent?: boolean; emailError?: string }): string {
