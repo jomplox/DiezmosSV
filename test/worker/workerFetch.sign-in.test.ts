@@ -143,6 +143,34 @@ function enterCode(challenge: Record<string, unknown>, code: string) {
   });
 }
 
+/**
+ * Holds every guess at its account read until each of the others is there too or has been
+ * answered, then runs `meanwhile`, and only then lets them go on.
+ */
+async function whileInFlight<T>(guesses: Array<() => ReturnType<typeof signIn>>, meanwhile: () => Promise<T>) {
+  let expected = guesses.length;
+  let holding = true;
+  let allPlaced!: () => void;
+  let letGo!: () => void;
+  const placed = new Promise<void>((resolve) => { allPlaced = resolve; });
+  const released = new Promise<void>((resolve) => { letGo = resolve; });
+  const place = () => {
+    expected -= 1;
+    if (expected === 0) allPlaced();
+  };
+  d1.pauseBefore(CREDENTIAL_READ, () => {
+    if (!holding) return;
+    place();
+    return released;
+  }, { times: Infinity });
+  const answers = Promise.all(guesses.map((guess) => guess().finally(place)));
+  await placed;
+  holding = false;
+  const during = await meanwhile();
+  letGo();
+  return { during, answers: await answers };
+}
+
 /** Past the account threshold: signs in with the right password and reads the e-mailed code. */
 async function challenged(ip = IP) {
   const { status, body } = await signIn({}, ip);
@@ -630,6 +658,7 @@ describe("a fault part-way through", () => {
 
   it.each<[string, StatementMatch, { priorFailures: number; challenges: number }]>([
     ["the account", CREDENTIAL_READ, { priorFailures: 0, challenges: 0 }],
+    ["the return of a right password's claim", "DELETE FROM login_rate_limits WHERE key_hash", { priorFailures: 0, challenges: 0 }],
     ["the session", SESSION_INSERT, { priorFailures: 0, challenges: 0 }],
     ["the issuance budget", issuanceClaim, { priorFailures: 5, challenges: 0 }],
     ["the challenge", "INSERT INTO login_step_up_challenges", { priorFailures: 5, challenges: 0 }],
@@ -690,6 +719,9 @@ describe("a fault part-way through", () => {
     expect(await signIn({ password: WRONG })).toEqual(INTERNAL_ERROR);
 
     expect(audits()).toEqual([]);
+    // No row says so, but the guess was made and still counts.
+    seedFailures(4, { ip: IP });
+    expect(await signIn()).toEqual(THROTTLED);
   });
 
   it("answers 500, and counts no failure, when only the record of the sign-in is lost", async () => {
@@ -731,16 +763,93 @@ describe("sign-ins that race", () => {
     expect(budgets()).toEqual([await budget(IP, 60)]);
   });
 
-  it("records both of two failures that were counted before either was written", async () => {
-    seedFailures(4, { ip: IP });
-    d1.pauseBefore(CREDENTIAL_READ, async () => {
-      expect(await signIn({ password: WRONG })).toEqual(REFUSED);
-    });
+  it.each([
+    ["4 guesses", 0, 4, 200],
+    ["5 guesses", 0, 5, 429],
+    ["59 guesses", 0, 59, 429],
+    ["2 failures and 2 guesses", 2, 2, 200],
+    ["4 failures and 1 guess", 4, 1, 429]
+  ])("weighs %s still being checked against the address they came from", async (_label, failures, guesses, status) => {
+    seedFailures(failures, { ip: IP });
 
-    expect(await signIn({ password: WRONG })).toEqual(REFUSED);
+    const { during, answers } = await whileInFlight(
+      Array(guesses).fill(() => signIn({ password: WRONG })),
+      () => signIn()
+    );
 
-    expect(audits()).toEqual([failure(), failure()]);
+    expect(during.status).toBe(status);
+    const taken = Math.min(guesses, 5 - failures);
+    expect(answers.sort((a, b) => a.status - b.status)).toEqual([
+      ...Array(taken).fill(REFUSED),
+      ...Array(guesses - taken).fill(THROTTLED)
+    ]);
+    expect(audits().filter(({ action }) => action === "LOGIN_FAILED")).toEqual(Array(taken).fill(failure()));
+  });
+
+  it.each([
+    ["4 guesses", 0, 4, 200],
+    ["5 guesses", 0, 5, 202],
+    ["59 guesses", 0, 59, 202],
+    ["2 failures and 2 guesses", 2, 2, 200],
+    ["4 failures and 1 guess", 4, 1, 202]
+  ])("weighs %s still being checked, from as many addresses, against the account", async (_label, failures, guesses, status) => {
+    seedFailures(failures);
+
+    const { during, answers } = await whileInFlight(
+      Array.from({ length: guesses }, (_, index) => () => signIn({ password: WRONG }, `192.0.2.${index + 1}`)),
+      () => signIn()
+    );
+
+    expect(during.status).toBe(status);
+    expect(sessions()).toHaveLength(status === 200 ? 1 : 0);
+    // Only the address is throttled, so a stranger cannot lock the owner out.
+    expect(answers).toEqual(Array(guesses).fill(REFUSED));
+  });
+
+  it("keeps guesses at one account out of another's count", async () => {
+    const { during } = await whileInFlight(
+      Array(5).fill(() => signIn({ email: "someone-else@example.org", password: WRONG })),
+      () => signIn()
+    );
+
+    expect(during).toEqual(SIGNED_IN);
+  });
+
+  it("counts no attempt for a right password", async () => {
+    for (let attempt = 1; attempt <= 6; attempt += 1) expect(await signIn()).toEqual(SIGNED_IN);
+    seedFailures(5);
+    for (let attempt = 1; attempt <= 5; attempt += 1) expect((await signIn()).status).toBe(202);
+    expect(await signIn()).toEqual(UNAVAILABLE);
+
+    expect(audits().map(({ action }) => action)).not.toContain("LOGIN_FAILED");
+    expect(budgets()).toEqual([await budget(IP, 12), await budget(ISSUANCE_KEY, 5)]);
+  });
+
+  it("counts a guess that never finished, for one window and no longer", async () => {
+    let reached = 0;
+    let allReached!: () => void;
+    const placed = new Promise<void>((resolve) => { allReached = resolve; });
+    d1.pauseBefore(CREDENTIAL_READ, () => {
+      reached += 1;
+      if (reached === 5) allReached();
+      return new Promise(() => {});
+    }, { times: 5 });
+    for (let guess = 1; guess <= 5; guess += 1) void signIn();
+    await placed;
+
     expect(await signIn()).toEqual(THROTTLED);
+    expect((await signIn({}, "192.0.2.18")).status).toBe(202);
+    expect(audits()).toEqual([audited("LOGIN_MFA_CHALLENGE_ISSUED", {
+      actor_type: "USER", actor_id: "user_operator", actor_ip: "192.0.2.18"
+    })]);
+
+    vi.setSystemTime(WINDOW_END);
+    expect(await signIn()).toEqual(THROTTLED);
+    vi.setSystemTime("2026-07-04T12:15:00.001Z");
+    expect((await signIn()).status).toBe(200);
+
+    await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, runtime());
+    expect(budgets().map((row) => row.key_hash)).toEqual([await digest(IP)]);
   });
 
   it("weighs the failures it counted before it read the account", async () => {
@@ -764,6 +873,16 @@ describe("sign-ins that race", () => {
       if (body.continuationToken) expect(recorded).not.toContain(body.continuationToken);
     }
     for (const message of sent) expect(recorded).not.toContain(codeIn(message));
+  });
+
+  it("refuses a code when the account's e-mail changes just after it was accepted", async () => {
+    seedFailures(5);
+    const { challenge, code } = await challenged();
+    d1.pauseBefore(CREDENTIAL_READ, () => new Repository(d1.database).updateUser("user_operator", { email: "after@example.org" }));
+
+    expect(await enterCode(challenge, code)).toEqual(CODE_REFUSED);
+
+    expect(sessions()).toEqual([]);
   });
 
   it("opens one session for two entries of the same code", async () => {
@@ -861,11 +980,12 @@ describe("open sessions per account", () => {
     ]);
   });
 
-  it("never holds more than eight when nine sign-ins race", async () => {
+  it("never holds more than eight when five sign-ins race for the last four", async () => {
+    seedSessions(4);
     const held: number[] = [];
-    d1.pauseBefore(SESSION_INSERT, () => held.push(sessions().length), { times: 9 });
+    d1.pauseBefore(SESSION_INSERT, () => held.push(sessions().length), { times: 5 });
 
-    const answers = await Promise.all(Array.from({ length: 9 }, () => signIn()));
+    const answers = await Promise.all(Array.from({ length: 5 }, () => signIn()));
 
     expect(answers.every(({ status }) => status === 200)).toBe(true);
     expect(sessions()).toHaveLength(8);
