@@ -109,7 +109,7 @@ Las constancias anuales usan una cerca y una instantánea independientes. Una fi
 
 ### Constancia anual sin resultado conocido
 
-El panel no vuelve a enviar una constancia cuyo correo pudo haber salido sin quedar registrado, ni una que el proveedor de correo no pudo entregar. Las muestra como **omitida**, **en revisión** o **no se pudo confirmar el envío** y no tiene dónde resolverlas: lo resuelve soporte. Mientras tanto nadie debe enviarlas por su cuenta. Si el resultado es desconocido, ese donante tampoco recibe una constancia corregida de ese año.
+El panel no vuelve a enviar una constancia cuyo correo pudo haber salido sin quedar registrado, ni una que el proveedor de correo no pudo entregar. Las muestra como **omitida**, **con otro envío en curso o sin confirmar**, **en revisión** o **no se pudo confirmar el envío** y no tiene dónde resolverlas: lo resuelve soporte. Mientras tanto nadie debe enviarlas por su cuenta. Si el resultado es desconocido, ese donante tampoco recibe una constancia corregida de ese año.
 
 1. Busque las constancias detenidas. Esta consulta no cambia nada. Muestra correos de donantes: no los copie al caso.
 

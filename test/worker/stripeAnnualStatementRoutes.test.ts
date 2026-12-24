@@ -123,5 +123,8 @@ describe("Stripe annual statement routes", () => {
       hasMore: false,
       nextCursor: null
     });
+    expect(db.prepare("SELECT summary FROM audit_logs WHERE action = 'STRIPE_ANNUAL_STATEMENTS_RUN'").get()).toEqual({
+      summary: "Tanda de constancias de EE. UU. 2025: 0 enviadas, 0 omitidas, 0 con otro envío en curso o sin confirmar, 0 fallidas, 0 en revisión"
+    });
   });
 });

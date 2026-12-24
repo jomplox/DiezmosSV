@@ -416,7 +416,8 @@ La dirección de la página de la campaña es opcional e independiente de los ID
 `VITE_GIVEBUTTER_ABOUT_URL` con la dirección https de la página que presenta a la organización
 estadounidense, y su nombre en el paso de entrega de EE. UU. enlaza a ella en una pestaña nueva. Omita la
 clave y la misma oración muestra el nombre como texto simple; el build privado lo avisa en una línea y
-continúa. Rechaza un valor vacío o que no sea una dirección https.
+continúa. Rechaza un valor vacío, que no sea una dirección https o que lleve
+un nombre de usuario (`https://usuario@…`).
 
 La conversión de donación de Google Ads también es opcional. Defina `VITE_GOOGLE_ADS_DONATION_SEND_TO` con
 el destino `AW-<ID de conversión>/<etiqueta>` de una acción de conversión de Google Ads, y el navegador
