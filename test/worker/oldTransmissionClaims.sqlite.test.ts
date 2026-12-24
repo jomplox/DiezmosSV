@@ -162,7 +162,8 @@ describe("the alert comes last in the scheduled job", () => {
 describe("more old claims than one run can name", () => {
   afterEach(() => vi.useRealTimers());
 
-  it("gives each its turn, the newest included, every day", async () => {
+  /** 130 of them, five days old or less. */
+  async function manyStuckRig(): Promise<Rig> {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-01T12:00:00.000Z") });
     const rig = await stuckRig("operator retry", connectionDrops);
     age(rig, 5 * DAY);
@@ -177,7 +178,21 @@ describe("more old claims than one run can name", () => {
         fiscal_operation_claimed_at: new Date(Date.now() - (5 * DAY - number * 50) * 60_000).toISOString()
       });
     }
+    return rig;
+  }
 
+  it("gives each its turn when the provider takes none of the alerts", async () => {
+    const rig = await manyStuckRig();
+    mailProvider(rig).mockRejectedValue(new Error("connection reset"));
+    for (let run = 1; run <= 2; run += 1) {
+      await tick(rig);
+      vi.advanceTimersByTime(15 * 60_000);
+    }
+    expect(new Set(alerts(rig).map(({ subject }) => subject)).size).toBe(130);
+  });
+
+  it("gives each its turn, the newest included, every day", async () => {
+    const rig = await manyStuckRig();
     for (let day = 1; day <= 3; day += 1) {
       for (let run = 1; run <= 2; run += 1) {
         await tick(rig);

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { SQLInputValue } from "node:sqlite";
 import { expect, it } from "vitest";
 import { buildRig, SELLO, STATEMENTS, type Caller, type Rig } from "./support/mhDispatchRig";
-import { storedRows } from "./support/rows";
+import { storedRows, updateRow } from "./support/rows";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 
 installWorkerFetchGlobals();
@@ -79,14 +79,44 @@ it.each<[string, Record<string, string>]>([
   expect(storedRows(rig.database, "fiscal_corrections")).toEqual([correction]);
 });
 
+it("does not close a correction that has not started its dispatch", async () => {
+  const rig = await buildRig("CDE correction");
+  updateRow(rig.database, "fiscal_corrections", "correction_1", { status: "PROCESSING" });
+  const before = [rig.document(), storedRows(rig.database, "fiscal_corrections")];
+  expect(reconcile(rig, { closeCorrection: true })).toEqual([0, 0, 0]);
+  expect([rig.document(), storedRows(rig.database, "fiscal_corrections")]).toEqual(before);
+});
+
+it("keeps the claim of a CDE that its failed correction left PENDING, because nothing could send it again", async () => {
+  const rig = await buildRig("Wompi correction");
+  // The correction finds a CDE that is not the one it would build.
+  const plain = JSON.parse(rig.document().plain_json);
+  plain.receptor.nombre = "Another Person";
+  rig.change({ plain_json: JSON.stringify(plain) });
+  await rig.run["Wompi correction"]();
+  expect(storedRows(rig.database, "fiscal_corrections")).toMatchObject([
+    { status: "FAILED", failure_code: "FISCAL_CORRECTION_EXISTING_DOCUMENT_MISMATCH", mh_dispatch_started_at: null }
+  ]);
+  const before = rig.document();
+  expect(before).toMatchObject({ status: "PENDING", fiscal_operation_claim_id: "fiscal_correction_correction_1" });
+
+  const step = runbookSection("### Correction not sent");
+  const recorded = { expected_status: step.match(/`:expected_status` is `'(\w+)'`/)![1] };
+  expect(reconcile(rig, { closeCorrection: false, recorded })).toEqual([0, 0]);
+  expect(rig.document()).toEqual(before);
+});
+
+function runbookSection(title: string): string {
+  const runbook = readFileSync("docs/fiscal-claim-reconciliation.md", "utf8");
+  return runbook.slice(runbook.indexOf(title)).split(/\n###? /)[0];
+}
+
 /** Runs the runbook's batch in one transaction and returns the changes of each statement. */
 function reconcile(
   rig: Rig,
   { closeCorrection, recorded = {} }: { closeCorrection: boolean; recorded?: Record<string, string> }
 ): number[] {
-  const runbook = readFileSync("docs/fiscal-claim-reconciliation.md", "utf8");
-  const section = runbook.slice(runbook.indexOf(SECTION)).split("\n### ")[0];
-  const statements = section.match(/```sql\n([\s\S]*?)```/)![1].split(";").map((sql) => sql.trim()).filter(Boolean);
+  const statements = runbookSection(SECTION).match(/```sql\n([\s\S]*?)```/)![1].split(";").map((sql) => sql.trim()).filter(Boolean);
   expect(statements).toHaveLength(3);
   const { id, status, fiscal_operation_claim_id: claim } = rig.document();
   const values: Record<string, SQLInputValue> = {

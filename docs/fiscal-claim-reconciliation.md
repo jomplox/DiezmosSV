@@ -118,7 +118,9 @@ The incident closes when the CDE is `ACCEPTED` or `REJECTED`. If the new attempt
 The alert **Corrección de CDE sin enviar a Hacienda** means that a correction holds the claim and its `mh_dispatch_started_at` is null. The Worker writes that column just before it calls MH and does not send without it, so this correction sent nothing and there is nothing to ask MH.
 
 - `QUEUED` or `PROCESSING`: change nothing. The scheduled job puts the correction back in the queue every 15 minutes. Find out why the queue does not finish it.
-- `FAILED`: only the correction of a payment stays like this. Run the second and third statements of [Transmission NOT_RECEIVED](#transmission-not_received), with `mh_dispatch_started_at IS NULL` as the reference, and send the CDE again as described there.
+- `FAILED`: only the correction of a payment stays like this. The next step depends on the status of the CDE.
+  - `SIGNED`: run the second and third statements of [Transmission NOT_RECEIVED](#transmission-not_received), where `:expected_status` is `'SIGNED'`, with `mh_dispatch_started_at IS NULL` as the reference, and send the CDE again as described there.
+  - Any other status, such as `PENDING`: change nothing. Keep the claim and escalate to whoever maintains the application, with the correction's `failure_code`. **Reintentar DTE** answers 409 for a `PENDING` CDE, so a released one could not be sent, and it would leave **Fallos** and end the daily alert.
 
 ### Invalidation NOT_RECEIVED
 
