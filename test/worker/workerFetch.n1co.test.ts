@@ -600,7 +600,7 @@ describe("n1co secondary provider", () => {
       const workerEnv = await realModeEnv(h, values);
 
       const branding = await worker.fetch(new Request("https://donar.example.org/api/branding"), workerEnv);
-      const { giftLimits } = (await branding.json()) as { giftLimits: { svMaxCents: number; usMaxCents: number } };
+      const { giftLimits } = (await branding.json()) as { giftLimits: { svMaxCents: number; stripeMaxCents: number } };
 
       expect(giftLimits.svMaxCents).toBe(svMaxCents);
       expect((await worker.fetch(createRequest((giftLimits.svMaxCents / 100).toFixed(2)), workerEnv)).status).toBe(201);
@@ -612,8 +612,8 @@ describe("n1co secondary provider", () => {
         frequency: "once",
         giftType: "tithe"
       });
-      expect(usGift(giftLimits.usMaxCents)).not.toThrow();
-      expect(usGift(giftLimits.usMaxCents + 1)).toThrow("El monto debe estar entre $1.00 y $25,000.00.");
+      expect(usGift(giftLimits.stripeMaxCents)).not.toThrow();
+      expect(usGift(giftLimits.stripeMaxCents + 1)).toThrow("El monto debe estar entre $1.00 y $25,000.00.");
     });
 
     it("keeps the Wompi-only draft create within the cap", async () => {

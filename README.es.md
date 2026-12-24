@@ -890,6 +890,11 @@ el proveedor que se pide confirmar al donante en Givebutter. Sin el par de fondo
 **Volver a Stripe — Formulario en español** revierte la elección y reutiliza la Session de Stripe existente
 en vez de crear otra.
 
+El máximo de $25,000.00 por entrega es de Stripe, no de la puerta de EE. UU. El Worker lo aplica y lo indica
+en `GET /api/branding`. Por encima de ese monto, con el par de fondos configurado, el Paso 2 abre directamente
+en Givebutter, lo indica en una línea, no ofrece volver a Stripe y no crea ninguna Session de Stripe. Sin el par
+de fondos, el Paso 1 rechaza el monto igual que lo haría el Worker.
+
 El asistente SV no crea un enlace Wompi en el Paso 1, cuando todavía se desconoce la residencia del
 donante. Si después el donante de la ruta SV selecciona Estados Unidos, la ruta de seguridad conserva el
 monto y la elección Diezmo/Ofrenda que siguen siendo veraces, restablece la frecuencia a Única y regresa al

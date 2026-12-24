@@ -3938,7 +3938,7 @@ async function handleAlertEmailSetting(ctx: ApiRouteContext): Promise<Response> 
 // Public branding read (unauthenticated): the login screen consumes this before any
 // session. logoVersion is the cache-busting token clients append to the logo stream
 // URL; null when no logo is stored so the client falls back to the built-in mark.
-// giftLimits is for the donor wizard alone: the maximum each door enforces right now.
+// giftLimits is for the donor wizard alone: the maximums this Worker enforces right now.
 async function handlePublicBrandingRoute(env: Env, repo: Repository): Promise<Response> {
   const branding = parseBrandingSettings(
     await repo.getSetting(BRANDING_DISPLAY_NAME_SETTING_KEY),
@@ -3949,7 +3949,7 @@ async function handlePublicBrandingRoute(env: Env, repo: Repository): Promise<Re
   const donorLogo = parseBrandingLogoMeta(await repo.getSetting(BRANDING_DONOR_LOGO_SETTING_KEY));
   const giftLimits: GiftLimits = {
     svMaxCents: isN1coAvailable(env) ? MAX_GIFT_CENTS : WOMPI_MAX_AMOUNT_CENTS,
-    usMaxCents: MAX_AMOUNT_CENTS
+    stripeMaxCents: MAX_AMOUNT_CENTS
   };
   return jsonResponse({
     displayName: branding.displayName,

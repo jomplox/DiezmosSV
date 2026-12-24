@@ -66,11 +66,11 @@ export type DonorDataReading =
   // Every wrong field, in the order the Worker answers them. Never empty.
   | { ok: false; problems: DonorDataProblem[] };
 
-// The most each door can receive right now. The Worker states it on GET /api/branding, so
-// Paso 1 can refuse what the Worker would refuse on submit.
+// The most the Worker accepts right now through the El Salvador door and through Stripe. It
+// states both on GET /api/branding, so the wizard never sends an amount it would refuse.
 export interface GiftLimits {
   svMaxCents: number;
-  usMaxCents: number;
+  stripeMaxCents: number;
 }
 
 export interface GiftAmountProblem {

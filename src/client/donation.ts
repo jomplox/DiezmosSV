@@ -134,6 +134,8 @@ export const GIVEBUTTER_EMBED_BASE_URL =
 export const GIVEBUTTER_ABOUT_URL = "https://givebutter.com/amigos-de-elim/about";
 export const GIVEBUTTER_RENDER_TIMEOUT_MS = 4_000;
 export const GIVEBUTTER_LOADING_MESSAGE = "Preparando su formulario seguro con Givebutter…";
+// Shown on the U.S. Paso 2 when the amount is above Stripe's maximum.
+export const GIVEBUTTER_ONLY_MESSAGE = "Para este monto, complete su entrega con Givebutter, en inglés.";
 export const US_PROVIDER_PRECONNECT_ORIGINS = [
   "https://js.stripe.com",
   "https://checkout.stripe.com",
@@ -434,6 +436,7 @@ export function isDonarGraciasPath(pathname: string): boolean {
 
 // The U.S. door's Paso 1 amount rule. It stays apart from the El Salvador rule in
 // src/shared/donorIntake.ts: the Stripe lane has its own bounds and its own parsing.
+// `maxCents` is Stripe's maximum. The caller leaves it out where Givebutter takes the rest.
 export function donationAmountValidationMessage(amount: string, maxCents?: number): string {
   const parsed = Number.parseFloat(amount.trim());
   if (!amount.trim() || !Number.isFinite(parsed) || amount.trim().endsWith(".")) {
@@ -457,8 +460,8 @@ function donationAmountRangeMessage(minCents: number, maxCents: number): string 
 export function giftLimitsFrom(data: unknown): GiftLimits | null {
   const limits = (data as { giftLimits?: Partial<GiftLimits> | null } | null)?.giftLimits;
   const svMaxCents = limits?.svMaxCents;
-  const usMaxCents = limits?.usMaxCents;
-  return isCents(svMaxCents) && isCents(usMaxCents) ? { svMaxCents, usMaxCents } : null;
+  const stripeMaxCents = limits?.stripeMaxCents;
+  return isCents(svMaxCents) && isCents(stripeMaxCents) ? { svMaxCents, stripeMaxCents } : null;
 }
 
 function isCents(value: unknown): value is number {

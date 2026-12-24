@@ -40,7 +40,7 @@ describe("parseBrandingResponse", () => {
         supportEmail: "legacy-email-119@example.com",
         logoVersion: "v1",
         donorLogoVersion: "donor-v1",
-        giftLimits: { svMaxCents: 100_000, usMaxCents: 2_500_000 } // for the donor wizard only
+        giftLimits: { svMaxCents: 100_000, stripeMaxCents: 2_500_000 } // for the donor wizard only
       })
     ).toEqual({
       displayName: "Iglesia Central",

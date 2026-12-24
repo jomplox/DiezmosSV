@@ -241,16 +241,16 @@ describe("donar form validation", () => {
       });
     });
 
-    it("the U.S. Paso 1 refuses an amount above the U.S. maximum the Worker states", () => {
+    it("the U.S. Paso 1 refuses an amount above Stripe's maximum when the Worker states one", () => {
       expect(donationAmountValidationMessage("25000.00", 2_500_000)).toBe("");
       expect(donationAmountValidationMessage("25000.01", 2_500_000)).toBe("El monto debe estar entre $1.00 y $25,000.00.");
       expect(donationAmountValidationMessage("0.99", 2_500_000)).toBe("El monto mínimo de donación es $1.00.");
     });
 
     it("reads the gift limits from the branding payload, or none when they are absent or malformed", () => {
-      const giftLimits = { svMaxCents: 100_000, usMaxCents: 2_500_000 };
+      const giftLimits = { svMaxCents: 100_000, stripeMaxCents: 2_500_000 };
       expect(giftLimitsFrom({ displayName: "Iglesia Central", giftLimits })).toEqual(giftLimits);
-      for (const malformed of [null, {}, { giftLimits: null }, { giftLimits: { svMaxCents: 100_000 } }, { giftLimits: { svMaxCents: "100000", usMaxCents: 0 } }]) {
+      for (const malformed of [null, {}, { giftLimits: null }, { giftLimits: { svMaxCents: 100_000 } }, { giftLimits: { svMaxCents: "100000", stripeMaxCents: 0 } }]) {
         expect(giftLimitsFrom(malformed)).toBeNull();
       }
     });
