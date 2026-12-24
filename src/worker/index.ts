@@ -3868,7 +3868,7 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
   let document: Record<string, unknown>;
   try {
     // Trial build: data that cannot become a CDE must fail before a control number is taken.
-    buildWithSequence(1);
+    cdeDocumentSummary(buildWithSequence(1));
     document = buildWithSequence(await ctx.repo.nextControlSequence(environment, config.controlPrefix));
   } catch (error) {
     return jsonResponse({ error: "invalid_test_payload", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
@@ -3947,7 +3947,8 @@ async function handleAdvancedDte(ctx: ApiRouteContext): Promise<Response> {
   const environment = await activeEmissionEnvironment(ctx.repo, ctx.env);
   let document: Record<string, unknown>;
   try {
-    buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment });
+    // Trial build, as in handleTestDte: a draft that cannot become a CDE must not take a control number.
+    cdeDocumentSummary(buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment }));
     const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
     document = buildAdvancedCdeDocument(body.draft, config, { sequence, environment });
   } catch (error) {
