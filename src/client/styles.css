@@ -2339,6 +2339,12 @@ select,
   line-height: 1.35;
 }
 
+.credential-fields small.credential-loading {
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .credential-section-title {
   display: grid;
   gap: 3px;

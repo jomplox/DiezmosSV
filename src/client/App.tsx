@@ -1748,7 +1748,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
                     <option value="INVALIDATED">Invalidados</option>
                   </select>
                 )}
-                <button className="icon-button" onClick={() => void reloadDocuments()} title="Actualizar">
+                <button className="icon-button" onClick={() => void reloadDocuments()} title="Actualizar" aria-label="Actualizar">
                   <RefreshCw size={17} />
                 </button>
               </div>
