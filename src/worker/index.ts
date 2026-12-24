@@ -159,6 +159,15 @@ import {
   WOMPI_NOTIFY_DONOR_EMAIL_SETTING_KEY,
   WompiNotificationValidationError
 } from "./services/wompiNotifications";
+import {
+  invalidateRefusal,
+  isTransmissionDeferred,
+  resendRefusal,
+  retryRefusal,
+  type InvalidateRefusal,
+  type ResendRefusal,
+  type RetryRefusal
+} from "../shared/documentActions";
 import { donorFilterLengthError } from "../shared/donorFilters";
 import { isValidEmail } from "../shared/email";
 import { elSalvadorDateOnly, formatElSalvadorDate } from "../shared/legalWindows";
@@ -188,8 +197,8 @@ import {
   UserMutationConflictError
 } from "./storage/repository";
 import { isLedgerDay, parseLedgerCursor } from "./storage/repository/donationsLedger";
-import type { Ambiente, DonationIntentRecord, DteDocumentRecord, Env, IssuanceMessage, MhResponse, WompiWebhook } from "./types";
-import { addHours, cdeInvalidationDeadline, isWithinDeadline, nowIso } from "./utils/dates";
+import type { Ambiente, DonationIntentRecord, Env, IssuanceMessage, MhResponse, WompiWebhook } from "./types";
+import { addHours, cdeInvalidationDeadline, nowIso } from "./utils/dates";
 import { base64UrlFromBytes, sha256Hex, timingSafeEqual, utf8Bytes } from "./utils/encoding";
 import { isRecord, normalizeUuidV4 } from "./utils/guards";
 import { newId } from "./utils/ids";
@@ -1723,8 +1732,8 @@ function stripeCheckoutContext(ctx: ApiRouteContext): StripeCheckoutContext {
   return { env: ctx.env, repo: ctx.repo, url: ctx.url, clientIp: clientIpFrom(ctx.request) };
 }
 
-// The donor's browser starts a new gift only on a 409 `stripe_checkout_unavailable`; after
-// any other answer it repeats the same request.
+// The donor's browser starts a new gift only on a 409 `stripe_checkout_unavailable` or
+// `stripe_checkout_not_opened`; after any other answer it repeats the same request.
 const STRIPE_CHECKOUT_REFUSALS: Record<StripeCheckoutRefusal, { status: number; error: string; message: string }> = {
   IN_PROGRESS: {
     status: 409,
@@ -1740,6 +1749,11 @@ const STRIPE_CHECKOUT_REFUSALS: Record<StripeCheckoutRefusal, { status: number; 
     status: 409,
     error: "stripe_checkout_unavailable",
     message: "Inicie una nueva entrega para continuar con Stripe."
+  },
+  NOT_OPENED: {
+    status: 409,
+    error: "stripe_checkout_not_opened",
+    message: "Su entrega no llegó a iniciarse y no se ha recibido nada. Puede comenzar de nuevo."
   },
   CONFLICT: {
     status: 409,
@@ -4208,20 +4222,25 @@ function mhRejectionMessage(result: MhResponse): string {
   return result.estado || "Invalidación rechazada por el Ministerio de Hacienda";
 }
 
-function isRetryableDocument(document: Pick<DteDocumentRecord, "status" | "transmission_deferred_at" | "fiscal_operation_claim_id">): boolean {
-  if (document.fiscal_operation_claim_id) {
-    return false;
-  }
-  // Un CDE diferido (SIGNED + transmission_deferred_at) NO es reintetable manualmente:
-  // el cron de 15 minutos es el único dueño del reintento, porque el camino manual
-  // genérico no completa la intención ni envía el comprobante definitivo. Un SIGNED
-  // "plano" (transitorio de pipeline atascado, sin marcador) sigue siendo reintetable
-  // como siempre.
-  if (document.status === "SIGNED" && document.transmission_deferred_at) {
-    return false;
-  }
-  return ["SIGNED", "FAILED", "CONTINGENCY_PENDING"].includes(document.status);
-}
+const FINALIZATION_PENDING_MESSAGE = "El comprobante aceptado aún está completando su registro y envío definitivo.";
+
+const RESEND_REFUSAL_MESSAGES: Record<ResendRefusal, string> = {
+  document_finalization_pending: FINALIZATION_PENDING_MESSAGE,
+  fiscal_outcome_pending_reconciliation:
+    "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto."
+};
+
+const RETRY_REFUSAL_MESSAGES: Record<RetryRefusal, string> = {
+  fiscal_outcome_pending_reconciliation: "MH pudo haber procesado la operación. Concilie el resultado antes de cualquier reintento.",
+  document_correction_required: "Corrija los datos rechazados antes de crear un nuevo intento fiscal.",
+  document_not_retryable: "Este DTE no tiene fallos pendientes para reintentar."
+};
+
+// The panel has its own words for the ones without a message.
+const INVALIDATE_REFUSAL_MESSAGES: Partial<Record<InvalidateRefusal, string>> = {
+  fiscal_outcome_pending_reconciliation: "MH pudo haber procesado la operación. Concilie el resultado antes de otra invalidación.",
+  document_finalization_pending: FINALIZATION_PENDING_MESSAGE
+};
 
 function normalizeEmail(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -5155,20 +5174,9 @@ async function handleDocumentRoute(
   }
 
   if (action === "resend" && request.method === "POST") {
-    if (document.status === "ACCEPTED" && !document.post_accept_finalized_at) {
-      return jsonResponse(
-        { error: "document_finalization_pending", message: "El comprobante aceptado aún está completando su registro y envío definitivo." },
-        { status: 409 }
-      );
-    }
-    if (document.fiscal_operation_claim_id) {
-      return jsonResponse(
-        {
-          error: "fiscal_outcome_pending_reconciliation",
-          message: "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto."
-        },
-        { status: 409 }
-      );
+    const refusal = resendRefusal(document);
+    if (refusal) {
+      return jsonResponse({ error: refusal, message: RESEND_REFUSAL_MESSAGES[refusal] }, { status: 409 });
     }
     const body = (await readJsonObject(request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as {
       email?: string;
@@ -5305,32 +5313,9 @@ async function handleDocumentRoute(
   }
 
   if (action === "retry" && request.method === "POST") {
-    if (document.fiscal_operation_claim_id) {
-      return jsonResponse(
-        {
-          error: "fiscal_outcome_pending_reconciliation",
-          message: "MH pudo haber procesado la operación. Concilie el resultado antes de cualquier reintento."
-        },
-        { status: 409 }
-      );
-    }
-    if (document.status === "REJECTED") {
-      return jsonResponse(
-        {
-          error: "document_correction_required",
-          message: "Corrija los datos rechazados antes de crear un nuevo intento fiscal."
-        },
-        { status: 409 }
-      );
-    }
-    if (!isRetryableDocument(document)) {
-      return jsonResponse(
-        {
-          error: "document_not_retryable",
-          message: "Este DTE no tiene fallos pendientes para reintentar."
-        },
-        { status: 409 }
-      );
+    const refusal = retryRefusal(document);
+    if (refusal) {
+      return jsonResponse({ error: refusal, message: RETRY_REFUSAL_MESSAGES[refusal] }, { status: 409 });
     }
     assertDeploymentAllowsAmbiente(env, document.environment);
     if (!document.signed_jws) {
@@ -5362,7 +5347,7 @@ async function handleDocumentRoute(
       // MH never received the CDE, so it is deferred like a new one: the scheduled job
       // keeps trying.
       const updated = await new IssuancePipeline(env).deferTransmission(document.id, claimId, dispatch.error.message);
-      if (updated.status !== "SIGNED" || !updated.transmission_deferred_at) {
+      if (!isTransmissionDeferred(updated)) {
         return retryInProgress("La operación fiscal ya no pertenece a este reintento.");
       }
       await repo.createAudit({ actorType: "USER", actorId: actor.id, action: "DTE_RETRY_ENQUEUED", entityType: "dte_document", entityId: document.id, summary: "Hacienda no disponible; transmisión diferida" });
@@ -5380,27 +5365,14 @@ async function handleDocumentRoute(
   }
 
   if (action === "invalidate" && request.method === "POST") {
-    if (document.fiscal_operation_claim_id) {
-      return jsonResponse(
-        {
-          error: "fiscal_outcome_pending_reconciliation",
-          message: "MH pudo haber procesado la operación. Concilie el resultado antes de otra invalidación."
-        },
-        { status: 409 }
-      );
+    const refusal = invalidateRefusal(document);
+    if (refusal && refusal !== "outside_legal_window") {
+      return jsonResponse({ error: refusal, message: INVALIDATE_REFUSAL_MESSAGES[refusal] }, { status: 409 });
     }
-    if (document.status !== "ACCEPTED" || !document.sello_recibido || !document.accepted_at) {
-      return jsonResponse({ error: "document_not_accepted" }, { status: 409 });
-    }
-    if (!document.post_accept_finalized_at) {
-      return jsonResponse(
-        { error: "document_finalization_pending", message: "El comprobante aceptado aún está completando su registro y envío definitivo." },
-        { status: 409 }
-      );
-    }
-    const deadline = cdeInvalidationDeadline(document.accepted_at);
-    if (!isWithinDeadline(deadline)) {
-      return jsonResponse({ error: "outside_legal_window", deadline }, { status: 409 });
+    // Past that check the CDE is accepted, so it has a date.
+    const deadline = cdeInvalidationDeadline(document.accepted_at!);
+    if (refusal) {
+      return jsonResponse({ error: refusal, deadline }, { status: 409 });
     }
     assertDeploymentAllowsAmbiente(env, document.environment);
     const body = await readJsonObject(request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "throw" });

@@ -17,9 +17,8 @@ export function createLoadOrder() {
           landed = version;
           return true;
         },
-        // The newest load fills every field. An older one, answering late, leaves alone what the
-        // operator has edited since it was asked for.
-        fills: (field: string): boolean => version === started || (edits.get(field) ?? 0) < version,
+        // A load fills every field but those the operator has edited since it was asked for.
+        fills: (field: string): boolean => (edits.get(field) ?? 0) < version,
         reportsFailure: () => version === started
       };
     },

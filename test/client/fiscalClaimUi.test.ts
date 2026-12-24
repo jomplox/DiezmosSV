@@ -9,14 +9,12 @@ const typesSource = readFileSync(resolve(import.meta.dirname, "../../src/client/
 const reconciliationRunbook = readFileSync(resolve(import.meta.dirname, "../../docs/fiscal-claim-reconciliation.md"), "utf8");
 
 describe("ambiguous fiscal outcome visibility", () => {
-  it("surfaces the durable claim and blocks another operator mutation", () => {
+  it("surfaces the durable claim", () => {
     expect(typesSource).toContain("fiscal_operation_claim_id");
     expect(typesSource).toContain("fiscal_operation_claimed_at");
     expect(typesSource).toContain("fiscal_operation_kind");
     expect(typesSource).toContain("fiscal_operation_event_id");
     expect(appSource).toContain("Resultado fiscal pendiente de conciliación");
-    expect(appSource).toMatch(/function isRetryableDocument[\s\S]*?fiscal_operation_claim_id/);
-    expect(appSource).toMatch(/disabled=\{fiscalOutcomePending \|\| postAcceptFinalizationPending \|\| busy === "resend"\}/);
   });
 
   it("explains a terminal pre-dispatch correction quarantine without implying MH processed it", () => {

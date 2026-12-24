@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { DOCUMENT_ACTION_STATES } from "../test/documentActionStates";
 
 const OWNER = {
   id: "ui-coverage-owner",
@@ -1117,6 +1118,28 @@ test("keeps the Documentos list compact and opens a CDE from the keyboard", asyn
   expect(await donorValue.evaluate((element) => getComputedStyle(element).fontSize)).toBe("14px");
 });
 
+test("says why Actualizar failed in Documentos, and returns to sign-in when the session expired", async ({ page }) => {
+  const runtimeErrors: string[] = [];
+  page.on("pageerror", (error) => runtimeErrors.push(error.message));
+  let failure = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/documents" || !failure) return false;
+    await fulfillJson(route, { error: "Documentos no disponible" }, failure);
+    return true;
+  });
+  await openView(page, "Documentos");
+  await settleFrames(page);
+
+  failure = 503;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect(page.locator(".toast")).toContainText("Documentos no disponible");
+
+  failure = 401;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+  expect(runtimeErrors).toEqual([]);
+});
+
 test("shows a CDE's new state when it changed while its receipt was being resent", async ({ page }) => {
   const message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
   let document = listedDocument(1, {
@@ -1147,6 +1170,77 @@ test("shows a CDE's new state when it changed while its receipt was being resent
   await expect(page.getByText(message)).toBeVisible();
   await expect(row).toContainText("RECHAZADO");
 });
+
+for (const section of ["Documentos", "Fallos"]) {
+  test(`says why Cargar más failed in ${section}, and returns to sign-in when the session expired`, async ({ page }) => {
+    let failure = 503;
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname !== "/api/documents") return false;
+      if (url.searchParams.has("cursor")) {
+        await fulfillJson(route, { error: "Documentos no disponible" }, failure);
+      } else {
+        await fulfillJson(route, { documents: [listedDocument(1)], hasMore: true, nextCursor: "older", limit: 50 });
+      }
+      return true;
+    });
+    await openView(page, section);
+    const more = page.getByRole("button", { name: "Cargar más" });
+    await more.click();
+    await expect(page.locator(".toast")).toContainText("Documentos no disponible");
+    // What was on screen stays, and the page can be asked for again.
+    await expect(page.getByText("Mostrando 1 CDE")).toBeVisible();
+
+    failure = 401;
+    await more.click();
+    await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+  });
+}
+
+// The role is not part of the answer: a VIEWER sees the same buttons, and the Worker's routes
+// refuse the request.
+for (const role of ["OPERATOR", "VIEWER"]) {
+  test(`offers ${role} the actions each CDE's state allows`, async ({ page }) => {
+    const documents = DOCUMENT_ACTION_STATES.map((row, index) => ({
+      ...listedDocument(1), ...row.document, id: `dte_${index}`, codigo_generacion: `state-${index}`,
+      numero_control: `DTE-15-M001P004-${String(index).padStart(15, "0")}`
+    }));
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname === "/api/documents") {
+        await fulfillJson(route, { documents, hasMore: false, nextCursor: null, limit: 50 });
+        return true;
+      }
+      if (/^\/api\/documents\/dte_\d+$/.test(url.pathname)) {
+        await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery: null, fiscalReconciliation: null, audit: [] });
+        return true;
+      }
+      return false;
+    });
+    await page.addInitScript((user) => localStorage.setItem("diezmos_user", JSON.stringify(user)), { ...OWNER, role });
+    await page.reload();
+
+    const rows = page.getByRole("table").locator("tbody tr");
+    await expect(rows).toHaveCount(documents.length);
+    const panel = page.locator(".detail-panel");
+    const offered = (name: string) => panel.getByRole("button", { name, exact: true }).isEnabled();
+    for (const [index, { state, document, resend, retry, invalidate }] of DOCUMENT_ACTION_STATES.entries()) {
+      await rows.nth(index).click();
+      await expect(panel).toContainText(documents[index].numero_control);
+      const shown = {
+        resend: await offered("Reenviar correo"),
+        retry: document.status === "REJECTED" ? "replaced by the correction" : await offered("Reintentar DTE"),
+        invalidate: await offered("Invalidar")
+      };
+      expect(shown, state).toEqual({
+        resend: resend === "allowed",
+        retry: document.status === "REJECTED" ? "replaced by the correction" : retry === "allowed",
+        invalidate: invalidate === "allowed"
+      });
+      if (document.status === "REJECTED" && !document.fiscal_operation_claim_id) {
+        expect(await offered("Corregir y reintentar"), state).toBe(role === "OPERATOR");
+      }
+    }
+  });
+}
 
 test("lists each CDE as a card on a phone, without sideways scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1855,6 +1949,52 @@ test("keeps what the owner typed when an older settings load answers after a new
   }
 });
 
+for (const moment of ["the first load", "a reload"]) {
+  test(`keeps what the owner typed in Configuración while ${moment} was pending`, async ({ page }) => {
+    const heldRead = moment === "a reload" ? 2 : 1;
+    let reads = 0;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname !== "/api/settings/wompi-notifications") return false;
+      reads += 1;
+      const read = reads;
+      if (read === heldRead) await held;
+      await fulfillJson(route, {
+        wompiNotifications: {
+          emailsNotificacion: "guardado@example.org",
+          telefonosNotificacion: `7000000${read}`,
+          notificarTransaccionCliente: false
+        }
+      });
+      return true;
+    });
+    const emails = page.getByLabel("Correos para notificaciones exitosas de Wompi");
+    const phones = page.getByLabel("Celulares para SMS exitosos de Wompi");
+    const refresh = page.getByTitle("Actualizar", { exact: true });
+    try {
+      await openView(page, "Configuración");
+      await openSettings(page, /^Wompi/);
+      if (heldRead === 2) {
+        await expect(emails).toHaveValue("guardado@example.org");
+        await refresh.click();
+      }
+      await expect.poll(() => reads).toBe(heldRead);
+      await emails.fill("nuevo@example.org");
+      release();
+      // What the owner has not touched takes the saved value.
+      await expect(phones).toHaveValue(`7000000${heldRead}`);
+      await expect(emails).toHaveValue("nuevo@example.org");
+      // A load asked for after the edit still fills every field.
+      await refresh.click();
+      await expect(phones).toHaveValue(`7000000${heldRead + 1}`);
+      await expect(emails).toHaveValue("guardado@example.org");
+    } finally {
+      release();
+    }
+  });
+}
+
 test("keeps the newer settings when an older load answers after it", async ({ page }) => {
   let reads = 0;
   let releaseFirst = () => {};
@@ -2126,6 +2266,38 @@ test("saves the sender, and reads it again after new credentials or a new organi
   // Saving the other secrets empties their fields, never the organization being edited.
   await openSettings(page, /^Stripe EE\. UU\./);
   await expect(legalName).toHaveValue("Nombre legal sin guardar");
+});
+
+test("keeps the U.S. organization fields typed before the first Stripe answer", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let saved: unknown = null;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/stripe" && route.request().method() === "POST") {
+      saved = route.request().postDataJSON();
+      await fulfillJson(route, { updated: ["STRIPE_US_LEGAL_NAME"] });
+      return true;
+    }
+    if (url.pathname === "/api/settings/stripe") await held;
+    return answerWritableSettings(route, url);
+  });
+  const legalName = page.getByLabel("Nombre legal");
+  const signer = page.getByLabel("Nombre del firmante autorizado");
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Stripe EE\. UU\./);
+    await legalName.fill("Example Church of Texas, Inc.");
+    release();
+    // What the owner has not touched takes the saved value.
+    await expect(signer).toHaveValue(STRIPE_ORGANIZATION.signerName);
+    await expect(legalName).toHaveValue("Example Church of Texas, Inc.");
+    // Only the edit is sent.
+    await page.getByRole("button", { name: "Guardar configuración de Stripe" }).click();
+    await expect.poll(() => saved).toMatchObject({ legalName: "Example Church of Texas, Inc." });
+    expect(saved).not.toHaveProperty("signerName");
+  } finally {
+    release();
+  }
 });
 
 test("drops a Stripe status asked for before a save", async ({ page }) => {
