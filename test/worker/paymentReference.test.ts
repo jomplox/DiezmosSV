@@ -60,6 +60,20 @@ describe("findLiveDteDocumentByPaymentReference", () => {
     expect(blocking.sort()).toEqual(["ACCEPTED", "CONTINGENCY_PENDING", "FAILED", "PENDING", "SIGNED", "TRANSMITTED"]);
   });
 
+  it("finds the first CDE when one payment already has two", async () => {
+    const first = await seedCde(db, { transactionId: "paid-1" });
+    const second = await seedCde(db, {
+      quickCdePayment: { providerLabel: "Wompi", reference: "paid-1", authorization: "000123" }
+    });
+    const createdAt = sqlite.prepare("UPDATE dte_documents SET created_at = ? WHERE id = ?");
+    // Both ways round, so neither insertion nor id order can stand in for created_at.
+    for (const [older, newer] of [[first, second], [second, first]]) {
+      createdAt.run("2026-01-01T00:00:00.000Z", older.id);
+      createdAt.run("2026-01-02T00:00:00.000Z", newer.id);
+      expect(await repo.findLiveDteDocumentByPaymentReference("00", WOMPI, "paid-1")).toMatchObject({ id: older.id });
+    }
+  });
+
   it("finds the re-issued CDE past the one MH rejected", async () => {
     const payment = { providerLabel: "Wompi", reference: "paid-1", authorization: "000123" };
     await seedCde(db, { transactionId: "paid-1", status: "REJECTED" });
