@@ -5276,7 +5276,9 @@ async function handleDocumentRoute(
         // MH is being asked, so another press would be refused.
         message = RESEND_REFUSAL_MESSAGES.fiscal_outcome_pending_reconciliation;
       } else if (delivery.current?.status === "ACCEPTED") {
-        message = "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual.";
+        message = delivery.current.post_accept_finalized_at
+          ? "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual."
+          : FINALIZATION_PENDING_MESSAGE;
       } else if (delivery.current?.status === "REJECTED") {
         message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
       }
