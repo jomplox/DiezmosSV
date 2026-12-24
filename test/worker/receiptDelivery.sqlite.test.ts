@@ -407,6 +407,37 @@ describe("the final receipt of an accepted CDE", () => {
   });
 });
 
+describe("a resend overtaken by the scheduled job", () => {
+  it.each([
+    ["just before the e-mail is claimed", "INSERT OR IGNORE INTO email_deliveries"],
+    ["as the e-mail is handed to the provider", MARK_DELIVERY_DISPATCH]
+  ])("is refused when the job finishes the CDE %s, and then sends the final receipt", async (_moment, statement) => {
+    const rig = buildRig("resend", "transitorio");
+    rig.mh.up = true;
+    rig.d1.pauseBefore(statement, rig.runScheduledJob);
+
+    const refused = await rig.send();
+
+    expect(refused).toEqual({
+      status: 409,
+      body: {
+        error: "receipt_superseded",
+        message: "El CDE cambió de estado mientras se preparaba el correo. Presione reenviar otra vez para enviar el comprobante actual."
+      }
+    });
+    expect(rig.document().status).toBe("ACCEPTED");
+    expect(rig.messages.map(({ subject }) => subject)).toEqual([FINAL_SUBJECT]);
+    // No row and no failure: either would show an accepted CDE as a mail failure.
+    expect(rig.deliveries()).toEqual([expect.objectContaining({ email_type: "dteReceipt", status: "SENT", resend_request_id: null })]);
+    expect(rig.audits().map(({ action }) => action)).toEqual(["EMAIL_SENT"]);
+
+    // The panel keeps the request's identifier after a refusal, so the operator's next press repeats it.
+    expect((await rig.send()).status).toBe(200);
+    expect(rig.messages.map(({ subject }) => subject)).toEqual([FINAL_SUBJECT, FINAL_SUBJECT]);
+    expect(rig.deliveries()[1]).toMatchObject({ email_type: "dteReceipt", status: "SENT", resend_request_id: TEST_RESEND_REQUEST_ID });
+  });
+});
+
 interface Message { to: string; subject: string; text: string; headers?: Record<string, string> }
 
 // A CDE about to have its receipt sent by `caller`: accepted and not yet finalized, or signed
