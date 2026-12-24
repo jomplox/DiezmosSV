@@ -1117,6 +1117,28 @@ test("keeps the Documentos list compact and opens a CDE from the keyboard", asyn
   expect(await donorValue.evaluate((element) => getComputedStyle(element).fontSize)).toBe("14px");
 });
 
+test("says why Actualizar failed in Documentos, and returns to sign-in when the session expired", async ({ page }) => {
+  const runtimeErrors: string[] = [];
+  page.on("pageerror", (error) => runtimeErrors.push(error.message));
+  let failure = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/documents" || !failure) return false;
+    await fulfillJson(route, { error: "Documentos no disponible" }, failure);
+    return true;
+  });
+  await openView(page, "Documentos");
+  await settleFrames(page);
+
+  failure = 503;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect(page.locator(".toast")).toContainText("Documentos no disponible");
+
+  failure = 401;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+  expect(runtimeErrors).toEqual([]);
+});
+
 test("shows a CDE's new state when it changed while its receipt was being resent", async ({ page }) => {
   const message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
   let document = listedDocument(1, {
@@ -1823,6 +1845,52 @@ test("keeps what the owner typed when an older settings load answers after a new
     releaseFirst();
   }
 });
+
+for (const moment of ["the first load", "a reload"]) {
+  test(`keeps what the owner typed in Configuración while ${moment} was pending`, async ({ page }) => {
+    const heldRead = moment === "a reload" ? 2 : 1;
+    let reads = 0;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname !== "/api/settings/wompi-notifications") return false;
+      reads += 1;
+      const read = reads;
+      if (read === heldRead) await held;
+      await fulfillJson(route, {
+        wompiNotifications: {
+          emailsNotificacion: "guardado@example.org",
+          telefonosNotificacion: `7000000${read}`,
+          notificarTransaccionCliente: false
+        }
+      });
+      return true;
+    });
+    const emails = page.getByLabel("Correos para notificaciones exitosas de Wompi");
+    const phones = page.getByLabel("Celulares para SMS exitosos de Wompi");
+    const refresh = page.getByTitle("Actualizar", { exact: true });
+    try {
+      await openView(page, "Configuración");
+      await openSettings(page, /^Wompi/);
+      if (heldRead === 2) {
+        await expect(emails).toHaveValue("guardado@example.org");
+        await refresh.click();
+      }
+      await expect.poll(() => reads).toBe(heldRead);
+      await emails.fill("nuevo@example.org");
+      release();
+      // What the owner has not touched takes the saved value.
+      await expect(phones).toHaveValue(`7000000${heldRead}`);
+      await expect(emails).toHaveValue("nuevo@example.org");
+      // A load asked for after the edit still fills every field.
+      await refresh.click();
+      await expect(phones).toHaveValue(`7000000${heldRead + 1}`);
+      await expect(emails).toHaveValue("guardado@example.org");
+    } finally {
+      release();
+    }
+  });
+}
 
 test("keeps the newer settings when an older load answers after it", async ({ page }) => {
   let reads = 0;
