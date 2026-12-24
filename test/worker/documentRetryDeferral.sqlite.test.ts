@@ -14,6 +14,37 @@ installWorkerFetchGlobals();
 const MH_AUTH_URL = "https://apitest.dtes.mh.gob.sv/seguridad/auth";
 const MH_RECEPCION_URL = "https://apitest.dtes.mh.gob.sv/fesv/recepciondte";
 
+const MOMENTS = {
+  "just before the e-mail is claimed": "INSERT INTO email_deliveries",
+  "as the e-mail is handed to the provider": "SET provider_dispatch_started_at"
+};
+
+describe("a deferral overtaken by the scheduled job", () => {
+  for (const [moment, statement] of Object.entries(MOMENTS)) {
+    it.each(["operator retry", "new CDE"] as const)(`sends only the final receipt when the job finishes ${moment} (%s)`, async (caller) => {
+      const rig = await buildRig("SIGNED");
+      try {
+        rig.mh.signIn = async () => new Response("unavailable", { status: 503 });
+        rig.runBefore(statement, async () => {
+          rig.mh.signIn = signInAccepted;
+          await rig.runScheduledJob();
+        });
+
+        await (caller === "operator retry" ? rig.retry() : rig.deliverQueueMessage());
+
+        expect(rig.audits("DTE_TRANSMISSION_DEFERRED")).toHaveLength(1);
+        expect(rig.transmissions()).toBe(1);
+        expect(rig.document()).toMatchObject({ status: "ACCEPTED", fiscal_operation_claim_id: null });
+        expect(rig.emailSend).toHaveBeenCalledTimes(1);
+        // The unsent transitorio leaves no row: a later FAILED one would put the accepted CDE in Fallos.
+        expect(rig.deliveries()).toEqual([{ email_type: "dteReceipt", status: "SENT" }]);
+      } finally {
+        rig.database.close();
+      }
+    });
+  }
+});
+
 describe("operator retry of a signed CDE", () => {
   it.each(["FAILED", "SIGNED"])("defers a %s CDE while MH sign-in is down, and the scheduled job completes it", async (status) => {
     const rig = await buildRig(status);
@@ -96,8 +127,10 @@ async function buildRig(status: string) {
   });
   vi.stubGlobal("fetch", fetchMock);
 
+  const db = sqliteD1(database);
+  const emailSend = vi.fn(async () => ({ messageId: "provider-message" }));
   const runtime = {
-    DB: sqliteD1(database),
+    DB: db,
     APP_ENV: "local",
     MOCK_EXTERNAL_SERVICES: "false",
     EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -106,12 +139,37 @@ async function buildRig(status: string) {
     MH_AUTH_URL_TEST: MH_AUTH_URL,
     MH_RECEPCION_URL_TEST: MH_RECEPCION_URL,
     EMAIL_FROM: "sender@example.org",
-    EMAIL: { send: async () => ({ messageId: "provider-message" }) }
+    EMAIL: { send: emailSend }
   } as unknown as Env;
 
   return {
     database,
     mh,
+    emailSend,
+    // Runs the action once, right before the first statement containing the given SQL executes.
+    runBefore: (sqlPart: string, action: () => Promise<void>) => {
+      const prepare = db.prepare;
+      db.prepare = (sql: string) => {
+        const statement = prepare(sql);
+        if (!sql.includes(sqlPart)) return statement;
+        db.prepare = prepare;
+        const first = statement.first.bind(statement) as () => Promise<unknown>;
+        statement.first = (async () => {
+          await action();
+          return first();
+        }) as typeof statement.first;
+        return statement;
+      };
+    },
+    deliverQueueMessage: () =>
+      worker.queue(
+        {
+          queue: "issuance",
+          messages: [{ id: "message_1", body: { advancedDocumentId: "doc_1" }, ack: () => undefined, retry: () => undefined }],
+          retryAll: () => undefined
+        } as unknown as Parameters<typeof worker.queue>[0],
+        runtime
+      ),
     retry: () =>
       worker.fetch(
         new Request("https://example.org/api/documents/doc_1/retry", {
@@ -131,6 +189,7 @@ async function buildRig(status: string) {
         .prepare("SELECT actor_type, actor_id FROM audit_logs WHERE entity_id = 'doc_1' AND action = ?")
         .all(action)
         .map((row) => ({ ...row })),
+    deliveries: () => database.prepare("SELECT email_type, status FROM email_deliveries").all().map((row) => ({ ...row })),
     sentEmailTypes: () =>
       database.prepare("SELECT email_type FROM email_deliveries WHERE status = 'SENT'").all().map((row) => row.email_type)
   };
@@ -139,7 +198,15 @@ async function buildRig(status: string) {
 function seedSignedCde(database: DatabaseSync, status: string): void {
   const now = new Date().toISOString();
   const plainJson = JSON.stringify({
-    identificacion: { version: 2, fecEmi: now.slice(0, 10), horEmi: "10:00:00", tipoMoneda: "USD" },
+    identificacion: {
+      version: 2,
+      ambiente: "00",
+      codigoGeneracion: "11111111-1111-4111-8111-111111111111",
+      numeroControl: "DTE-15-M001P004-000000000000999",
+      fecEmi: now.slice(0, 10),
+      horEmi: "10:00:00",
+      tipoMoneda: "USD"
+    },
     emisor: { nombre: "MISION EXAMPLEORGANIZATION", numDocumento: "10000003520015" },
     receptor: { nombre: "Example Person", correo: "donor@example.org", tipoDocumento: "13", numDocumento: "100000001", telefono: "70000001" },
     cuerpoDocumento: [{ cantidad: 1, descripcion: "DONACIÓN", valor: 1 }],
