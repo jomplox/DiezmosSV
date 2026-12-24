@@ -65,6 +65,7 @@ describe("ambiguous fiscal outcome visibility", () => {
 
   it.each([
     ["its invalidation left no result", { fiscal_operation_claim_id: "fiscal_1", fiscal_operation_kind: "INVALIDATION", post_accept_finalized_at: "2026-06-01T12:00:00.000Z" }, "Invalidación por conciliar"],
+    ["the claim is of a transmission", { fiscal_operation_claim_id: "fiscal_1", fiscal_operation_kind: "TRANSMISSION", post_accept_finalized_at: "2026-06-01T12:00:00.000Z" }, undefined],
     ["it was never finalized", { post_accept_finalized_at: null }, "Comprobante por completar"],
     ["nothing is left to do", { post_accept_finalized_at: "2026-06-01T12:00:00.000Z" }, undefined]
   ] as const)("says in Fallos why an ACCEPTED CDE is listed when %s", (_why, state, label) => {
