@@ -133,6 +133,13 @@ describe("what a donor's request is told", () => {
     expect(await ask({ ...gift, ...change })).toEqual(conflict);
   });
 
+  it("refuses the same request once the account's mode is another", async () => {
+    await ask();
+    database.exec("UPDATE stripe_checkout_sessions SET livemode = 1");
+    expect(await ask()).toEqual(conflict);
+    expect(stripe.createKeys).toEqual([firstKey]);
+  });
+
   it.each<[string, string, typeof inProgress]>([
     ["being created", "status = 'CREATING', stripe_session_id = NULL, creation_attempt_count = 2", inProgress],
     ["being created for the last time", "status = 'CREATING', stripe_session_id = NULL, creation_attempt_count = 3", indeterminate],

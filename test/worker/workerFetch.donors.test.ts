@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import worker from "../../src/worker/index";
 import { sha256Hex, utf8Bytes } from "../../src/worker/utils/encoding";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -109,7 +109,7 @@ describe("GET /api/donors", () => {
     seedAcceptedDonor(database);
     await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
     await seedSession(database, { id: "limited", role: "OPERATOR", token: "operator-token" });
-    const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
+    const workerEnv = env(sqliteD1(database));
     const url = new URL("https://example.org/api/donors");
     url.search = new URLSearchParams({
       environment: "00",
@@ -153,7 +153,7 @@ describe("GET /api/donors", () => {
   it("rejects malformed filters before querying donor PII", async () => {
     const database = migratedDatabase();
     await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
-    const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
+    const workerEnv = env(sqliteD1(database));
     const invalidQueries: Array<Record<string, string>> = [
       { environment: "00", documentType: "99" },
       { environment: "00", minTotalCents: "-1" },
@@ -186,7 +186,7 @@ describe("GET /api/donors", () => {
   ])("refuses a $field filter whose LIKE pattern D1 would reject", async ({ field, longest, tooLong }) => {
     const database = migratedDatabase();
     await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
-    const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
+    const workerEnv = env(sqliteD1(database));
     const request = (path: string, value: string) => worker.fetch(
       new Request(`https://example.org${path}?environment=00`, {
         headers: { Authorization: "Bearer admin-token", "X-Search": new URLSearchParams({ [field]: value }).toString() }
@@ -219,7 +219,7 @@ describe("GET /api/exports/donors.csv", () => {
       });
     }
     await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
-    const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
+    const workerEnv = env(sqliteD1(database));
 
     const response = await worker.fetch(
       new Request("https://example.org/api/exports/donors.csv?environment=00", {
@@ -250,7 +250,7 @@ describe("GET /api/exports/donors.csv", () => {
       issuedAt: "2026-07-02T18:00:00.000Z"
     });
     await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
-    const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
+    const workerEnv = env(sqliteD1(database));
     const params = new URLSearchParams({
       environment: "00",
       documentType: "13",
@@ -308,7 +308,7 @@ describe("GET /api/exports/donors.csv", () => {
     const database = migratedDatabase();
     await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
     await seedSession(database, { id: "limited", role: "OPERATOR", token: "operator-token" });
-    const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
+    const workerEnv = env(sqliteD1(database));
 
     const invalid = await worker.fetch(
       new Request("https://example.org/api/exports/donors.csv?environment=00&documentType=99", {

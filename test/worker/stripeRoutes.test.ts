@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { EmailService } from "../../src/worker/services/email";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -22,8 +22,7 @@ describe("Stripe public donation routes", () => {
       "INSERT INTO app_settings (key, value) VALUES ('branding_display_name', 'Organización de Prueba')"
     ).run();
     workerEnv = {
-      ...env(new InMemoryD1()),
-      DB: sqliteD1(database),
+      ...env(sqliteD1(database)),
       APP_ENV: "local",
       APP_ORIGIN: origin,
       STRIPE_MOCK_MODE: "1"

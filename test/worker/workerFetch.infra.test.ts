@@ -5,7 +5,10 @@ import worker from "../../src/worker/index";
 import { IssuancePipeline } from "../../src/worker/services/pipeline";
 import type { Env, IssuanceMessage } from "../../src/worker/types";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertRow } from "./support/rows";
+import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { sha256Hex } from "./support/workerFetchHelpers";
 
@@ -23,15 +26,15 @@ describe("production HSTS policy", () => {
   it("adds the conservative policy to production health JSON only", async () => {
     const productionResponse = await worker.fetch(
       new Request("https://example.org/api/health"),
-      env(new InMemoryD1(), { APP_ENV: "production" })
+      env(sqliteD1(migratedDatabase()), { APP_ENV: "production" })
     );
     const stagingResponse = await worker.fetch(
       new Request("https://example.org/api/health"),
-      env(new InMemoryD1(), { APP_ENV: "staging" })
+      env(sqliteD1(migratedDatabase()), { APP_ENV: "staging" })
     );
     const normalizedProductionResponse = await worker.fetch(
       new Request("https://example.org/api/health"),
-      env(new InMemoryD1(), { APP_ENV: " Production " })
+      env(sqliteD1(migratedDatabase()), { APP_ENV: " Production " })
     );
 
     expect(productionResponse.status).toBe(200);
@@ -70,7 +73,7 @@ describe("production HSTS policy", () => {
 
     const response = await worker.fetch(
       new Request("https://example.org/admin"),
-      env(new InMemoryD1(), {
+      env(sqliteD1(migratedDatabase()), {
         APP_ENV: "production",
         ASSETS: { fetch: () => Promise.resolve(assetResponse) } as unknown as Fetcher
       })
@@ -99,7 +102,7 @@ describe("production HSTS policy", () => {
   it("preserves a production document redirect status and Location", async () => {
     const response = await worker.fetch(
       new Request("https://example.org/documents?stale=1"),
-      env(new InMemoryD1(), {
+      env(sqliteD1(migratedDatabase()), {
         APP_ENV: "production",
         APP_ORIGIN: "https://donations.example.invalid"
       })
@@ -113,7 +116,7 @@ describe("production HSTS policy", () => {
   it("adds the policy to an invalid production Wompi webhook response", async () => {
     const response = await worker.fetch(
       new Request("https://example.org/webhooks/wompi", { method: "POST", body: "{}" }),
-      env(new InMemoryD1(), {
+      env(sqliteD1(migratedDatabase()), {
         APP_ENV: "production",
         WOMPI_API_SECRET: "test-wompi-secret"
       })
@@ -132,11 +135,11 @@ describe("production HSTS policy", () => {
         prepare: () => {
           throw new Error("api failure");
         }
-      } as unknown as InMemoryD1, { APP_ENV: "production" })
+      } as unknown as D1Database, { APP_ENV: "production" })
     );
     const assetResponse = await worker.fetch(
       new Request("https://example.org/admin"),
-      env(new InMemoryD1(), {
+      env(sqliteD1(migratedDatabase()), {
         APP_ENV: "production",
         ASSETS: {
           fetch: () => Promise.reject(new Error("asset failure"))
@@ -156,9 +159,9 @@ describe("production HSTS policy", () => {
   });
 
   it("preserves the null body on an authenticated production logout", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const rawToken = "production-logout-token";
-    db.users.push({
+    insertRow(db, "users", {
       id: "user_admin",
       email: "admin@example.org",
       name: "Admin",
@@ -167,7 +170,7 @@ describe("production HSTS policy", () => {
       password_salt: "salt",
       disabled_at: null
     });
-    db.sessions.push({
+    insertRow(db, "sessions", {
       id: "session_logout_hsts",
       user_id: "user_admin",
       token_hash: await sha256Hex(utf8Bytes(rawToken)),
@@ -181,7 +184,7 @@ describe("production HSTS policy", () => {
         method: "POST",
         headers: { Authorization: `Bearer ${rawToken}` }
       }),
-      env(db, { APP_ENV: "production" })
+      env(sqliteD1(db), { APP_ENV: "production" })
     );
 
     expect(response.status).toBe(204);
@@ -228,7 +231,7 @@ describe("Worker fetch error handling", () => {
         prepare: () => {
           throw new Error(sensitiveMessage);
         }
-      } as unknown as InMemoryD1)
+      } as unknown as D1Database)
     );
 
     expect(response.status).toBe(500);
@@ -333,11 +336,11 @@ describe("Worker non-fetch handler error containment", () => {
 
 describe("static document security policy", () => {
   it("serves blank donor documents during an emergency shutdown without touching admin or webhook routes", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const assetFetch = vi.fn((request: Request) =>
       Promise.resolve(new Response(`asset:${new URL(request.url).pathname}`))
     );
-    const testEnv = env(db, {
+    const testEnv = env(sqliteD1(db), {
       APP_ENV: "production",
       DONATION_INTAKE_DISABLED: "true",
       WOMPI_API_SECRET: "test-wompi-secret",
@@ -382,11 +385,11 @@ describe("static document security policy", () => {
   });
 
   it("serves only the donor, admin, callback, and asset paths while redirecting other documents", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const assetFetch = vi.fn((request: Request) =>
       Promise.resolve(new Response(`asset:${new URL(request.url).pathname}`))
     );
-    const testEnv = env(db, {
+    const testEnv = env(sqliteD1(db), {
       APP_ENV: "production",
       APP_ORIGIN: "https://donations.example.invalid",
       ASSETS: { fetch: assetFetch } as unknown as Fetcher
@@ -436,7 +439,7 @@ describe("static document security policy", () => {
   });
 
   it("adds anti-framing and no-referrer headers without changing the asset response", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const assetResponse = new Response("<!doctype html><title>DiezmosSV</title>", {
       status: 202,
       statusText: "Asset response",
@@ -450,7 +453,7 @@ describe("static document security policy", () => {
 
     const response = await worker.fetch(
       new Request("https://example.org/admin"),
-      env(db, {
+      env(sqliteD1(db), {
         ASSETS: { fetch: () => Promise.resolve(assetResponse) } as unknown as Fetcher
       })
     );
@@ -478,7 +481,7 @@ describe("static document security policy", () => {
     const documentHeaders = async (path: string) => {
       const response = await worker.fetch(
         new Request(`https://example.org${path}`),
-        env(new InMemoryD1(), {
+        env(sqliteD1(migratedDatabase()), {
           ASSETS: {
             fetch: () => Promise.resolve(new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }))
           } as unknown as Fetcher
@@ -499,14 +502,14 @@ describe("static document security policy", () => {
   });
 
   it("leaves non-document asset responses unchanged", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const assetResponse = new Response("console.log('ok')", {
       headers: { "Content-Type": "application/javascript", ETag: '"script-v1"' }
     });
 
     const response = await worker.fetch(
       new Request("https://example.org/assets/app.js"),
-      env(db, {
+      env(sqliteD1(db), {
         ASSETS: { fetch: () => Promise.resolve(assetResponse) } as unknown as Fetcher
       })
     );

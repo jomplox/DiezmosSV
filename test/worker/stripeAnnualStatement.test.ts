@@ -20,7 +20,7 @@ import * as stripePdfAssets from "../../src/worker/services/stripePdfAssets";
 import { Repository } from "../../src/worker/storage/repository";
 import type { StripeAnnualStatementGift } from "../../src/worker/storage/repository/stripeAnnualStatements";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { sqliteD1 } from "./support/sqliteD1";
 
@@ -702,8 +702,7 @@ describe("Stripe U.S. annual statement preview and delivery", () => {
     const db = sqliteD1(database);
     repo = new Repository(db);
     emailSend = vi.fn().mockResolvedValue({ messageId: "annual-provider-id" });
-    workerEnv = env(new InMemoryD1(), {
-      DB: db,
+    workerEnv = env(db, {
       APP_ENV: "local",
       STRIPE_MOCK_MODE: "1",
       MOCK_EXTERNAL_SERVICES: "false",
