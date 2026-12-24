@@ -781,7 +781,7 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
   try {
     await pipeline.alertOnOldTransmissionClaims();
   } catch (error) {
-    logWorkerError(env, "old_transmission_claim_sweep_failed", error);
+    logWorkerError(env, "transmission_claim_alert_sweep_failed", error);
   }
   try {
     await pipeline.recoverStalledFiscalCorrections();
