@@ -3867,7 +3867,7 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
   let document: Record<string, unknown>;
   try {
     // Trial build: data that cannot become a CDE must fail before a control number is taken.
-    buildWithSequence(1);
+    cdeDocumentSummary(buildWithSequence(1));
     document = buildWithSequence(await ctx.repo.nextControlSequence(environment, config.controlPrefix));
   } catch (error) {
     return jsonResponse({ error: "invalid_test_payload", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
