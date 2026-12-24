@@ -38,6 +38,7 @@ import {
   type AuthBootstrapStatus
 } from "./authBootstrap";
 import { AccountStateGuard, StaleAccountStateError } from "./accountState";
+import { createAdminRequest, isApiError, isSessionExpired, type JsonRequestOptions } from "./adminRequest";
 import { applyBranding, brandingDonorLogoSrc, brandingLogoSrc, CLIENT_BRANDING_DEFAULTS, parseBrandingResponse, type Branding } from "./branding";
 import { filterAuditEntries } from "./auditFilter";
 import { createLatestRequestGate, filterPreCdeFailures } from "./preCdeFailures";
@@ -111,7 +112,6 @@ import {
 import { cleanDui, isDuiDocumentType, isValidDui } from "../shared/dui";
 import { MANUAL_PAYMENT_PROVIDERS, parseManualPaymentReference } from "../shared/manualPaymentReference";
 import { formatElSalvadorDateTime } from "../shared/legalWindows";
-import { moveSearchToHeader, SEARCH_HEADER } from "../shared/searchHeader";
 import { cloneEmailTemplates, CredentialsPanel, scopedEmailTemplates } from "./credentialsPanel";
 import {
   AnnualCertificatePanel,
@@ -144,6 +144,9 @@ export type FiscalCorrectionTarget =
 const DOCUMENT_PAGE_SIZE = 50;
 const DOCUMENT_SEARCH_DEBOUNCE_MS = 300;
 const TOAST_DISMISS_MS = 6000;
+
+// The requests made before anyone has signed in.
+const signedOutRequest = createAdminRequest("");
 
 interface CertificatePreviewRequest {
   generation: number;
@@ -911,7 +914,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     let cancelled = false;
     setAuthBootstrapStatus(null);
     void resolveAuthBootstrapStatus(
-      () => api<AuthBootstrapStatus>("/api/auth/bootstrap-status", "")
+      () => signedOutRequest.json<AuthBootstrapStatus>("/api/auth/bootstrap-status")
     ).then((result) => {
       if (!cancelled) setAuthBootstrapStatus(result);
     });
@@ -924,11 +927,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     return accountStateGuardRef.current.runAt(renderAccountStateVersion, operation);
   }
 
-  function accountApi<T>(
-    path: string,
-    options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}
-  ): Promise<T> {
-    return runAccountOperation(() => api<T>(path, token, options));
+  const accountRequest = createAdminRequest(token, runAccountOperation);
+
+  function accountApi<T>(path: string, options?: JsonRequestOptions): Promise<T> {
+    return accountRequest.json<T>(path, options);
   }
 
   async function fetchStripeSettings(): Promise<StripeSettingsRefresh | null> {
@@ -995,7 +997,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       });
     });
     try {
-      const result = await api<{ failures: WompiIssuanceFailureItem[] }>("/api/wompi-events/issuance-failures", token);
+      // Not accountRequest: this read is dropped by its own gate and the refresh control.
+      const result = await createAdminRequest(token).json<{ failures: WompiIssuanceFailureItem[] }>("/api/wompi-events/issuance-failures");
       request.commit(() => {
         commitRefreshState(control, () => {
           setPreCdeFailures(result.failures);
@@ -1351,7 +1354,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }
 
   async function login(email: string, password: string): Promise<LoginMfaChallenge | null> {
-    const result = await api<LoginSessionResult | LoginMfaChallenge>("/api/auth/login", "", {
+    const result = await signedOutRequest.json<LoginSessionResult | LoginMfaChallenge>("/api/auth/login", {
       method: "POST",
       body: { email, password }
     });
@@ -1366,13 +1369,13 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     const result = await submitLoginMfa(
       challenge,
       code,
-      (path, options) => api<LoginSessionResult>(path, "", options)
+      (path, options) => signedOutRequest.json<LoginSessionResult>(path, options)
     );
     establishSession(result);
   }
 
   async function bootstrap(email: string, name: string, password: string, setupToken: string) {
-    await api("/api/auth/bootstrap-owner", "", {
+    await signedOutRequest.json("/api/auth/bootstrap-owner", {
       method: "POST",
       headers: { "X-Bootstrap-Owner-Token": setupToken },
       body: { email, name, password }
@@ -1381,11 +1384,11 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   }
 
   async function requestPasswordReset(email: string) {
-    await api("/api/auth/password-reset/request", "", { method: "POST", body: { email } });
+    await signedOutRequest.json("/api/auth/password-reset/request", { method: "POST", body: { email } });
   }
 
   async function confirmPasswordReset(resetToken: string, password: string) {
-    await api("/api/auth/password-reset/confirm", "", { method: "POST", body: { token: resetToken, password } });
+    await signedOutRequest.json("/api/auth/password-reset/confirm", { method: "POST", body: { token: resetToken, password } });
   }
 
   async function logout() {
@@ -1405,7 +1408,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
 
   async function retryPreCdeFailure(id: string) {
     await runAction(`pre-cde-retry:${id}`, async (control) => {
-      await api(`/api/wompi-events/${id}/retry`, token, { method: "POST", body: {} });
+      await accountApi(`/api/wompi-events/${id}/retry`, { method: "POST", body: {} });
       if (!control.commit(() => setToast("Reintento de creación en cola")) || !control.isOwner()) {
         return;
       }
@@ -1483,7 +1486,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           acceptedMessage = "La reemisión quedó guardada y se reintentará automáticamente.";
         } else {
           setFiscalCorrectionError(error.message);
-          if (error.status === 401) handleApiFailure(error);
+          if (isSessionExpired(error)) handleApiFailure(error);
         }
       } else if (!(error instanceof StaleAccountStateError)) {
         setFiscalCorrectionError(
@@ -1542,7 +1545,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             "La corrección quedó guardada y se reintentará automáticamente.";
         } else {
           setFiscalCorrectionError(error.message);
-          if (error.status === 401) handleApiFailure(error);
+          if (isSessionExpired(error)) handleApiFailure(error);
         }
       } else if (!(error instanceof StaleAccountStateError)) {
         setFiscalCorrectionError(
@@ -1718,36 +1721,13 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     });
   }
 
-  async function fetchAccountDownload(path: string): Promise<{ blob: Blob; contentDisposition: string | null }> {
-    return runAccountOperation(async () => {
-      const request = moveSearchToHeader(path);
-      const response = await fetch(request.path, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          ...(request.search ? { [SEARCH_HEADER]: request.search } : {})
-        }
-      });
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data.message ?? data.error ?? `HTTP ${response.status}`);
-      }
-      return {
-        blob: await response.blob(),
-        contentDisposition: response.headers.get("Content-Disposition")
-      };
-    });
-  }
-
   async function downloadDocument(format: "pdf" | "json") {
     if (!selected) return;
     await runAction(`download-${format}`, async () => {
-      const { blob } = await fetchAccountDownload(`/api/documents/${selected.id}/${format}`);
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = `${selected.codigo_generacion}.${format}`;
-      link.click();
-      URL.revokeObjectURL(href);
+      await accountRequest.download(
+        `/api/documents/${selected.id}/${format}`,
+        `${selected.codigo_generacion}.${format}`
+      );
     });
   }
 
@@ -1757,13 +1737,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       return;
     }
     await runAction(`export-${format}`, async (control) => {
-      const { blob, contentDisposition } = await fetchAccountDownload(`/api/exports/f960.${format}?${exportParams(exportStartDate, exportEndDate)}`);
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = filenameFromDisposition(contentDisposition, `f960.${format}`);
-      link.click();
-      URL.revokeObjectURL(href);
+      await accountRequest.download(
+        `/api/exports/f960.${format}?${exportParams(exportStartDate, exportEndDate)}`,
+        `f960.${format}`
+      );
       control.commit(() => {
         setToast(format === "csv" ? "CSV F960 descargado" : "XLSX de inspección descargado");
       });
@@ -1794,28 +1771,20 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       if (selectedColumns.length < CONTACT_EXPORT_COLUMNS.length) {
         params.set("columns", selectedColumns.join(","));
       }
-      const { blob, contentDisposition } = await fetchAccountDownload(`/api/exports/contacts?${params.toString()}`);
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = filenameFromDisposition(contentDisposition, "contactos-donantes.csv");
-      link.click();
-      URL.revokeObjectURL(href);
+      await accountRequest.download(
+        `/api/exports/contacts?${params.toString()}`,
+        "contactos-donantes.csv"
+      );
       control.commit(() => setToast("Contactos exportados"));
     });
   }
 
   async function downloadDonors(params: URLSearchParams) {
     await runAction("export-donors", async (control) => {
-      const { blob, contentDisposition } = await fetchAccountDownload(
-        `/api/exports/donors.csv?${params.toString()}`
+      await accountRequest.download(
+        `/api/exports/donors.csv?${params.toString()}`,
+        "donantes.csv"
       );
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = filenameFromDisposition(contentDisposition, "donantes.csv");
-      link.click();
-      URL.revokeObjectURL(href);
       control.commit(() => setToast("Donantes exportados"));
     });
   }
@@ -1832,16 +1801,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
 
   async function downloadBackup(month: string, table: string) {
     await runAction(`backup-download-${month}-${table}`, async () => {
-      const { blob, contentDisposition } = await fetchAccountDownload(`/api/admin/backups/${month}/download?table=${encodeURIComponent(table)}`);
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = filenameFromDisposition(
-        contentDisposition,
+      await accountRequest.download(
+        `/api/admin/backups/${month}/download?table=${encodeURIComponent(table)}`,
         table === "manifest" ? `retention-${month}-manifest.json` : `retention-${month}-${table}.ndjson`
       );
-      link.click();
-      URL.revokeObjectURL(href);
     });
   }
 
@@ -1849,13 +1812,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   // Keyed by `backup-download-all-<month>` so only that row's button shows a busy state.
   async function downloadAllBackup(month: string) {
     await runAction(`backup-download-all-${month}`, async (control) => {
-      const { blob, contentDisposition } = await fetchAccountDownload(`/api/admin/backups/${month}/download-all`);
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = filenameFromDisposition(contentDisposition, `respaldo-${month}.zip`);
-      link.click();
-      URL.revokeObjectURL(href);
+      await accountRequest.download(
+        `/api/admin/backups/${month}/download-all`,
+        `respaldo-${month}.zip`
+      );
       control.commit(() => setToast(`Respaldo completo de ${month} descargado.`));
     });
   }
@@ -2498,7 +2458,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           fetchStripeSettings()
         ]);
       } catch (error) {
-        if (isApiError(error) && error.status === 401) {
+        if (isSessionExpired(error)) {
           throw error;
         }
         control.commit(() => {
@@ -2536,7 +2496,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           fetchStripeSettings()
         ]);
       } catch (error) {
-        if (isApiError(error) && error.status === 401) {
+        if (isSessionExpired(error)) {
           throw error;
         }
         control.commit(() => {
@@ -2574,7 +2534,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           }
         });
       } catch (error) {
-        if (isApiError(error) && error.status === 401) throw error;
+        if (isSessionExpired(error)) throw error;
         control.commit(() => {
           setToast("Secreto promovido, pero el estado mostrado requiere conciliación.");
         });
@@ -2602,7 +2562,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           }
         });
       } catch (error) {
-        if (isApiError(error) && error.status === 401) throw error;
+        if (isSessionExpired(error)) throw error;
         control.commit(() => {
           setToast("Secreto cancelado, pero el estado mostrado requiere conciliación.");
         });
@@ -2927,7 +2887,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     if (error instanceof StaleAccountStateError) {
       return;
     }
-    if (isApiError(error) && error.status === 401) {
+    if (isSessionExpired(error)) {
       expireSession();
       return;
     }
@@ -3375,7 +3335,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
             wompiNotificationsDraft={wompiNotificationsDraft}
             alertEmailDraft={alertEmailDraft}
             branding={branding}
-            token={token}
+            request={accountRequest}
             input={credentialInput}
             busy={actionBusyDomains.has("credentials")}
             emissionBusy={actionBusyDomains.has("emission-environment")}
@@ -4544,46 +4504,6 @@ function passwordPolicyMessage(password: string): string {
   return `La contraseña debe cumplir: ${failures.map((failure) => failure.label).join(", ")}`;
 }
 
-export async function api<T>(path: string, token: string, options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
-  // Search text the operator typed rides a header, never the URL.
-  const request = moveSearchToHeader(path);
-  const response = await fetch(request.path, {
-    method: options.method ?? "GET",
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      ...(request.search ? { [SEARCH_HEADER]: request.search } : {}),
-      ...(options.headers ?? {})
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const details = recordValue(data);
-    throw new ApiError(
-      response.status,
-      userFacingErrorMessage(String(details.message ?? details.error ?? `HTTP ${response.status}`)),
-      details
-    );
-  }
-  return data as T;
-}
-
-class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly details: Record<string, unknown> = {}
-  ) {
-    super(message);
-    this.name = "ApiError";
-  }
-}
-
-function isApiError(error: unknown): error is ApiError {
-  return error instanceof ApiError;
-}
-
 export function countByStatus(documents: DteDocument[]): Record<string, number> {
   // Cuenta por estado VISUAL: los diferidos (SIGNED + marcador) suman a "En trámite".
   return documents.reduce<Record<string, number>>((acc, document) => {
@@ -4685,11 +4605,6 @@ function exportParams(startDate: string, endDate: string): URLSearchParams {
   if (startDate) params.set("startDate", startDate);
   if (endDate) params.set("endDate", endDate);
   return params;
-}
-
-function filenameFromDisposition(disposition: string | null, fallback: string): string {
-  const match = disposition?.match(/filename="([^"]+)"/);
-  return match?.[1] ?? fallback;
 }
 
 const advancedCdeSteps = [
