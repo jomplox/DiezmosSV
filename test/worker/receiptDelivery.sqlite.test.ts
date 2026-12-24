@@ -439,6 +439,43 @@ describe("a resend overtaken by the scheduled job", () => {
     expect(rig.messages.map(({ subject }) => subject)).toEqual([FINAL_SUBJECT, FINAL_SUBJECT]);
     expect(rig.deliveries()[1]).toMatchObject({ email_type: "dteReceipt", status: "SENT", resend_request_id: TEST_RESEND_REQUEST_ID });
   });
+
+  // The final receipt says it carries MH's seal, so only an accepted CDE may invite another press.
+  it.each([
+    ["MH rejects the CDE", "REJECTED", "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió."],
+    [
+      "the CDE fails",
+      "FAILED",
+      "El CDE cambió de estado mientras se preparaba el correo. El comprobante no se envió; revise el estado del CDE."
+    ]
+  ])("sends nothing and invites no other press when %s", async (_case, status, message) => {
+    const rig = buildRig("resend", "transitorio");
+    rig.mh.up = true;
+    rig.mh.rejects = true;
+    rig.d1.pauseBefore(MARK_DELIVERY_DISPATCH, () =>
+      status === "REJECTED" ? rig.runScheduledJob() : updateRow(rig.database, "dte_documents", "doc_1", { status }));
+
+    expect(await rig.send()).toEqual({ status: 409, body: { error: "receipt_superseded", message } });
+
+    expect(rig.document().status).toBe(status);
+    expect(rig.messages.filter(({ to }) => to === DONOR)).toEqual([]);
+    expect(rig.deliveries()).toEqual([]);
+  });
+});
+
+describe("an automatic transitorio overtaken by another run", () => {
+  it("is not sent after the final receipt", async () => {
+    const rig = buildRig("automatic", "transitorio");
+    rig.d1.pauseBefore(MARK_DELIVERY_DISPATCH, () => {
+      updateRow(rig.database, "dte_documents", "doc_1", { status: "ACCEPTED" });
+    });
+
+    await rig.send();
+
+    expect(rig.messages).toEqual([]);
+    expect(rig.deliveries()).toEqual([]);
+    expect(rig.audits()).toEqual([]);
+  });
 });
 
 interface Message { to: string; subject: string; text: string; headers?: Record<string, string> }
@@ -469,12 +506,13 @@ function buildRig(caller: Caller, kind: Kind, overrides: Partial<DteDocumentReco
     ...overrides
   }));
 
-  const mh = { up: false };
+  const mh = { up: false, rejects: false };
   vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
     if (String(url) === MH_AUTH_URL) {
       return mh.up ? jsonResponse({ status: "OK", body: { token: "Bearer test" } }) : new Response("unavailable", { status: 503 });
     }
     if (String(url) === MH_RECEPCION_URL) {
+      if (mh.rejects) return jsonResponse({ estado: "RECHAZADO", codigoMsg: "096", descripcionMsg: "DATO INVALIDO" });
       return jsonResponse({ estado: "PROCESADO", selloRecibido: "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE", codigoMsg: "001", descripcionMsg: "RECIBIDO" });
     }
     throw new Error(`Unexpected request to ${String(url)}`);
