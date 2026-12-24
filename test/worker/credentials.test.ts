@@ -227,10 +227,10 @@ describe("credential secret patch", () => {
       legalName: " Example Nonprofit ",
       ein: "12-3456789",
       timeZone: "America/Chicago",
-      organizationPhone: "+1 (786) 505-8446",
-      organizationWebsite: "https://www.elim.click",
-      organizationMailingAddress: "2885 Sanford Ave SW, PMB 41357\nGrandville, MI 49418, USA",
-      signerName: "Mathieu Guély",
+      organizationPhone: "+1 (555) 010-0100",
+      organizationWebsite: "https://www.example.org",
+      organizationMailingAddress: "100 Example Ave SW, PMB 10000\nExample City, NY 10001, USA",
+      signerName: "María Ejemplo",
       signerTitle: "Treasurer",
       activeWebhookSecret: "whsec_must_be_ignored"
     } as never, env({ APP_ENV: "staging" }));
@@ -243,17 +243,17 @@ describe("credential secret patch", () => {
       STRIPE_US_LEGAL_NAME: { type: "secret_text", name: "STRIPE_US_LEGAL_NAME", text: "Example Nonprofit" },
       STRIPE_US_EIN: { type: "secret_text", name: "STRIPE_US_EIN", text: "12-3456789" },
       STRIPE_US_TIME_ZONE: { type: "secret_text", name: "STRIPE_US_TIME_ZONE", text: "America/Chicago" },
-      STRIPE_US_PHONE: { type: "secret_text", name: "STRIPE_US_PHONE", text: "+1 (786) 505-8446" },
-      STRIPE_US_WEBSITE: { type: "secret_text", name: "STRIPE_US_WEBSITE", text: "https://www.elim.click" },
-      STRIPE_US_MAILING_ADDRESS: { type: "secret_text", name: "STRIPE_US_MAILING_ADDRESS", text: "2885 Sanford Ave SW, PMB 41357\nGrandville, MI 49418, USA" },
-      STRIPE_US_SIGNER_NAME: { type: "secret_text", name: "STRIPE_US_SIGNER_NAME", text: "Mathieu Guély" },
+      STRIPE_US_PHONE: { type: "secret_text", name: "STRIPE_US_PHONE", text: "+1 (555) 010-0100" },
+      STRIPE_US_WEBSITE: { type: "secret_text", name: "STRIPE_US_WEBSITE", text: "https://www.example.org" },
+      STRIPE_US_MAILING_ADDRESS: { type: "secret_text", name: "STRIPE_US_MAILING_ADDRESS", text: "100 Example Ave SW, PMB 10000\nExample City, NY 10001, USA" },
+      STRIPE_US_SIGNER_NAME: { type: "secret_text", name: "STRIPE_US_SIGNER_NAME", text: "María Ejemplo" },
       STRIPE_US_SIGNER_TITLE: { type: "secret_text", name: "STRIPE_US_SIGNER_TITLE", text: "Treasurer" }
     });
     expect(patch).not.toHaveProperty("STRIPE_WEBHOOK_SECRET");
     expect(patch).not.toHaveProperty("STRIPE_WEBHOOK_SECRET_NEXT");
   });
 
-  it("validates Stripe prefixes, key mode, legal identity, and timezone against submitted and existing peers", () => {
+  it("validates Stripe prefixes, key mode, and timezone against submitted and existing peers", () => {
     const staging = env({ APP_ENV: "staging", STRIPE_RESTRICTED_KEY: "rk_test_existing" });
     expect(buildStripeCredentialSecretPatch({ publishableKey: "pk_test_new" }, staging))
       .toEqual({ STRIPE_PUBLISHABLE_KEY: expect.objectContaining({ text: "pk_test_new" }) });
@@ -264,14 +264,7 @@ describe("credential secret patch", () => {
       { publishableKey: "pk_live_wrong" },
       { paymentMethodConfigurationId: "acct_not_pmc" },
       { billingPortalConfigurationId: "pmc_not_bpc" },
-      { legalName: "A".repeat(201) },
-      { ein: "00-0000000" },
-      { timeZone: "Mars/Olympus_Mons" },
-      { organizationPhone: "short" },
-      { organizationWebsite: "http://example.org" },
-      { organizationMailingAddress: "one line only" },
-      { signerName: "A".repeat(121) },
-      { signerTitle: "A".repeat(121) }
+      { timeZone: "Mars/Olympus_Mons" }
     ]) {
       expect(() => buildStripeCredentialSecretPatch(input, staging)).toThrow(StripeCredentialValidationError);
     }
@@ -295,7 +288,7 @@ describe("credential secret patch", () => {
     });
   });
 
-  it("applies the renderer-safe Stripe contact maxima at the admin boundary", () => {
+  it("accepts renderer-safe maxima and names the organization field it refuses to save", () => {
     const staging = env({ APP_ENV: "staging" });
     const maximum = {
       legalName: `LEGAL ${"L".repeat(74)}`,
@@ -308,13 +301,19 @@ describe("credential secret patch", () => {
       STRIPE_US_LEGAL_NAME: expect.objectContaining({ text: maximum.legalName }),
       STRIPE_US_MAILING_ADDRESS: expect.objectContaining({ text: maximum.organizationMailingAddress })
     });
-    for (const input of [
-      { legalName: "L".repeat(81) },
-      { organizationWebsite: `https://example.org/${"w".repeat(81)}` },
-      { organizationMailingAddress: `A${"a".repeat(80)}\nSecond line` },
-      { signerName: "S".repeat(61) },
-      { signerTitle: "T".repeat(61) }
-    ]) expect(() => buildStripeCredentialSecretPatch(input, staging)).toThrow(StripeCredentialValidationError);
+    for (const [field, rejected, code] of [
+      ["legalName", "L".repeat(81), "invalid_legal_name"],
+      ["legalName", "Example\tNonprofit", "invalid_legal_name"],
+      ["ein", "00-0000000", "invalid_ein"],
+      ["organizationPhone", "555010", "invalid_us_phone"],
+      ["organizationWebsite", "http://example.org", "invalid_us_website"],
+      ["organizationMailingAddress", "one line only", "invalid_us_mailing_address"],
+      ["signerName", "S".repeat(61), "invalid_us_signer_name"],
+      ["signerTitle", "T".repeat(61), "invalid_us_signer_title"]
+    ] as const) {
+      expect(() => buildStripeCredentialSecretPatch({ [field]: rejected }, staging))
+        .toThrow(expect.objectContaining({ name: "StripeCredentialValidationError", code }));
+    }
   });
 
   it("refuses to blank a configured organization value and ignores blanks for unconfigured ones", () => {

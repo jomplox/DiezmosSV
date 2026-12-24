@@ -12,8 +12,8 @@ reviewed commit to the Cloudflare staging Worker for owner testing.
 Givebutter boundaries. Treat branding as a tri-state load instead of assuming the
 stock mark while public branding is unresolved; repair only absent legacy email
 template keys while retaining corruption fences; keep one stable loading surface
-for each external provider; normalize the configured FMCE legal name only at display
-boundaries; and retain Stripe webhook-driven Elim acknowledgments as the sole
+for each external provider; normalize the configured legal name only at display
+boundaries; and retain Stripe webhook-driven acknowledgments as the sole
 application email path. Stripe's own successful-payment email is controlled by an
 account-level Dashboard setting, so code and documentation can prove the application
 does not force a Stripe receipt, but the live Dashboard toggle remains a separate
@@ -49,9 +49,9 @@ Stripe Embedded Checkout, Vitest, Playwright, pdf-lib, Wrangler.
 - Preserve explicit provider choice and the current gift type, frequency, amount,
   Stripe request ID/session reuse, Givebutter fund mapping, and Wompi intent while
   refining loading presentation.
-- The exact FMCE display spelling is `Friends of Misión Cristiana Elim`. Preserve the
+- The exact display spelling is `Friends of Misión Ejemplo Norte`. Preserve the
   stored secret as canonical deployment data; normalize the known all-caps/unaccented
-  FMCE value at shared read/display boundaries without applying generic title casing
+  value at shared read/display boundaries without applying generic title casing
   to other organizations.
 - Keep the exact IRS identity, EIN, donor facts, receipt evidence, and one-page PDF
   contract intact. A PDF layout change must bump its renderer version and retain
@@ -205,7 +205,10 @@ Stripe Embedded Checkout, Vitest, Playwright, pdf-lib, Wrangler.
 
 ---
 
-## Task 4: Correct the FMCE legal-name display and U.S. receipt spacing
+## Task 4: Correct the legal-name display and U.S. receipt spacing
+
+> Superseded for the legal name: the display mapping was removed, and the stored
+> `STRIPE_US_LEGAL_NAME` is now printed as written.
 
 **Files:**
 
@@ -222,9 +225,9 @@ Stripe Embedded Checkout, Vitest, Playwright, pdf-lib, Wrangler.
 
 **Contract:**
 
-- The known configured variants `FRIENDS OF MISION CRISTIANA ELIM` and
-  `FRIENDS OF MISIÓN CRISTIANA ELIM` display exactly as
-  `Friends of Misión Cristiana Elim` in owner-visible configuration, immediate email,
+- The known configured variants `FRIENDS OF MISION EJEMPLO NORTE` and
+  `FRIENDS OF MISIÓN EJEMPLO NORTE` display exactly as
+  `Friends of Misión Ejemplo Norte` in owner-visible configuration, immediate email,
   immediate/refund PDF, and any annual evidence/output that displays the legal name.
 - Do not apply generic title casing: unrelated legal names, punctuation, suffixes, and
   accents pass through unchanged. Do not silently rewrite the stored Cloudflare secret.
@@ -239,7 +242,7 @@ Stripe Embedded Checkout, Vitest, Playwright, pdf-lib, Wrangler.
 
 **Steps:**
 
-- [ ] Add pure normalization tests for both FMCE variants and non-FMCE controls; add an
+- [ ] Add pure normalization tests for both variants and unrelated controls; add an
   owner-settings response test using the all-caps live-shaped value.
 - [ ] Add PDF draw-coordinate/glyph-bound assertions proving at least 12 points between
   legal copy and contact copy, plus centered/single-page/footer controls; render a preview
@@ -267,11 +270,11 @@ Stripe Embedded Checkout, Vitest, Playwright, pdf-lib, Wrangler.
 - One-time and monthly Checkout Session payload tests explicitly prove the application
   never sends `receipt_email`, including nested PaymentIntent, subscription, invoice,
   and customer fields that could force a provider receipt.
-- Documentation states that collecting `customer_details.email` for Elim's webhook
+- Documentation states that collecting `customer_details.email` for the organization's webhook
   acknowledgment is separate from Stripe's automatic email setting.
 - Documentation records the official production action: Dashboard → Settings →
   Business → Customer emails → Payments → disable `Successful payments`; verify with
-  one controlled donation that exactly one Elim-branded acknowledgment arrives.
+  one controlled donation that exactly one organization-branded acknowledgment arrives.
 - The runbook warns that this is an account-level live behavior change, cannot be
   accomplished per Checkout Session by omitting `receipt_email`, and must not be made
   during this production freeze. It also preserves required subscription service emails
