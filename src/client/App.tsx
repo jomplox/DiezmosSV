@@ -897,8 +897,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
 
   // Documentos and Fallos say why their list did not load, until it does.
   function reportListFailure(error: unknown) {
-    listFailure.current = failureText(error);
     handleApiFailure(error);
+    listFailure.current = failureText(error);
   }
 
   function dismissListFailure() {
@@ -1603,6 +1603,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       expireSession();
       return;
     }
+    listFailure.current = "";
     setToast(failureText(error));
   }
 

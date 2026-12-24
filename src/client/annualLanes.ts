@@ -81,7 +81,7 @@ export const UNITED_STATES_LANE: AnnualLane<StripeAnnualStatementPreviewDonor> =
         : result.skipped > 0
           // The Worker does not say which of these it was.
           ? `Constancia de EE. UU. ${result.year} de ${donorName} omitida: ya enviada, con otro envío en curso o sin confirmar, ` +
-            "o con un fallo anterior sin reintento. El correo pudo haber llegado. " +
+            "o con un fallo anterior sin reintento. El correo pudo haber llegado o no. " +
             "No la envíe por su cuenta; si el donante no la tiene, contacte a soporte."
           : `No se pudo enviar la constancia a ${donorName}.`,
   batchUnconfirmed:

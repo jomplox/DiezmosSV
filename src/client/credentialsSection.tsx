@@ -88,9 +88,9 @@ export function CredentialsSection({
   const [emailSender, setEmailSender] = useState<EmailSenderState | null>(null);
   const [emailSenderDraft, setEmailSenderDraft] = useState("");
   const [emailReplyToDraft, setEmailReplyToDraft] = useState("");
-  const [wompiNotifications, setWompiNotifications] = useState(NO_WOMPI_NOTIFICATIONS);
+  const [wompiNotifications, setWompiNotifications] = useState<WompiNotificationSettings | null>(null);
   const [wompiNotificationsDraft, setWompiNotificationsDraft] = useState(NO_WOMPI_NOTIFICATIONS);
-  const [alertEmail, setAlertEmail] = useState("");
+  const [alertEmail, setAlertEmail] = useState<string | null>(null);
   const [alertEmailDraft, setAlertEmailDraft] = useState("");
   const [credentialInput, setCredentialInput] = useState<CredentialFormInput>(emptyCredentialInput("test"));
   const loadOrder = useRef(createLoadOrder());
@@ -137,7 +137,7 @@ export function CredentialsSection({
   }
 
   async function load() {
-    const { land, fills, reportsFailure } = loadOrder.current.start();
+    const { land, fills, predatesSave, reportsFailure } = loadOrder.current.start();
     try {
       const [credentialResult, stripeRefresh, acknowledgmentResult, environmentResult, emailTemplateResult, emailSenderResult, wompiNotificationResult, alertEmailResult] = await Promise.all([
         request.json<{ credentials: CredentialStatus }>("/api/credentials"),
@@ -158,7 +158,15 @@ export function CredentialsSection({
       }
       setStripeAcknowledgmentReconciliation(acknowledgmentResult.acknowledgments);
       onEmissionEnvironment(environmentResult.emissionEnvironment);
-      setEmailTemplates(emailTemplateResult.emailTemplates);
+      setEmailTemplates((current) => ({
+        ...emailTemplateResult.emailTemplates,
+        templates: Object.fromEntries(
+          Object.entries(emailTemplateResult.emailTemplates.templates).map(([type, loaded]) => [
+            type,
+            predatesSave(`${type}.subject`) ? current?.templates[type] ?? loaded : loaded
+          ])
+        )
+      }));
       setEmailTemplateDraft((current) => Object.fromEntries(
         Object.entries(emailTemplateResult.emailTemplates.templates).map(([type, saved]) => [
           type,
@@ -168,11 +176,11 @@ export function CredentialsSection({
           }
         ])
       ));
-      setEmailSender(emailSenderResult.emailSender);
+      if (!predatesSave("senderName")) setEmailSender(emailSenderResult.emailSender);
       if (fills("senderName")) setEmailSenderDraft(emailSenderResult.emailSender.senderName);
       if (fills("replyToAddress")) setEmailReplyToDraft(emailSenderResult.emailSender.replyToAddress);
       const savedWompi = wompiNotificationResult.wompiNotifications;
-      setWompiNotifications(savedWompi);
+      if (!predatesSave("emailsNotificacion")) setWompiNotifications(savedWompi);
       setWompiNotificationsDraft((current) => ({
         emailsNotificacion: fills("emailsNotificacion") ? savedWompi.emailsNotificacion : current.emailsNotificacion,
         telefonosNotificacion: fills("telefonosNotificacion") ? savedWompi.telefonosNotificacion : current.telefonosNotificacion,
@@ -180,7 +188,7 @@ export function CredentialsSection({
           ? savedWompi.notificarTransaccionCliente
           : current.notificarTransaccionCliente
       }));
-      setAlertEmail(alertEmailResult.alertEmail);
+      if (!predatesSave("alertEmail")) setAlertEmail(alertEmailResult.alertEmail);
       if (fills("alertEmail")) setAlertEmailDraft(alertEmailResult.alertEmail);
     } catch (error) {
       if (reportsFailure()) onError(error);
@@ -427,6 +435,8 @@ export function CredentialsSection({
   }
 
   function applyEmailSender(sender: EmailSenderState) {
+    loadOrder.current.saved("senderName");
+    loadOrder.current.saved("replyToAddress");
     setEmailSender(sender);
     setEmailSenderDraft(sender.senderName);
     setEmailReplyToDraft(sender.replyToAddress);
@@ -438,6 +448,7 @@ export function CredentialsSection({
         method: "PUT",
         body: { alertEmail: alertEmailDraft.trim() }
       });
+      loadOrder.current.saved("alertEmail");
       setAlertEmail(result.alertEmail);
       setAlertEmailDraft(result.alertEmail);
       onNotice(result.alertEmail ? "Correos de alertas actualizados" : "Alertas operativas desactivadas");
@@ -457,6 +468,10 @@ export function CredentialsSection({
         method: "PUT",
         body: { scope, templates: submittedTemplates }
       });
+      for (const type of Object.keys(submittedTemplates)) {
+        loadOrder.current.saved(`${type}.subject`);
+        loadOrder.current.saved(`${type}.body`);
+      }
       setEmailTemplates(result.emailTemplates);
       setEmailTemplateDraft((current) => reconcileEmailTemplateDraft(
         current,
@@ -494,6 +509,7 @@ export function CredentialsSection({
           body: wompiNotificationsDraft
         }
       );
+      for (const field of Object.keys(NO_WOMPI_NOTIFICATIONS)) loadOrder.current.saved(field);
       setWompiNotifications(result.wompiNotifications);
       setWompiNotificationsDraft(result.wompiNotifications);
       onNotice("Notificaciones de Wompi actualizadas");
@@ -538,7 +554,9 @@ export function CredentialsSection({
       emailSender={emailSender}
       emailSenderDraft={emailSenderDraft}
       emailReplyToDraft={emailReplyToDraft}
+      wompiNotifications={wompiNotifications}
       wompiNotificationsDraft={wompiNotificationsDraft}
+      alertEmail={alertEmail}
       alertEmailDraft={alertEmailDraft}
       branding={branding}
       request={request}
@@ -583,14 +601,14 @@ export function CredentialsSection({
       onEmailSenderSubmit={updateEmailSender}
       onWompiNotificationsChange={(next) => {
         for (const field of Object.keys(next) as Array<keyof WompiNotificationSettings>) {
-          if (next[field] !== wompiNotificationsDraft[field]) loadOrder.current.edited(field, next[field] === wompiNotifications[field]);
+          if (next[field] !== wompiNotificationsDraft[field]) loadOrder.current.edited(field, next[field] === (wompiNotifications ?? NO_WOMPI_NOTIFICATIONS)[field]);
         }
         setWompiNotificationsDraft(next);
       }}
       onWompiNotificationsSubmit={updateWompiNotifications}
       onEmissionEnvironmentChange={updateEmissionEnvironment}
       onAlertEmailChange={(value) => {
-        loadOrder.current.edited("alertEmail", value === alertEmail);
+        loadOrder.current.edited("alertEmail", value === (alertEmail ?? ""));
         setAlertEmailDraft(value);
       }}
       onAlertEmailSubmit={updateAlertEmail}

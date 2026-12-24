@@ -1020,7 +1020,7 @@ laneTest("claims a recipient synchronously so two native clicks dispatch one sin
 test("says what became of a U.S. single send that did not go out", async ({ page }) => {
   const unconfirmed = "No se pudo confirmar el envío de la constancia de EE. UU. 2026 a Outcome donor: el correo pudo haber llegado. " +
     "No la envíe por su cuenta; contacte a soporte.";
-  const outcomes: Array<{ status?: number; answer: Record<string, unknown>; says: string }> = [
+  const outcomes: Array<{ status?: number; answer: Record<string, unknown> | "none" | "cut short"; says: string }> = [
     {
       answer: { sent: 0, review: 1 },
       says: "Constancia de EE. UU. 2026 de Outcome donor en revisión: no se pudo confirmar el envío y el correo pudo haber llegado. " +
@@ -1029,13 +1029,15 @@ test("says what became of a U.S. single send that did not go out", async ({ page
     {
       answer: { sent: 0, skipped: 1 },
       says: "Constancia de EE. UU. 2026 de Outcome donor omitida: ya enviada, con otro envío en curso o sin confirmar, " +
-        "o con un fallo anterior sin reintento. El correo pudo haber llegado. " +
+        "o con un fallo anterior sin reintento. El correo pudo haber llegado o no. " +
         "No la envíe por su cuenta; si el donante no la tiene, contacte a soporte."
     },
     { answer: { sent: 0, failed: 1 }, says: "No se pudo enviar la constancia a Outcome donor." },
     // The provider may have taken the e-mail before the Worker failed.
     { status: 500, answer: { error: "internal_error", message: "Ocurrió un error interno." }, says: unconfirmed },
     { status: 503, answer: {}, says: unconfirmed },
+    { answer: "none", says: unconfirmed },
+    { answer: "cut short", says: unconfirmed },
     // The Worker's own refusal comes before any e-mail.
     {
       status: 503,
@@ -1048,7 +1050,9 @@ test("says what became of a U.S. single send that did not go out", async ({ page
     const request = route.request();
     if (url.pathname === UNITED_STATES.sendPath && request.method() === "POST") {
       const { status, answer } = outcomes[sends++];
-      if (status) await fulfillJson(route, answer, status);
+      if (answer === "none") await route.abort();
+      else if (answer === "cut short") await route.fulfill({ contentType: "application/json", body: '{"mode":"single","se' });
+      else if (status) await fulfillJson(route, answer, status);
       else await fulfillJson(route, { ...UNITED_STATES.sendResult(2026), mode: "single", ...answer });
       return true;
     }
@@ -1063,6 +1067,8 @@ test("says what became of a U.S. single send that did not go out", async ({ page
   for (const { says } of outcomes) {
     await send.click();
     await expect(page.getByRole("status")).toHaveText(says);
+    await page.locator(".toast").click();
+    await expect(page.locator(".toast")).toHaveCount(0, { timeout: 1000 });
   }
 });
 

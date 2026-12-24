@@ -1147,8 +1147,9 @@ for (const section of ["Documentos", "Fallos"]) {
     failure = 0;
     await openView(page, "Auditoría");
     await expect(page.locator(".toast")).toHaveCount(0, { timeout: 2000 });
+    failure = 503;
     await openView(page, section);
-    await settleFrames(page);
+    await expect(page.locator(".toast")).toContainText("Documentos no disponible");
 
     failure = 401;
     await refresh.click();
@@ -1156,6 +1157,37 @@ for (const section of ["Documentos", "Fallos"]) {
     expect(runtimeErrors).toEqual([]);
   });
 }
+
+test("keeps another action's failure notice when a list that once failed with the same words loads", async ({ page }) => {
+  let failure = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    const list = url.pathname === "/api/documents";
+    if (!list && !url.pathname.endsWith("/pdf")) return false;
+    if (failure) await fulfillJson(route, { error: "Servicio no disponible" }, failure);
+    else await fulfillJson(route, { documents: [listedDocument(1)], hasMore: false, nextCursor: null, limit: 50 });
+    return true;
+  });
+  await openView(page, "Documentos");
+  await page.getByRole("table").locator("tbody tr").first().click();
+  await settleFrames(page);
+  const refresh = page.getByTitle("Actualizar", { exact: true });
+  const notice = page.locator(".toast");
+
+  failure = 503;
+  await refresh.click();
+  await expect(notice).toContainText("Servicio no disponible");
+  await notice.click();
+  await expect(notice).toHaveCount(0);
+
+  await page.getByRole("button", { name: "PDF", exact: true }).click();
+  await expect(notice).toContainText("Servicio no disponible");
+  failure = 0;
+  const loaded = page.waitForResponse((response) => response.url().includes("/api/documents?"));
+  await refresh.click();
+  expect((await loaded).status()).toBe(200);
+  await settleFrames(page);
+  await expect(notice).toBeVisible();
+});
 
 for (const { name, act } of [
   { name: "a newer list has loaded", act: (page: Page) => page.getByTitle("Actualizar", { exact: true }).click() },
@@ -2052,8 +2084,10 @@ for (const moment of ["the first load", "a reload"]) {
       }
       await expect.poll(() => reads).toBe(heldRead);
       await emails.fill("nuevo@example.org");
+      await phones.fill("7");
+      await phones.fill(heldRead === 2 ? "70000001" : "");
       release();
-      // What the owner has not touched takes the saved value.
+      // What the owner has not touched, or put back, takes the saved value.
       await expect(phones).toHaveValue(`7000000${heldRead}`);
       await expect(emails).toHaveValue("nuevo@example.org");
       // A load asked for after the edit still fills every field.
@@ -2159,6 +2193,195 @@ test("fills a Configuración field put back to its saved value while a reload wa
   } finally {
     release();
   }
+});
+
+const SETTINGS_SAVES = [
+  {
+    open: /^Correo/,
+    path: "/api/settings/email-sender",
+    save: "Guardar remitente",
+    fields: [
+      { label: "Nombre visible del remitente", old: "Remitente viejo", saved: "Remitente nuevo" },
+      { label: "Correo para recibir respuestas (Reply-To)", old: "viejo@example.org", saved: "nuevo@example.org" }
+    ]
+  },
+  {
+    open: /^Correo/,
+    path: "/api/settings/alert-email",
+    save: "Guardar correos de alertas",
+    fields: [{ label: "Correos para avisos operativos", old: "avisos-viejos@example.org", saved: "avisos-nuevos@example.org" }]
+  },
+  {
+    open: /^Plantillas/,
+    path: "/api/settings/email-templates",
+    save: "Guardar plantillas de El Salvador",
+    fields: [
+      { label: "Asunto — Envío de comprobante", old: "Asunto viejo", saved: "Asunto nuevo" },
+      { label: "Cuerpo del correo — Envío de comprobante", old: "Cuerpo viejo", saved: "Cuerpo nuevo" }
+    ]
+  },
+  {
+    open: /^Wompi/,
+    path: "/api/settings/wompi-notifications",
+    save: "Guardar notificaciones de Wompi",
+    fields: [
+      { label: "Correos para notificaciones exitosas de Wompi", old: "wompi-viejo@example.org", saved: "wompi-nuevo@example.org" },
+      { label: "Celulares para SMS exitosos de Wompi", old: "70000001", saved: "79999999" },
+      { label: "Enviar también el correo de Wompi al donante", old: false, saved: true }
+    ]
+  }
+];
+
+// The settings that the Worker stores and answers, starting from the `old` values above.
+function storedSettings() {
+  const emailSender = { senderName: "Remitente viejo", senderAddress: "envios@example.org", replyToAddress: "viejo@example.org" };
+  const wompiNotifications = {
+    emailsNotificacion: "wompi-viejo@example.org", telefonosNotificacion: "70000001", notificarTransaccionCliente: false
+  };
+  const alerts = { alertEmail: "avisos-viejos@example.org" };
+  const templates: Record<string, unknown> = { dteReceipt: { subject: "Asunto viejo", body: "Cuerpo viejo" } };
+  const answers: Record<string, () => unknown> = {
+    "/api/settings/email-sender": () => ({ emailSender }),
+    "/api/settings/wompi-notifications": () => ({ wompiNotifications }),
+    "/api/settings/alert-email": () => alerts,
+    "/api/settings/email-templates": () => ({
+      emailTemplates: {
+        definitions: [{
+          type: "dteReceipt", scope: "SV_CDE", label: "Envío de comprobante", description: "Correo con el CDE.",
+          defaultSubject: "Comprobante", defaultBody: "Cuerpo", placeholders: []
+        }],
+        placeholders: [],
+        templates
+      }
+    })
+  };
+  const targets: Record<string, object> = {
+    "/api/settings/email-sender": emailSender,
+    "/api/settings/wompi-notifications": wompiNotifications,
+    "/api/settings/alert-email": alerts
+  };
+  return {
+    has: (path: string) => path in answers,
+    answer: (path: string) => structuredClone(answers[path]()),
+    save(path: string, body: Record<string, unknown>) {
+      Object.assign(targets[path] ?? templates, targets[path] ? body : body.templates);
+    }
+  };
+}
+
+// One of these fields is a checkbox, and the template body is an editable element.
+const setting = (page: Page, label: string) => page.getByLabel(label).evaluate((element) => {
+  const input = element as HTMLInputElement;
+  return input.type === "checkbox" ? input.checked : input.value ?? element.textContent;
+});
+const changeSetting = (page: Page, label: string, value: string | boolean) =>
+  typeof value === "boolean" ? page.getByLabel(label).setChecked(value) : page.getByLabel(label).fill(value);
+
+for (const { path, open, save, fields } of SETTINGS_SAVES) {
+  for (const away of [false, true]) {
+    test(`keeps what "${save}" stored when a load asked for before it answers later${away ? ", after leaving and coming back" : ""}`, async ({ page }) => {
+      let stored = storedSettings();
+      let hold = false;
+      let held = 0;
+      let release = () => {};
+      let late = new Promise<void>((resolve) => { release = resolve; });
+      await installOwnerAdmin(page, async (route, url) => {
+        if (!stored.has(url.pathname)) return false;
+        const request = route.request();
+        if (request.method() !== "GET") stored.save(url.pathname, request.postDataJSON() as Record<string, unknown>);
+        // Read before the save, answered after it.
+        const answer = stored.answer(url.pathname);
+        if (request.method() === "GET" && hold) {
+          held += 1;
+          await late;
+        }
+        await fulfillJson(route, answer);
+        return true;
+      });
+      const changeAndRestore = async () => {
+        for (const { label, saved } of fields) {
+          await changeSetting(page, label, typeof saved === "boolean" ? !saved : `${saved}9`);
+          await changeSetting(page, label, saved);
+        }
+      };
+      const type = async () => { for (const { label, saved } of fields) await changeSetting(page, label, saved); };
+      try {
+        await openView(page, "Configuración");
+        await openSettings(page, open);
+        for (const { label, old } of fields) await expect.poll(() => setting(page, label)).toBe(old);
+        if (away) {
+          await type();
+          await openView(page, "Analítica");
+          hold = true;
+          await openView(page, "Configuración");
+          await openSettings(page, open);
+        } else {
+          hold = true;
+          await page.getByTitle("Actualizar", { exact: true }).click();
+          await expect.poll(() => held).toBe(4);
+          await type();
+        }
+        await expect.poll(() => held).toBe(4);
+        const button = page.getByRole("button", { name: save });
+        await button.click();
+        await expect(page.locator(".toast")).toBeVisible();
+        await expect(button).toBeEnabled();
+        await changeAndRestore();
+        const answered = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+        release();
+        await (await answered).finished();
+        await settleFrames(page);
+        for (const { label, saved } of fields) expect(await setting(page, label)).toBe(saved);
+
+        // Then another owner stores the first values again. The fields hold what was saved here,
+        // so a load asked for after the save does fill them.
+        stored = storedSettings();
+        held = 0;
+        late = new Promise<void>((resolve) => { release = resolve; });
+        await page.getByTitle("Actualizar", { exact: true }).click();
+        await expect.poll(() => held).toBe(4);
+        await changeAndRestore();
+        release();
+        for (const { label, old } of fields) await expect.poll(() => setting(page, label)).toBe(old);
+      } finally {
+        release();
+      }
+    });
+  }
+}
+
+test("does not let the owner save Wompi notices or alert addresses that never loaded", async ({ page }) => {
+  let failing = true;
+  const saves: string[] = [];
+  const stored = storedSettings();
+  await installOwnerAdmin(page, async (route, url) => {
+    if (route.request().method() !== "GET") saves.push(url.pathname);
+    // Any one of the requests is enough to lose the whole load.
+    if (url.pathname === "/api/credentials" && failing) {
+      await fulfillJson(route, { error: "Configuración no disponible" }, 503);
+      return true;
+    }
+    if (!stored.has(url.pathname)) return false;
+    await fulfillJson(route, stored.answer(url.pathname));
+    return true;
+  });
+  const saveWompi = page.getByRole("button", { name: "Guardar notificaciones de Wompi" });
+  const saveAlerts = page.getByRole("button", { name: "Guardar correos de alertas" });
+  await openView(page, "Configuración");
+  await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+  await openSettings(page, /^Correo/);
+  await expect(saveAlerts).toBeDisabled();
+  await openSettings(page, /^Wompi/);
+  await page.getByLabel("Correos para notificaciones exitosas de Wompi").fill("wompi-nuevo@example.org");
+  await expect(saveWompi).toBeDisabled();
+  expect(saves).toEqual([]);
+
+  failing = false;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect(page.getByLabel("Celulares para SMS exitosos de Wompi")).toHaveValue("70000001");
+  await expect(saveWompi).toBeEnabled();
+  await openSettings(page, /^Correo/);
+  await expect(saveAlerts).toBeEnabled();
 });
 
 test("keeps the newer settings when an older load answers after it", async ({ page }) => {
@@ -3272,6 +3495,38 @@ test("keeps the donors on screen when another page of Donantes fails, and asks f
   await page.getByRole("button", { name: "Actualizar" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(rows).toHaveCount(0);
+});
+
+test("does not leave donors of one environment under the other", async ({ page }) => {
+  let releaseEnvironment = () => {};
+  const changed = new Promise<void>((resolve) => { releaseEnvironment = resolve; });
+  let environmentReads = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/emission-environment") {
+      // Another owner changed it since this one signed in.
+      environmentReads += 1;
+      const environment = environmentReads === 1 ? "00" : "01";
+      if (environment === "01") await changed;
+      await fulfillJson(route, {
+        emissionEnvironment: { environment, source: "setting", appEnv: "local", locked: false, allowedEnvironments: ["00", "01"] }
+      });
+      return true;
+    }
+    if (url.pathname !== "/api/donors") return false;
+    if (url.searchParams.get("environment") === "01") await fulfillJson(route, { error: "Donantes no disponible" }, 503);
+    else await fulfillJson(route, { donors: [explorerDonor(1)], total: 1, limit: 25, offset: 0, hasMore: false });
+    return true;
+  });
+  try {
+    await openView(page, "Donantes");
+    const rows = page.getByRole("table", { name: "Donantes" }).locator("tbody tr");
+    await expect(rows).toHaveCount(1);
+    releaseEnvironment();
+    await expect(page.getByRole("alert")).toContainText("No se pudieron cargar los donantes");
+    await expect(rows).toHaveCount(0);
+  } finally {
+    releaseEnvironment();
+  }
 });
 
 test("fits the Donantes table beside the open detail panel", async ({ page }) => {
