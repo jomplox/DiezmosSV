@@ -75,6 +75,8 @@ const CHALLENGED = {
 
 const CREDENTIAL_READ = "FROM users WHERE email = ?";
 const SESSION_INSERT = "INSERT INTO sessions";
+const GUESS_CLAIM = "RETURNING key_hash";
+const GUESS_REMOVAL = "DELETE FROM login_rate_limits WHERE key_hash";
 
 const stored = hashForStorage(PASSWORD, { enforcePolicy: false });
 
@@ -133,6 +135,11 @@ async function post(path: string, body: unknown, headers: Record<string, string 
 
 function signIn(credentials: { email?: unknown; password?: unknown } = {}, ip: string | null = IP) {
   return post("/api/auth/login", { email: EMAIL, password: PASSWORD, ...credentials }, { "CF-Connecting-IP": ip });
+}
+
+/** The scheduled cleanup, as it runs every 15 minutes. */
+function sweep() {
+  return worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, runtime());
 }
 
 function enterCode(challenge: Record<string, unknown>, code: string) {
@@ -658,7 +665,7 @@ describe("a fault part-way through", () => {
 
   it.each<[string, StatementMatch, { priorFailures: number; challenges: number }]>([
     ["the account", CREDENTIAL_READ, { priorFailures: 0, challenges: 0 }],
-    ["the return of a right password's claim", "DELETE FROM login_rate_limits WHERE key_hash", { priorFailures: 0, challenges: 0 }],
+    ["the return of a right password's claim", GUESS_REMOVAL, { priorFailures: 0, challenges: 0 }],
     ["the session", SESSION_INSERT, { priorFailures: 0, challenges: 0 }],
     ["the issuance budget", issuanceClaim, { priorFailures: 5, challenges: 0 }],
     ["the challenge", "INSERT INTO login_step_up_challenges", { priorFailures: 5, challenges: 0 }],
@@ -713,14 +720,19 @@ describe("a fault part-way through", () => {
     expect(challenges()).toEqual([expect.objectContaining({ invalidated_at: invalidatedAt })]);
   });
 
-  it("answers 500 rather than refuse a password whose failure it could not count", async () => {
-    d1.failOn(auditInsert("LOGIN_FAILED"));
+  it.each<[string, StatementMatch]>([
+    ["record the failure", auditInsert("LOGIN_FAILED")],
+    ["remove its claim", GUESS_REMOVAL]
+  ])("answers 500 rather than refuse a wrong password when it cannot %s, and counts it once", async (_label, match) => {
+    d1.failOn(match);
 
     expect(await signIn({ password: WRONG })).toEqual(INTERNAL_ERROR);
 
-    expect(audits()).toEqual([]);
     // No row says so, but the guess was made and still counts.
-    seedFailures(4, { ip: IP });
+    expect(audits()).toEqual([]);
+    seedFailures(3, { ip: IP });
+    expect(await signIn()).toEqual(SIGNED_IN);
+    seedFailures(1, { ip: IP });
     expect(await signIn()).toEqual(THROTTLED);
   });
 
@@ -806,6 +818,18 @@ describe("sign-ins that race", () => {
     expect(answers).toEqual(Array(guesses).fill(REFUSED));
   });
 
+  it("lets no failure land between the account's count and the claim", async () => {
+    d1.pauseBefore(GUESS_CLAIM, async () => {
+      for (let guess = 1; guess <= 5; guess += 1) {
+        expect(await signIn({ password: WRONG }, `192.0.2.${guess}`)).toEqual(REFUSED);
+      }
+    });
+
+    expect(await signIn()).toEqual(CHALLENGED);
+
+    expect(sessions()).toEqual([]);
+  });
+
   it("keeps guesses at one account out of another's count", async () => {
     const { during } = await whileInFlight(
       Array(5).fill(() => signIn({ email: "someone-else@example.org", password: WRONG })),
@@ -843,12 +867,14 @@ describe("sign-ins that race", () => {
       actor_type: "USER", actor_id: "user_operator", actor_ip: "192.0.2.18"
     })]);
 
+    vi.setSystemTime("2026-07-04T12:14:59.999Z");
+    await sweep();
     vi.setSystemTime(WINDOW_END);
     expect(await signIn()).toEqual(THROTTLED);
     vi.setSystemTime("2026-07-04T12:15:00.001Z");
     expect((await signIn()).status).toBe(200);
 
-    await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, runtime());
+    await sweep();
     expect(budgets().map((row) => row.key_hash)).toEqual([await digest(IP)]);
   });
 
@@ -961,7 +987,7 @@ describe("scheduled cleanup", () => {
     await challenged();
     const [, live] = challenges();
 
-    await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, runtime());
+    await sweep();
 
     expect(challenges()).toEqual([live]);
     expect(budgets().map((row) => row.key_hash)).toEqual([await digest(ISSUANCE_KEY), await digest(IP)]);
