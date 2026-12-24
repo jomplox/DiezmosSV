@@ -155,7 +155,6 @@ import {
   listOwedInvalidationNotices as listOwedInvalidationNoticesRepository,
   markEmailDeliveryDispatchStarted as markEmailDeliveryDispatchStartedRepository,
   markOperationalAlertDispatchStarted as markOperationalAlertDispatchStartedRepository,
-  recordEmailDelivery as recordEmailDeliveryRepository,
   type EmailDeliveryOutcomeClass,
   type ManualEmailDeliveryClaim,
   type OperationalAlertDeliveryClaim,
@@ -1626,22 +1625,6 @@ export class Repository {
 
   async listDteEventsByType(eventType: "INVALIDACION" | "CONTINGENCIA", limit = 20): Promise<Array<Record<string, unknown>>> {
     return listDteEventsByTypeRepository(this.db, eventType, limit);
-  }
-
-  async recordEmailDelivery(input: {
-    documentId: string;
-    toEmail: string;
-    status: "SENT" | "FAILED";
-    providerResponse?: unknown;
-    emailType?: string | null;
-    documentStatusAtSend?: string | null;
-    templateVersion?: string | null;
-    pdfRendererVersion?: string | null;
-    pdfSha256?: string | null;
-    dteJsonSha256?: string | null;
-    providerDeliveryId?: string | null;
-  }): Promise<void> {
-    return recordEmailDeliveryRepository(this.db, input);
   }
 
   // Claim one receipt type before contacting the external provider. A current
