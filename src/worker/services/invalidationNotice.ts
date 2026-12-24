@@ -83,9 +83,6 @@ async function settle(
     await alertPerson(env, repo, document, incidentId, owed.outcome_class ?? "UNKNOWN");
     return;
   }
-  if (!document.donor_email) {
-    return;
-  }
   type Unfinished = { id: string; claimToken: string };
   const close = (claim: Unfinished, outcomeClass: "UNKNOWN" | "NOT_SENT", failureCode: string, retrySafe: boolean) =>
     repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
@@ -102,9 +99,24 @@ async function settle(
     await leaveToPerson(env, repo, document, actor, claim.id, outcomeClass, failureCode);
   };
 
-  if (owed.status === "PENDING" && owed.provider_dispatch_started_at) {
+  const pending = owed.status === "PENDING" ? { id: owed.id, claimToken: owed.claim_token } : null;
+  if (pending && owed.provider_dispatch_started_at) {
     // It was handed to the provider and nobody recorded the answer. It may have arrived.
-    await giveUp({ id: owed.id, claimToken: owed.claim_token }, "UNKNOWN", "EMAIL_RESULT_NOT_RECORDED");
+    if (owed.already_sent) {
+      // The donor was told, so nobody needs to act.
+      await close(pending, "UNKNOWN", "EMAIL_RESULT_NOT_RECORDED", false);
+    } else {
+      await giveUp(pending, "UNKNOWN", "EMAIL_RESULT_NOT_RECORDED");
+    }
+    return;
+  }
+  // An operator's resend that stopped before the provider, and that this job may not send.
+  // Left pending it would refuse every later resend.
+  const release = async () => {
+    if (pending) await close(pending, "NOT_SENT", "EMAIL_PRE_DISPATCH_FAILED", true);
+  };
+  if (owed.already_sent || !document.donor_email) {
+    await release();
     return;
   }
   const claim = await repo.claimEmailDelivery({
@@ -114,11 +126,7 @@ async function settle(
     documentStatusAtSend: document.status
   });
   if (!claim) {
-    if (owed.status === "PENDING") {
-      // An operator's resend that stopped before the provider, after a notice that waits for a
-      // person. Left pending it would refuse every later resend.
-      await close({ id: owed.id, claimToken: owed.claim_token }, "NOT_SENT", "EMAIL_PRE_DISPATCH_FAILED", true);
-    }
+    await release();
     return;
   }
   if (Date.parse(owed.created_at) < Date.now() - RETRY_WINDOW_MS) {

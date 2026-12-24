@@ -532,6 +532,8 @@ export interface OwedInvalidationNotice {
   created_at: string;
   /** How many of its alerts ended without proof that they were or were not sent. */
   unconfirmed_alerts: number;
+  /** Another notice of the same CDE is on record as sent, so this one must not be. */
+  already_sent: 0 | 1;
 }
 
 /**
@@ -541,8 +543,10 @@ export interface OwedInvalidationNotice {
  * sent, or once the provider was called and the answer was never recorded; any other is due
  * again after an hour, or after a day when it may have arrived and the notice has waited for
  * longer than that. A notice without a claim token is older than the job and is not its
- * business; one that is on record as sent, by anyone, is done; and one proven not sent is not
- * retried once another of the same CDE waits for a person, who then decides for both.
+ * business. Once one is on record as sent, by anyone, another is listed only while it is
+ * pending, to be closed: left so, it would refuse every resend. One proven not sent is not
+ * retried without an address, or once another of the same CDE waits for a person, who then
+ * decides for both.
  */
 export async function listOwedInvalidationNotices(
   db: D1Database,
@@ -554,23 +558,32 @@ export async function listOwedInvalidationNotices(
   const alertsOfNotice = `operational_alert_deliveries AS alert
              WHERE alert.kind = 'EMAIL_FAILED' AND alert.entity_type = 'dte_document'
                AND substr(alert.incident_id, 1, length(owed.id)) = owed.id`;
+  const alreadySent = `EXISTS (
+            SELECT 1 FROM email_deliveries AS sent
+             WHERE sent.document_id = owed.document_id
+               AND sent.email_type = 'dteInvalidation' AND sent.status = 'SENT'
+          )`;
   const rows = await db
     .prepare(
       `SELECT id, document_id, status, retry_safe, outcome_class, claim_token,
               provider_dispatch_started_at, created_at,
               (SELECT COUNT(DISTINCT alert.incident_id) FROM ${alertsOfNotice}
-                  AND alert.status = 'FAILED' AND alert.retry_safe = 0) AS unconfirmed_alerts
+                  AND alert.status = 'FAILED' AND alert.retry_safe = 0) AS unconfirmed_alerts,
+              ${alreadySent} AS already_sent
          FROM email_deliveries AS owed
         WHERE email_type = 'dteInvalidation'
           AND claim_token IS NOT NULL
           AND (
             (status = 'PENDING' AND claim_attempted_at < ?)
-            OR (status = 'FAILED' AND retry_safe = 1 AND NOT EXISTS (
+            OR (status = 'FAILED' AND retry_safe = 1 AND NOT ${alreadySent} AND EXISTS (
+              SELECT 1 FROM dte_documents AS cde
+               WHERE cde.id = owed.document_id AND cde.donor_email <> ''
+            ) AND NOT EXISTS (
               SELECT 1 FROM email_deliveries AS closed
                WHERE closed.document_id = owed.document_id AND closed.email_type = 'dteInvalidation'
                  AND closed.status = 'FAILED' AND closed.retry_safe = 0
             ))
-            OR (? AND status = 'FAILED' AND retry_safe = 0 AND NOT EXISTS (
+            OR (? AND status = 'FAILED' AND retry_safe = 0 AND NOT ${alreadySent} AND NOT EXISTS (
               SELECT 1 FROM ${alertsOfNotice}
                  AND (
                    alert.status = 'SENT'
@@ -582,11 +595,6 @@ export async function listOwedInvalidationNotices(
                    )
                  )
             ))
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM email_deliveries AS sent
-             WHERE sent.document_id = owed.document_id
-               AND sent.email_type = 'dteInvalidation' AND sent.status = 'SENT'
           )
         ORDER BY MAX(
                    claim_attempted_at,
