@@ -838,6 +838,12 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
   } catch (error) {
     logWorkerError(env, "certificate_expiry_check_failed", error);
   }
+  // Last: it sends one e-mail per CDE, and a mail provider that never answers holds up what follows.
+  try {
+    await pipeline.alertOnOldTransmissionClaims();
+  } catch (error) {
+    logWorkerError(env, "transmission_claim_alert_sweep_failed", error);
+  }
 }
 
 async function handleDeadLetterBatch(batch: MessageBatch<IssuanceMessage>, env: Env): Promise<void> {

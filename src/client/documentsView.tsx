@@ -43,6 +43,7 @@ import {
   type FiscalCorrectionTarget,
   formatDateTime,
   isCorrectionReconciliationDocument,
+  isTransmissionReconciliationDocument,
   receiptEmailFailureGuidance,
   shortCode,
   StatusPill,
@@ -249,6 +250,9 @@ export function DocumentTable({
                   )}
                   {showCorrectionAttention && isCorrectionReconciliationDocument(document) && (
                     <span className="receipt-email-failure">Corrección por conciliar</span>
+                  )}
+                  {showCorrectionAttention && isTransmissionReconciliationDocument(document) && (
+                    <span className="receipt-email-failure">Resultado por conciliar</span>
                   )}
                 </span>
               </td>

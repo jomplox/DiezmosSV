@@ -249,6 +249,7 @@ import {
   listAcceptedWompiDocumentsMissingFinalization as listAcceptedWompiDocumentsMissingFinalizationRepository,
   listDeferredTransmissionDocuments as listDeferredTransmissionDocumentsRepository,
   listDteDocuments as listDteDocumentsRepository,
+  listOldTransmissionClaims as listOldTransmissionClaimsRepository,
   listPendingPostAcceptFinalizations as listPendingPostAcceptFinalizationsRepository,
   markDocumentFailed as markDocumentFailedRepository,
   markDocumentPostAcceptEmailDispatchStarted as markDocumentPostAcceptEmailDispatchStartedRepository,
@@ -265,7 +266,8 @@ import {
   updateDocumentDonorEmail as updateDocumentDonorEmailRepository,
   updateDocumentSigned as updateDocumentSignedRepository,
   type DteDocumentHost,
-  type DteDocumentListPage
+  type DteDocumentListPage,
+  type OldTransmissionClaim
 } from "./repository/dteDocuments";
 
 import {
@@ -1483,6 +1485,10 @@ export class Repository {
 
   async listDeferredTransmissionDocuments(limit = 100): Promise<DteDocumentRecord[]> {
     return listDeferredTransmissionDocumentsRepository(this.db, limit);
+  }
+
+  async listOldTransmissionClaims(environment: Ambiente): Promise<OldTransmissionClaim[]> {
+    return listOldTransmissionClaimsRepository(this.db, environment);
   }
 
   async listAcceptedWompiDocumentsMissingFinalization(limit = 100): Promise<DteDocumentRecord[]> {
