@@ -39,6 +39,7 @@ import {
 import { AccountStateGuard, StaleAccountStateError } from "./accountState";
 import { createAdminRequest, isApiError, isSessionExpired, type JsonRequestOptions } from "./adminRequest";
 import { applyBranding, brandingDonorLogoSrc, brandingLogoSrc, CLIENT_BRANDING_DEFAULTS, parseBrandingResponse, type Branding } from "./branding";
+import { createLoadOrder } from "./loadOrder";
 import { createLatestRequestGate, filterPreCdeFailures } from "./preCdeFailures";
 import { defaultInvalidationForm, invalidationFormValidationMessage, invalidationRequestBody, type InvalidationFormInput } from "./invalidationForm";
 import { passwordResetConfirmValidationMessage } from "./passwordReset";
@@ -132,6 +133,10 @@ const TOAST_DISMISS_MS = 6000;
 
 // The requests made before anyone has signed in.
 const signedOutRequest = createAdminRequest("");
+
+function failureText(error: unknown): string {
+  return userFacingErrorMessage(error instanceof Error ? error.message : String(error));
+}
 
 interface RunActionControl {
   isOwner: () => boolean;
@@ -343,6 +348,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [documentsHasMore, setDocumentsHasMore] = useState(false);
   const [documentsLoadingMore, setDocumentsLoadingMore] = useState(false);
   const [toast, setToast] = useState("");
+  const listLoads = useRef(createLoadOrder());
+  const listFailure = useRef("");
   const [authNotice, setAuthNotice] = useState("");
   const [authBootstrapStatus, setAuthBootstrapStatus] = useState<AuthBootstrapStatus | null>(null);
   const [busy, setBusy] = useState("");
@@ -799,8 +806,10 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       retryUsed
     };
     const control = automaticRefreshControl(token);
+    const { reportsFailure } = listLoads.current.start();
     void refresh(control)
       .then(() => {
+        if (reportsFailure()) dismissListFailure();
         const currentFlight = automaticRefreshFlightRef.current;
         if (!currentFlight || currentFlight.token !== token) {
           return;
@@ -817,7 +826,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           return;
         }
         const shouldRetry = currentFlight.followerQueued && !currentFlight.retryUsed;
-        handleApiFailure(error);
+        if (reportsFailure()) reportListFailure(error);
         if (automaticRefreshFlightRef.current?.token !== token) {
           return;
         }
@@ -886,13 +895,36 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setUserSettings(emptyUserSettings());
   }
 
+  // Documentos and Fallos say why their list did not load, until it does.
+  function reportListFailure(error: unknown) {
+    handleApiFailure(error);
+    listFailure.current = failureText(error);
+  }
+
+  function dismissListFailure() {
+    const shown = listFailure.current;
+    setToast((current) => (current === shown ? "" : current));
+  }
+
+  async function reloadDocuments() {
+    const { reportsFailure } = listLoads.current.start();
+    try {
+      await refresh();
+      if (reportsFailure()) dismissListFailure();
+    } catch (error) {
+      if (reportsFailure()) reportListFailure(error);
+    }
+  }
+
   async function loadMoreDocuments() {
     if (!documentNextCursor || documentsLoadingMore) return;
+    const { reportsFailure } = listLoads.current.follow();
     setDocumentsLoadingMore(true);
     try {
       await fetchDocumentPage({ append: true, cursor: documentNextCursor });
+      if (reportsFailure()) dismissListFailure();
     } catch (error) {
-      handleApiFailure(error);
+      if (reportsFailure()) reportListFailure(error);
     } finally {
       setDocumentsLoadingMore(false);
     }
@@ -1571,7 +1603,8 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       expireSession();
       return;
     }
-    setToast(userFacingErrorMessage(error instanceof Error ? error.message : String(error)));
+    listFailure.current = "";
+    setToast(failureText(error));
   }
 
   function expireSession() {
@@ -1715,7 +1748,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
                     <option value="INVALIDATED">Invalidados</option>
                   </select>
                 )}
-                <button className="icon-button" onClick={() => void refresh().catch(handleApiFailure)} title="Actualizar">
+                <button className="icon-button" onClick={() => void reloadDocuments()} title="Actualizar">
                   <RefreshCw size={17} />
                 </button>
               </div>

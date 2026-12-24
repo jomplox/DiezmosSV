@@ -25,6 +25,10 @@ export interface AnnualLane<Donor> {
   donorQuestion(year: number, donorName: string): string;
   batchSent(result: AnnualSendResult): string;
   donorSent(result: AnnualSendResult, donorName: string): string;
+  // What to say when the Worker did not say how a send ended, so that e-mails may have left.
+  // Without them the failure shows as it came.
+  batchUnconfirmed?: string;
+  donorUnconfirmed?(year: string, donorName: string): string;
   batchesOver: string;
   batchesRestarted: string;
 }
@@ -64,18 +68,28 @@ export const UNITED_STATES_LANE: AnnualLane<StripeAnnualStatementPreviewDonor> =
   donorQuestion: (year, donorName) =>
     `Se enviará la constancia de EE. UU. del año ${year} a ${donorName}. ¿Desea continuar?`,
   batchSent: (result) =>
-    `Constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión.`,
+    `Constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión.` +
+    (result.review > 0
+      ? " Los correos en revisión pudieron haber llegado: no los envíe por su cuenta; contacte a soporte."
+      : ""),
   donorSent: (result, donorName) =>
     result.sent > 0
       ? `Constancia de EE. UU. ${result.year} enviada a ${donorName}.`
       : result.review > 0
-        ? `Constancia de EE. UU. ${result.year} de ${donorName} en revisión: no se pudo confirmar el envío. ` +
-          "No se volverá a enviar hasta que una persona lo resuelva."
+        ? `Constancia de EE. UU. ${result.year} de ${donorName} en revisión: no se pudo confirmar el envío y el correo pudo haber llegado. ` +
+          "No la envíe por su cuenta; contacte a soporte."
         : result.skipped > 0
           // The Worker does not say which of these it was.
           ? `Constancia de EE. UU. ${result.year} de ${donorName} omitida: ya enviada, con otro envío en curso o sin confirmar, ` +
-            "o con un fallo anterior sin reintento."
+            "o con un fallo anterior sin reintento. El correo pudo haber llegado o no. " +
+            "No la envíe por su cuenta; si el donante no la tiene, contacte a soporte."
           : `No se pudo enviar la constancia a ${donorName}.`,
+  batchUnconfirmed:
+    "No se pudo confirmar la tanda de EE. UU.: algunos correos pudieron haber llegado. " +
+    "No los envíe por su cuenta. Repita la tanda: lo que ya salió no se vuelve a enviar.",
+  donorUnconfirmed: (year, donorName) =>
+    `No se pudo confirmar el envío de la constancia de EE. UU. ${year} a ${donorName}: el correo pudo haber llegado. ` +
+    "No la envíe por su cuenta; contacte a soporte.",
   batchesOver: "El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.",
   batchesRestarted: "Recorrido de constancias de EE. UU. reiniciado."
 };
