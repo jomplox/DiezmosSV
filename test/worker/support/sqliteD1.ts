@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { onTestFinished } from "vitest";
 
@@ -11,20 +12,23 @@ import { onTestFinished } from "vitest";
  * - D1's 50-byte LIKE pattern, 5-term compound SELECT, 100-column and 100 KB limits are not enforced.
  * - `prepare` takes one statement, `exec` accepts transaction control, and `withSession` and
  *   `dump` are missing.
- * - The first `bind` fills the prepared statement itself, so running the unbound original
- *   afterwards reuses those values. In D1 the original stays unbound.
  */
 export class SqliteD1 {
-  /** Every statement prepared or re-bound, in order, with its SQL and bound values. */
+  /**
+   * Every statement sent, in order, with its SQL and bound values. It includes one that
+   * failed and one a pause's action sent, not one only prepared nor what `exec` ran.
+   */
   readonly statements: SqliteStatement[] = [];
   readonly database = {
-    prepare: (sql: string) => this.track(new SqliteStatement(this, sql)),
+    prepare: (sql: string) => new SqliteStatement(this, sql),
     batch: (statements: SqliteStatement[]) => this.batch(statements),
     exec: (sql: string) => this.exec(sql)
   } as unknown as D1Database;
 
   private readonly pauses: Pause[] = [];
   private readonly faults: Fault[] = [];
+  // Set for whatever a pause's action starts, and for nothing else running at the time.
+  private readonly insideAction = new AsyncLocalStorage<true>();
   private readonly counters: StatementSync;
 
   constructor(private readonly sqlite: DatabaseSync) {
@@ -33,14 +37,28 @@ export class SqliteD1 {
 
   /**
    * Awaits `action` before the next matching statement runs. A batch is held before its
-   * transaction opens, since nothing can get between its statements. The pause is spent
-   * before `action` starts, so `action` may run the same SQL.
+   * transaction opens, since nothing can get between its statements. Pauses and faults
+   * skip, and do not count, what `action` itself sends, so it may run the same SQL.
    *
    * Call it inside a test: the test fails if fewer than `times` matches arrive (with
-   * `Infinity`, if none does).
+   * `Infinity`, if none does). It also fails with what `action` throws, even when the code
+   * under test catches that as a failed statement.
    */
   pauseBefore(match: StatementMatch, action: () => unknown, { times = 1 }: { times?: number } = {}): void {
-    this.pauses.push(Object.assign(interception("pauseBefore", match, times), { action }));
+    const failures: unknown[] = [];
+    this.pauses.push(Object.assign(interception("pauseBefore", match, times), {
+      action: async () => {
+        try {
+          await this.insideAction.run(true, action);
+        } catch (error) {
+          failures.push(error);
+          throw error;
+        }
+      }
+    }));
+    onTestFinished(() => {
+      if (failures.length > 0) throw failures[0];
+    });
   }
 
   /**
@@ -52,11 +70,6 @@ export class SqliteD1 {
     { times = 1, error = new Error("D1_ERROR: Network connection lost.") }: { times?: number; error?: unknown } = {}
   ): void {
     this.faults.push(Object.assign(interception("failOn", match, times), { error }));
-  }
-
-  track(statement: SqliteStatement): SqliteStatement {
-    this.statements.push(statement);
-    return statement;
   }
 
   async execute(statement: SqliteStatement): Promise<Execution> {
@@ -98,13 +111,18 @@ export class SqliteD1 {
   }
 
   private async pauseFor(statements: SqliteStatement[]): Promise<void> {
+    if (this.insideAction.getStore()) return;
     for (const pause of [...this.pauses]) {
       if (statements.some((statement) => spend(pause, statement))) await pause.action();
     }
   }
 
-  private executeNow({ sql, args }: SqliteStatement): Execution {
-    const fault = this.faults.find((candidate) => spend(candidate, { sql, args }));
+  private executeNow(statement: SqliteStatement): Execution {
+    this.statements.push(statement);
+    const { sql, args } = statement;
+    const fault = this.insideAction.getStore()
+      ? undefined
+      : this.faults.find((candidate) => spend(candidate, { sql, args }));
     if (fault) throw fault.error;
     if (args.length > 100) throw d1Error(new Error("too many SQL variables"));
     if (args.length !== parameterCount(sql)) {
@@ -131,17 +149,15 @@ export class SqliteD1 {
 }
 
 export class SqliteStatement {
-  args: SQLInputValue[] = [];
-  private bound = false;
+  constructor(
+    private readonly d1: SqliteD1,
+    readonly sql: string,
+    readonly args: readonly SQLInputValue[] = []
+  ) {}
 
-  constructor(private readonly d1: SqliteD1, readonly sql: string) {}
-
+  // A new statement each time, as in D1: this one stays as it was.
   bind(...values: unknown[]): SqliteStatement {
-    const args = values.map(toSqlite);
-    const target = this.bound ? this.d1.track(new SqliteStatement(this.d1, this.sql)) : this;
-    target.args = args;
-    target.bound = true;
-    return target;
+    return new SqliteStatement(this.d1, this.sql, values.map(toSqlite));
   }
 
   async first(column?: string): Promise<unknown> {
@@ -173,14 +189,14 @@ export function sqliteD1(database: DatabaseSync): D1Database {
 }
 
 /** Text the SQL contains, a pattern it matches, or a test of the SQL and its bound values. */
-export type StatementMatch = string | RegExp | ((statement: { sql: string; args: unknown[] }) => boolean);
+export type StatementMatch = string | RegExp | ((statement: { sql: string; args: readonly unknown[] }) => boolean);
 
 interface Interception {
-  matches: (statement: { sql: string; args: unknown[] }) => boolean;
+  matches: (statement: { sql: string; args: readonly unknown[] }) => boolean;
   remaining: number;
   spent: number;
 }
-interface Pause extends Interception { action: () => unknown }
+interface Pause extends Interception { action: () => Promise<void> }
 interface Fault extends Interception { error: unknown }
 
 interface Counters { changes: number; rowid: number }
@@ -207,7 +223,7 @@ function interception(kind: string, match: StatementMatch, times: number): Inter
   return created;
 }
 
-function spend(candidate: Interception, statement: { sql: string; args: unknown[] }): boolean {
+function spend(candidate: Interception, statement: { sql: string; args: readonly unknown[] }): boolean {
   if (candidate.remaining === 0 || !candidate.matches(statement)) return false;
   candidate.remaining -= 1;
   candidate.spent += 1;

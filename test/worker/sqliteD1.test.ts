@@ -103,6 +103,12 @@ describe("SqliteD1 bind", () => {
     expect(await donors(db)).toEqual(["ana", "beto", "carla", "dina"]);
   });
 
+  it("leaves the statement it was called on unbound", async () => {
+    const select = giftsD1().prepare("SELECT ?");
+    expect(await select.bind(1).raw()).toStrictEqual([[1]]);
+    await expect(select.raw()).rejects.toThrow("D1_ERROR: Wrong number of parameter bindings for SQL query.");
+  });
+
   it("stores booleans as 1 and 0", async () => {
     expect(await giftsD1().prepare("SELECT ?, ?").bind(true, false).raw()).toStrictEqual([[1, 0]]);
   });
@@ -192,6 +198,19 @@ describe("SqliteD1 batch and exec", () => {
   });
 });
 
+describe("SqliteD1 statements", () => {
+  it("lists what was sent, with its values, and nothing that was only prepared", async () => {
+    const d1 = new SqliteD1(new DatabaseSync(":memory:"));
+    const select = d1.database.prepare("SELECT ?");
+    const [one, two] = [select.bind(1), select.bind(2)];
+    await two.all();
+    await d1.database.batch([one, two]);
+    expect(d1.statements.map(({ sql, args }) => [sql, args])).toEqual([
+      ["SELECT ?", [2]], ["SELECT ?", [1]], ["SELECT ?", [2]]
+    ]);
+  });
+});
+
 describe("SqliteD1 pauseBefore", () => {
   it("lets a test change the data between a read and the write that follows it", async () => {
     const sqlite = new DatabaseSync(":memory:");
@@ -239,6 +258,17 @@ describe("SqliteD1 pauseBefore", () => {
     };
     expect(await Promise.all([take("a"), take("b")])).toEqual([true, true]);
   });
+
+  it.each([2, Infinity])("pauses only the code under test, not its own action, with times: %s", async (times) => {
+    const d1 = new SqliteD1(new DatabaseSync(":memory:"));
+    await d1.database.exec("CREATE TABLE audits (action TEXT)");
+    const insert = (action: string) => d1.database.prepare("INSERT INTO audits VALUES (?)").bind(action).run();
+    d1.pauseBefore("INSERT INTO audits", () => insert("rival"), { times });
+    await insert("shipped");
+    await insert("shipped");
+    expect((await d1.database.prepare("SELECT action FROM audits").raw()).flat())
+      .toEqual(["rival", "shipped", "rival", "shipped"]);
+  });
 });
 
 describe("SqliteD1 failOn", () => {
@@ -269,6 +299,16 @@ describe("SqliteD1 failOn", () => {
     await expect(d1.database.prepare("SELECT 1").all()).rejects.toThrow();
     await expect(d1.database.prepare("SELECT 1").first()).rejects.toThrow();
   });
+
+  it("does not fail what a pause's action sends", async () => {
+    const d1 = new SqliteD1(new DatabaseSync(":memory:"));
+    await d1.database.exec("CREATE TABLE audits (action TEXT)");
+    const insert = (action: string) => d1.database.prepare("INSERT INTO audits VALUES (?)").bind(action).run();
+    d1.pauseBefore("INSERT INTO audits", () => insert("rival"));
+    d1.failOn("INSERT INTO audits");
+    await expect(insert("shipped")).rejects.toThrow("D1_ERROR");
+    expect(await d1.database.prepare("SELECT action FROM audits").raw()).toEqual([["rival"]]);
+  });
 });
 
 describe("SqliteD1 interceptions that never happen", () => {
@@ -281,5 +321,18 @@ describe("SqliteD1 interceptions that never happen", () => {
     const d1 = new SqliteD1(new DatabaseSync(":memory:"));
     d1.failOn("SELECT", { times: 2 });
     await expect(d1.database.prepare("SELECT 1").all()).rejects.toThrow();
+  });
+
+  it.fails("fails the test when only the pause's own action sends the second match", async () => {
+    const d1 = new SqliteD1(new DatabaseSync(":memory:"));
+    const read = () => d1.database.prepare("SELECT 1").all();
+    d1.pauseBefore("SELECT", read, { times: 2 });
+    await read();
+  });
+
+  it.fails("fails the test when the action fails and the code under test swallows the error", async () => {
+    const d1 = new SqliteD1(new DatabaseSync(":memory:"));
+    d1.pauseBefore("SELECT", () => { throw new Error("the race never happened"); });
+    await d1.database.prepare("SELECT 1").all().catch(() => undefined);
   });
 });
