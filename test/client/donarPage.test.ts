@@ -174,16 +174,20 @@ describe("donar form validation", () => {
     expect(donationFormValidationMessage({ ...base, donorName: "" })).toBe("");
   });
 
-  it("bounds pasaporte and carnet de residente documents to 5-30 characters", () => {
-    for (const donorDocumentType of ["03", "02"] as const) {
-      expect(donationFormValidationMessage({ ...base, donorDocumentType, donorDocument: "AB123456" })).toBe("");
-      expect(donationFormValidationMessage({ ...base, donorDocumentType, donorDocument: "A123" })).toBe(
-        "Ingrese su documento (entre 5 y 30 caracteres)."
-      );
-      expect(donationFormValidationMessage({ ...base, donorDocumentType, donorDocument: "X".repeat(31) })).toBe(
-        "Ingrese su documento (entre 5 y 30 caracteres)."
-      );
-    }
+  // What intake accepts is owned by src/shared/donorIntake.ts. These pin that Paso 2
+  // refuses it here, on the document field, instead of after the donor submits.
+  it.each(["03", "02"] as const)("refuses a 21-character passport or carnet (%s) on the document field", (donorDocumentType) => {
+    const refusal = { donorDocument: "Ingrese su documento (entre 5 y 20 caracteres)." };
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType, donorDocument: "X".repeat(20) })).toEqual({});
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType, donorDocument: "X".repeat(21) })).toEqual(refusal);
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType, donorDocument: "A123" })).toEqual(refusal);
+  });
+
+  it("refuses a 21-character Otro document on the document field", () => {
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType: "37", donorDocument: "X".repeat(20) })).toEqual({});
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType: "37", donorDocument: "X".repeat(21) })).toEqual({
+      donorDocument: "El documento no debe exceder 20 caracteres."
+    });
   });
 
   it("requires a país instead of the departamento/municipio/distrito on the foreign path", () => {
@@ -221,7 +225,15 @@ describe("donar form validation", () => {
       expect(donationStep1ValidationMessage({ giftType: "OFRENDA", amount: "5.00" })).toBe("");
     });
 
-    it("the amount rule is reusable alone for the U.S. Paso 1", () => {
+    it("step 1 refuses an amount above the El Salvador maximum", () => {
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "20000.00" })).toEqual({});
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "20000.01" })).toEqual({
+        amount: "El monto debe estar entre $1.00 y $20,000.00."
+      });
+    });
+
+    it("the U.S. Paso 1 keeps its own amount rule: the El Salvador maximum does not apply", () => {
+      expect(donationAmountValidationMessage("20000.01")).toBe("");
       expect(donationAmountValidationMessage("")).toBe("Ingrese un monto válido en dólares.");
       expect(donationAmountValidationMessage("abc")).toBe("Ingrese un monto válido en dólares.");
       expect(donationAmountValidationMessage("0.99")).toBe("El monto mínimo de donación es $1.00.");
