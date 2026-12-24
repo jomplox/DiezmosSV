@@ -8,7 +8,7 @@ import type {
 import { normalizeAuditIp, serializeAuditContext, type AuditRequestContext } from "../../services/requestContext";
 import { nowIso } from "../../utils/dates";
 import { sha256Hex, utf8Bytes } from "../../utils/encoding";
-import { newId, normalizeControlPrefix } from "../../utils/ids";
+import { controlSeriesKey, newId, normalizeControlPrefix } from "../../utils/ids";
 import { indexDteDocument } from "./dteDocuments";
 
 export interface FailedWompiFiscalCorrectionSummary {
@@ -832,14 +832,16 @@ export async function reserveFiscalCorrectionDocumentIdentifiers(
   fiscalClaimId: string;
   environment: Ambiente;
   controlPrefix: string;
+  fecEmi: string;
   codigoGeneracion: string;
 }): Promise<WompiDocumentIdentifiers | null> {
   const controlPrefix = normalizeControlPrefix(input.controlPrefix);
+  const seriesKey = controlSeriesKey(input.controlPrefix, input.fecEmi);
   await db.prepare(
     `INSERT OR IGNORE INTO document_sequences (
          environment, control_prefix, next_value
        ) VALUES (?, ?, 1)`
-  ).bind(input.environment, controlPrefix).run();
+  ).bind(input.environment, seriesKey).run();
   const updatedAt = nowIso();
   const reserved = await db.prepare(
     `UPDATE fiscal_corrections
@@ -884,13 +886,13 @@ export async function reserveFiscalCorrectionDocumentIdentifiers(
                   reserved_codigo_generacion AS codigoGeneracion,
                   reserved_numero_control AS numeroControl`
   ).bind(
-    controlPrefix,
+    seriesKey,
     input.environment,
-    controlPrefix,
+    seriesKey,
     input.codigoGeneracion,
     controlPrefix,
     input.environment,
-    controlPrefix,
+    seriesKey,
     updatedAt,
     updatedAt,
     input.correctionId,
@@ -911,7 +913,7 @@ export async function reserveFiscalCorrectionDocumentIdentifiers(
           AND status = 'PROCESSING'
           AND processing_claim_id = ?
           AND fiscal_claim_id = ?
-          AND reserved_control_prefix = ?
+          AND substr(reserved_control_prefix, 1, 8) = ?
           AND reserved_control_sequence IS NOT NULL
           AND reserved_codigo_generacion IS NOT NULL
           AND reserved_numero_control IS NOT NULL

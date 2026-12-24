@@ -55,7 +55,8 @@ export const IMMUTABLE_MIGRATION_SHA256 = Object.freeze({
   "0049_n1co_secondary_provider.sql": "8a19e50af5667fa49b65413111b851f901dda7848a2a18c74a7c3a5facc29330",
   "0050_stripe_portal_email_links.sql": "21c4cba88653e46cdc01f7b0aaee1bd32c796424b9924e62991558d6fc5454f9",
   "0051_gift_purpose.sql": "9e386e30312457c21b0897fc2452b310d3120cdf324c63d608e465b63b717003",
-  "0052_us_gift_ceiling.sql": "6b65e7e38a13eb0cb9c401c5c2af6bdb8ad352fc9f654cc790f418dec4711b10"
+  "0052_us_gift_ceiling.sql": "6b65e7e38a13eb0cb9c401c5c2af6bdb8ad352fc9f654cc790f418dec4711b10",
+  "0053_control_number_yearly_restart.sql": "4b720dbf2546dc060adcb1176f132d7776606798a10948d2d0a0a6eaa68ccac5"
 });
 
 export function assertImmutableMigrations(
@@ -104,7 +105,7 @@ export function assertImmutableMigrations(
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     assertImmutableMigrations();
-    process.stdout.write("Historical migrations 0001-0052 are immutable.\n");
+    process.stdout.write("Historical migrations 0001-0053 are immutable.\n");
   } catch (error) {
     process.stderr.write(
       `${error instanceof Error ? error.message : String(error)}\n`

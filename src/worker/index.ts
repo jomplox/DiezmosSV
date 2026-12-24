@@ -152,7 +152,7 @@ import {
 } from "./services/wompiNotifications";
 import { isValidEmail } from "../shared/email";
 import { elSalvadorDateOnly, formatElSalvadorDate } from "../shared/legalWindows";
-import { elSalvadorRangeWindow, previousElSalvadorMonth } from "../shared/elSalvadorCalendar";
+import { elSalvadorDayKey, elSalvadorRangeWindow, previousElSalvadorMonth } from "../shared/elSalvadorCalendar";
 import {
   FiscalCorrectionValidationError,
   fiscalCorrectionChangedFields,
@@ -3861,9 +3861,12 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
   }
   let document: Record<string, unknown>;
   try {
-    const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
+    // One clock read, so the number and fecEmi fall in the same fiscal year.
+    const issuedAt = new Date();
+    const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix, elSalvadorDayKey(issuedAt.toISOString()));
     document = buildDirectCdeDocument({ ...input, ...donorFields }, config, {
       sequence,
+      issuedAt,
       environment,
       payment: payment.value ?? undefined
     });
@@ -3945,8 +3948,10 @@ async function handleAdvancedDte(ctx: ApiRouteContext): Promise<Response> {
   let document: Record<string, unknown>;
   try {
     buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment });
-    const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
-    document = buildAdvancedCdeDocument(body.draft, config, { sequence, environment });
+    // One clock read, so the number and fecEmi fall in the same fiscal year.
+    const issuedAt = new Date();
+    const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix, elSalvadorDayKey(issuedAt.toISOString()));
+    document = buildAdvancedCdeDocument(body.draft, config, { sequence, environment, issuedAt });
   } catch (error) {
     return jsonResponse({ error: "invalid_advanced_cde", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }

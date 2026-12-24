@@ -211,7 +211,7 @@ DiezmosSV/
 │   ├── client/                 # Panel React + Vite, /donar, fuentes, recursos
 │   └── shared/                 # Catálogos · DUI · NIT · ventanas legales · política de contraseñas
 │                               # correcciones fiscales · entrega · montos · correo
-├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0052)
+├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0053)
 ├── DTE/svfe-json-schemas/      # Esquemas JSON de MH para validación
 ├── docs/                       # Despliegue/UAT · manual del operador · restauración de retención
 │                               # cutover/conciliación de claims fiscales · recuperación previa al CDE
@@ -1205,7 +1205,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 ## 📚 Modelo de datos
 
 <details>
-<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0052)</strong></summary>
+<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0053)</strong></summary>
 
 <br/>
 
@@ -1219,7 +1219,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 | `contingency_periods` | Ventanas históricas de caída de MH (solo lectura; las emisiones nuevas se difieren en su lugar). |
 | `audit_logs` | Bitácora inmutable de acciones: actor, acción, entidad, metadatos. |
 | `mh_tokens` | Tokens de autenticación de MH cacheados, por ambiente. |
-| `document_sequences` | Contadores de número de control por ambiente/prefijo. Los avanza la tubería de emisión y, para las correcciones fiscales, un trigger de base de datos que incrementa el contador dentro de la misma transacción de la sentencia que hace la reserva y aborta salvo que mueva exactamente una fila. |
+| `document_sequences` | Contadores de número de control por ambiente, prefijo y ejercicio fiscal: el número vuelve a 1 con el primer CDE de cada año, según la `fecEmi` en hora de El Salvador. El prefijo solo es la serie de 2026 y anteriores; los años siguientes usan `prefijo@año`, que nunca aparece en el CDE (0053). Los avanza la tubería de emisión y, para las correcciones fiscales, un trigger de base de datos que incrementa el contador dentro de la misma transacción de la sentencia que hace la reserva y aborta salvo que mueva exactamente una fila. |
 | `email_deliveries` | Intentos de correo reclamados, evidencia de envío/resultado, IDs del proveedor y hashes de evidencia del PDF/JSON. |
 | `operational_alert_deliveries` | Claims por incidente y por destinatario para la entrega del correo de alerta. |
 | `stripe_checkout_sessions` | Intento de Checkout del carril estadounidense y estado saneado del proveedor, con cronologías monotónicas independientes de Checkout y suscripción, y marcas de incorporación para suscripciones mensuales heredadas de un sitio de donaciones retirado (0048). |

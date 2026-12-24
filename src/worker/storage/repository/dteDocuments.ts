@@ -1,6 +1,6 @@
 import type { Ambiente, DteDocumentRecord } from "../../types";
 import { nowIso } from "../../utils/dates";
-import { newId, normalizeControlPrefix } from "../../utils/ids";
+import { controlSeriesKey, newId } from "../../utils/ids";
 
 export interface DteDocumentListPage {
   documents: DteDocumentRecord[];
@@ -41,16 +41,17 @@ const POST_ACCEPT_FINALIZATION_CLAIMABLE_PREDICATE = `(
 export async function nextControlSequence(
   db: D1Database,
   environment: Ambiente,
-  controlPrefix: string
+  controlPrefix: string,
+  fecEmi: string
 ): Promise<number> {
-  const normalizedPrefix = normalizeControlPrefix(controlPrefix);
+  const seriesKey = controlSeriesKey(controlPrefix, fecEmi);
   await db
     .prepare("INSERT OR IGNORE INTO document_sequences (environment, control_prefix, next_value) VALUES (?, ?, 1)")
-    .bind(environment, normalizedPrefix)
+    .bind(environment, seriesKey)
     .run();
   const row = await db
     .prepare("UPDATE document_sequences SET next_value = next_value + 1 WHERE environment = ? AND control_prefix = ? RETURNING next_value - 1 AS value")
-    .bind(environment, normalizedPrefix)
+    .bind(environment, seriesKey)
     .first<{ value: number }>();
   if (!row) {
     throw new Error("No se pudo asignar la secuencia de control");

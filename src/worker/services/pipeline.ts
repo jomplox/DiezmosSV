@@ -5,6 +5,7 @@ import { DocumentSchemaValidationError, validateCde } from "../domain/schema";
 import { signMhDocument } from "../domain/signer";
 import { amountCents, donorName, isApprovedDonation, normalizeWompiWebhook } from "../domain/wompi";
 import { assertValidDui, isDuiDocumentType } from "../../shared/dui";
+import { elSalvadorDayKey } from "../../shared/elSalvadorCalendar";
 import {
   legacyIssuanceAttemptId,
   Repository,
@@ -12,7 +13,7 @@ import {
 } from "../storage/repository";
 import type { DonationIntentRecord, DteDocumentRecord, Env, FiscalCorrectionRecord, WompiWebhook } from "../types";
 import { nowIso } from "../utils/dates";
-import { newId } from "../utils/ids";
+import { controlSeriesPrefix, newId } from "../utils/ids";
 import { sendOperationalAlert } from "./alerts";
 import { loadEmailBranding } from "./branding";
 import { classifyEmailDispatchError, emailDeliveryAuditEvidence, EmailService, type EmailDeliveryResult } from "./email";
@@ -404,7 +405,8 @@ export class IssuancePipeline {
       const reserved = await this.repo.reserveWompiDocumentIdentifiers(
         wompiEventId,
         environment,
-        config.controlPrefix
+        config.controlPrefix,
+        elSalvadorDayKey(issuedAt.toISOString())
       );
       const normalDocument = buildCdeDocument(payload, config, {
         sequence: reserved.sequence,
@@ -575,7 +577,7 @@ export class IssuancePipeline {
     const intent = binding.kind === "bound" ? binding.intent : null;
     const config = getEmisorConfig(this.env);
     const correctionConfig = event.control_prefix
-      ? { ...config, controlPrefix: event.control_prefix }
+      ? { ...config, controlPrefix: controlSeriesPrefix(event.control_prefix) }
       : config;
     let correctedReceptor: FiscalReceptorCorrection;
     let correctedCandidate: Record<string, unknown>;
@@ -672,7 +674,8 @@ export class IssuancePipeline {
       const reserved = await this.repo.reserveWompiDocumentIdentifiers(
         event.id,
         event.environment,
-        correctionConfig.controlPrefix
+        correctionConfig.controlPrefix,
+        elSalvadorDayKey(payload.FechaTransaccion)
       );
       const document = buildCorrectedWompiCandidate({
         payload,
@@ -812,6 +815,7 @@ export class IssuancePipeline {
       fiscalClaimId: correction.fiscal_claim_id,
       environment: current.environment,
       controlPrefix: config.controlPrefix,
+      fecEmi: String(identification.fecEmi),
       codigoGeneracion: String(identification.codigoGeneracion)
     });
     if (!reserved) {

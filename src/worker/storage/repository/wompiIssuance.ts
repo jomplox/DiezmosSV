@@ -20,6 +20,8 @@ import {
 } from "../../services/requestContext";
 import { nowIso } from "../../utils/dates";
 import {
+  controlSeriesKey,
+  controlSeriesPrefix,
   generationCode,
   newId,
   normalizeControlPrefix,
@@ -814,9 +816,11 @@ export async function reserveWompiDocumentIdentifiers(
   host: WompiHost,
   wompiEventId: string,
   environment: Ambiente,
-  controlPrefix: string
+  controlPrefix: string,
+  fecEmi: string
 ): Promise<WompiDocumentIdentifiers> {
   const normalizedPrefix = normalizeControlPrefix(controlPrefix);
+  const seriesKey = controlSeriesKey(controlPrefix, fecEmi);
 
   const event = await host.getWompiEventById(wompiEventId);
   if (!event) {
@@ -842,7 +846,7 @@ export async function reserveWompiDocumentIdentifiers(
            AND reserved_numero_control IS NULL
            AND reserved_codigo_generacion IS NULL`
     )
-    .bind(normalizedPrefix, generationCode(), wompiEventId, environment)
+    .bind(seriesKey, generationCode(), wompiEventId, environment)
     .run();
 
   const reservedEvent = await host.getWompiEventById(wompiEventId);
@@ -1017,7 +1021,7 @@ function wompiDocumentIdentifiers(event: WompiEventRecord): WompiDocumentIdentif
   }
 
   const sequence = event.control_sequence as number;
-  const prefix = event.control_prefix as string;
+  const prefix = controlSeriesPrefix(event.control_prefix as string);
   const expectedNumeroControl = numeroControl(prefix, sequence);
   if (event.reserved_numero_control !== expectedNumeroControl) {
     throw new Error("La reserva Wompi contiene un número de control inconsistente");
@@ -1039,7 +1043,7 @@ function wompiDocumentIdentifiersForPrefix(
     return null;
   }
   if (
-    event.control_prefix !== requestedPrefix ||
+    controlSeriesPrefix(event.control_prefix as string) !== requestedPrefix ||
     identifiers.numeroControl !== numeroControl(requestedPrefix, identifiers.sequence)
   ) {
     throw new Error("El prefijo de control solicitado no coincide con la reserva Wompi existente");

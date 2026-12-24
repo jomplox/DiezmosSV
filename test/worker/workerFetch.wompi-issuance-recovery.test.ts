@@ -15,8 +15,8 @@ describe("Wompi document identifier reservation", () => {
     db.wompiEvents.push(wompiEventForReservation());
     const repo = new Repository(db as unknown as D1Database);
 
-    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
-    const repeated = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
+    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
+    const repeated = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
 
     expect(identifiers).toMatchObject({
       sequence: 1,
@@ -31,7 +31,7 @@ describe("Wompi document identifier reservation", () => {
     db.wompiEvents.push(wompiEventForReservation());
     const repo = new Repository(db as unknown as D1Database);
 
-    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004");
+    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004", "2026-07-18");
 
     expect(identifiers.numeroControl).toBe("DTE-15-M001P004-000000000000001");
   });
@@ -40,7 +40,7 @@ describe("Wompi document identifier reservation", () => {
     const db = new InMemoryD1();
     const repo = new Repository(db as unknown as D1Database);
 
-    await repo.nextControlSequence("00", "m001-p004");
+    await repo.nextControlSequence("00", "m001-p004", "2026-07-18");
 
     expect(db.sequencePrefixes).toEqual(["M001P004"]);
   });
@@ -50,13 +50,13 @@ describe("Wompi document identifier reservation", () => {
     db.wompiEvents.push(wompiEventForReservation());
     const repo = new Repository(db as unknown as D1Database);
 
-    const reserved = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
+    const reserved = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
 
     await expect(
-      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P005")
+      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P005", "2026-07-18")
     ).rejects.toThrow(/prefijo/i);
     await expect(
-      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004")
+      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004", "2026-07-18")
     ).resolves.toEqual(reserved);
     expect(db.wompiEvents[0]).toMatchObject({
       control_prefix: "M001P004",
@@ -71,7 +71,7 @@ describe("Wompi document identifier reservation", () => {
     db.wompiEvents.push(wompiEventForReservation());
     const repo = new Repository(db as unknown as D1Database);
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "short")).rejects.toThrow();
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "short", "2026-07-18")).rejects.toThrow();
     expect(db.nextSequence).toBe(1);
   });
 
@@ -80,7 +80,7 @@ describe("Wompi document identifier reservation", () => {
     db.wompiEvents.push(wompiEventForReservation());
     const repo = new Repository(db as unknown as D1Database);
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "01", "M001P004")).rejects.toThrow();
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "01", "M001P004", "2026-07-18")).rejects.toThrow();
     expect(db.nextSequence).toBe(1);
   });
 
@@ -89,7 +89,7 @@ describe("Wompi document identifier reservation", () => {
     db.wompiEvents.push(wompiEventForReservation({ control_prefix: "M001P004" }));
     const repo = new Repository(db as unknown as D1Database);
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004")).rejects.toThrow();
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18")).rejects.toThrow();
     expect(db.nextSequence).toBe(1);
   });
 });
