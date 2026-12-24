@@ -137,6 +137,45 @@ describe("the alert says only what is known of the claim", () => {
   }
 });
 
+describe("an accepted CDE whose invalidation is left without a result", () => {
+  it.each<[string, (rig: Rig) => void]>([
+    ["the connection drops after it is sent", connectionDrops],
+    ["MH's verdict cannot be stored", (rig) => rig.d1.failOn(/UPDATE dte_events\s+SET status = \?, sello_recibido = \?/)]
+  ])("is named to a person when %s", async (_why, arrange) => {
+    const rig = await invalidationRig(arrange);
+    const { fiscal_operation_claim_id: claim, fiscal_operation_claimed_at: claimedAt, numero_control } = rig.document();
+    const sent = rig.transmitted.length;
+    expect(rig.document()).toMatchObject({ status: "ACCEPTED", fiscal_operation_kind: "INVALIDATION", fiscal_operation_event_id: expect.any(String) });
+    expect(claimedAt).toBeTruthy();
+
+    age(rig, HOUR - 1);
+    await tick(rig);
+    expect(alerts(rig)).toEqual([]);
+    expect(await fallos(rig)).toEqual([]);
+
+    age(rig, HOUR + 1);
+    await tick(rig);
+    expect(alerts(rig)).toEqual([{ to: OWNER, subject: `Invalidación de CDE sin resultado de Hacienda: ${numero_control}` }]);
+    expect(alertText(rig)).toContain("Hacienda pudo haberla recibido");
+    expect(await fallos(rig)).toEqual(["doc_1"]);
+    expect(rig.document()).toMatchObject({ status: "ACCEPTED", fiscal_operation_claim_id: claim });
+    expect(rig.transmitted).toHaveLength(sent);
+  });
+
+  it("is said not to be sent when its event was never stored", async () => {
+    const rig = await invalidationRig((stuck) => {
+      stuck.d1.failOn("INSERT INTO dte_events");
+      stuck.d1.failOn(STATEMENTS.release);
+    });
+    expect(rig.document()).toMatchObject({ fiscal_operation_kind: "INVALIDATION", fiscal_operation_event_id: null });
+    expect(rig.transmitted).toHaveLength(1);
+    age(rig, HOUR + 1);
+    await tick(rig);
+    expect(alerts(rig)).toEqual([{ to: OWNER, subject: `Invalidación de CDE sin enviar a Hacienda: ${rig.document().numero_control}` }]);
+    expect(alertText(rig)).not.toMatch(/se empezó a enviar|pudo haberla recibido/);
+  });
+});
+
 describe("the alert comes last in the scheduled job", () => {
   it.each<[string, (rig: Rig) => void]>([
     ["never gets an answer from the mail provider", (rig) => mailProvider(rig).mockImplementation(
@@ -217,7 +256,6 @@ describe("more old claims than one run can name", () => {
 });
 
 it.each<[string, Partial<DteDocumentRecord>]>([
-  ["an invalidation's claim", { status: "ACCEPTED", fiscal_operation_kind: "INVALIDATION" }],
   ["a CDE of the other ambiente", { environment: "01" }]
 ])("the job does not alert on %s", async (_name, changes) => {
   const rig = await stuckRig("operator retry", connectionDrops);
@@ -237,6 +275,16 @@ async function stuckRig(caller: Caller, arrange: (rig: Rig) => void): Promise<Ri
   return rig;
 }
 
+/** An accepted CDE that an operator invalidates while `arrange` holds. */
+async function invalidationRig(arrange: (rig: Rig) => void): Promise<Rig> {
+  const rig = await stuckRig("queue, panel CDE", () => undefined);
+  expect(rig.document()).toMatchObject({ status: "ACCEPTED", post_accept_finalized_at: expect.any(String) });
+  arrange(rig);
+  await rig.invalidate();
+  rig.recover();
+  return rig;
+}
+
 const age = (rig: Rig, minutes: number) =>
   rig.change({ fiscal_operation_claimed_at: new Date(Date.now() - minutes * 60_000).toISOString() });
 
@@ -244,7 +292,7 @@ const tick = (rig: Rig) => rig.run["scheduled job"]();
 
 const mailProvider = (rig: Rig) => vi.mocked((rig.runtime.EMAIL as NonNullable<Env["EMAIL"]>).send);
 
-const isClaimAlert = ({ subject }: { subject: string }) => /^(CDE sin resultado|Corrección de CDE sin enviar)/.test(subject);
+const isClaimAlert = ({ subject }: { subject: string }) => /^(CDE sin resultado|Corrección de CDE sin enviar|Invalidación de CDE sin)/.test(subject);
 
 const mailed = (rig: Rig) =>
   mailProvider(rig).mock.calls

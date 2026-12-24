@@ -63,6 +63,22 @@ describe("ambiguous fiscal outcome visibility", () => {
     expect(table(false)).not.toContain("por conciliar");
   });
 
+  it.each([
+    ["its invalidation left no result", { fiscal_operation_claim_id: "fiscal_1", fiscal_operation_kind: "INVALIDATION", post_accept_finalized_at: "2026-06-01T12:00:00.000Z" }, "Invalidación por conciliar"],
+    ["the claim is of a transmission", { fiscal_operation_claim_id: "fiscal_1", fiscal_operation_kind: "TRANSMISSION", post_accept_finalized_at: "2026-06-01T12:00:00.000Z" }, undefined],
+    ["it was never finalized", { post_accept_finalized_at: null }, "Comprobante por completar"],
+    ["nothing is left to do", { post_accept_finalized_at: "2026-06-01T12:00:00.000Z" }, undefined]
+  ] as const)("says in Fallos why an ACCEPTED CDE is listed when %s", (_why, state, label) => {
+    const document = {
+      id: "doc_1", status: "ACCEPTED", codigo_generacion: "CODE", amount_cents: 100, created_at: "2026-06-01T12:00:00.000Z", ...state
+    } as DteDocument;
+    const table = (showCorrectionAttention: boolean) =>
+      renderToStaticMarkup(createElement(DocumentTable, { documents: [document], showCorrectionAttention, onSelect: () => undefined }));
+
+    expect(table(true).match(/[^>]* por (conciliar|completar)/)?.[0]).toBe(label);
+    expect(table(false)).not.toMatch(/ por (conciliar|completar)/);
+  });
+
   it("documents the three exact reconciliation outcomes and D1-compatible atomic execution", () => {
     expect(reconciliationRunbook).toContain("Outcome 1: still unknown");
     expect(reconciliationRunbook).toContain("Outcome 2: MH confirms NOT_RECEIVED");

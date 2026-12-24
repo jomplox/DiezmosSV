@@ -11,7 +11,7 @@ import {
   Repository,
   type FiscalCorrectionDocumentEvidence
 } from "../storage/repository";
-import { OLD_TRANSMISSION_CLAIM_MS } from "../storage/repository/dteDocuments";
+import { OLD_FISCAL_CLAIM_MS, UNFINALIZED_CDE_MS } from "../storage/repository/dteDocuments";
 import type { DonationIntentRecord, DteDocumentRecord, Env, FiscalCorrectionRecord, WompiWebhook } from "../types";
 import { nowIso } from "../utils/dates";
 import { controlSeriesPrefix, newId } from "../utils/ids";
@@ -84,7 +84,9 @@ const MAX_WOMPI_EVENT_REQUEUES = 3;
 // Un CDE diferido que sigue sin transmitirse una hora después de emitido dispara
 // una alerta operativa MH_UNAVAILABLE (una sola vez por episodio diferido y canal).
 const DEFERRED_ALERT_AGE_MS = 60 * 60 * 1000;
-const OLD_CLAIM_ALERT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Whole days since `time` became `age` old: part of the incident id of an alert that repeats daily. */
+const daysPast = (time: string, age: number) => Math.floor((Date.now() - Date.parse(time) - age) / DAY_MS);
 
 const TERMINAL_FISCAL_CORRECTION_STATUSES = new Set([
   "ACCEPTED",
@@ -1494,32 +1496,65 @@ export class IssuancePipeline {
 
   // Tells a person about each CDE that an old claim holds, once a day while it stands. It never
   // releases the claim nor sends the CDE: MH may already have it.
-  async alertOnOldTransmissionClaims(): Promise<void> {
+  async alertOnOldFiscalClaims(): Promise<void> {
     const { allowedAmbiente } = deploymentEnvironmentPolicy(this.env);
     if (!allowedAmbiente) return;
-    for (const record of await this.repo.listOldTransmissionClaims(allowedAmbiente)) {
+    for (const record of await this.repo.listOldFiscalClaims(allowedAmbiente)) {
       const claimedAt = String(record.fiscal_operation_claimed_at);
-      const daysOld = Math.floor((Date.now() - Date.parse(claimedAt) - OLD_TRANSMISSION_CLAIM_MS) / OLD_CLAIM_ALERT_INTERVAL_MS);
       const cde = `CDE ${record.numero_control} (código de generación ${record.codigo_generacion})`;
-      // An ordinary dispatch takes its claim just before it sends. A correction takes it earlier
-      // and marks the moment it begins to send.
-      const sendingSince = record.correction_id ? record.correction_dispatch_started_at : claimedAt;
-      const [title, known] = sendingSince
-        ? [
-            "CDE sin resultado de Hacienda",
-            `El ${cde} se empezó a enviar a Hacienda el ${formatElSalvadorDateTime(sendingSince)}, hora de El Salvador, y no tiene un resultado registrado. Hacienda pudo haberlo recibido, por eso el sistema no lo enviará de nuevo.`
-          ]
-        : [
-            "Corrección de CDE sin enviar a Hacienda",
-            `La corrección del ${cde} está sin terminar desde el ${formatElSalvadorDateTime(claimedAt)}, hora de El Salvador, y todavía no se ha enviado a Hacienda.`
-          ];
+      const since = `${formatElSalvadorDateTime(claimedAt)}, hora de El Salvador`;
+      let title: string;
+      let known: string;
+      if (record.fiscal_operation_kind === "INVALIDATION") {
+        // It takes its claim first, and nothing is sent before its event is stored.
+        [title, known] = record.fiscal_operation_event_id
+          ? [
+              "Invalidación de CDE sin resultado de Hacienda",
+              `La invalidación del ${cde} se empezó a enviar a Hacienda el ${since}, y no tiene un resultado registrado. Hacienda pudo haberla recibido, por eso el sistema no la enviará de nuevo.`
+            ]
+          : [
+              "Invalidación de CDE sin enviar a Hacienda",
+              `La invalidación del ${cde} está sin terminar desde el ${since}, y no se envió a Hacienda.`
+            ];
+      } else {
+        // An ordinary dispatch takes its claim just before it sends. A correction takes it earlier
+        // and marks the moment it begins to send.
+        const sendingSince = record.correction_id ? record.correction_dispatch_started_at : claimedAt;
+        [title, known] = sendingSince
+          ? [
+              "CDE sin resultado de Hacienda",
+              `El ${cde} se empezó a enviar a Hacienda el ${formatElSalvadorDateTime(sendingSince)}, hora de El Salvador, y no tiene un resultado registrado. Hacienda pudo haberlo recibido, por eso el sistema no lo enviará de nuevo.`
+            ]
+          : [
+              "Corrección de CDE sin enviar a Hacienda",
+              `La corrección del ${cde} está sin terminar desde el ${since}, y todavía no se ha enviado a Hacienda.`
+            ];
+      }
       await sendOperationalAlert(this.env, this.repo, {
         kind: "MH_RESULT_PENDING",
         title: `${title}: ${record.numero_control}`,
         detail: `${known} El CDE aparece en Fallos. No lo reintente ni lo invalide: anote el código de generación y contacte a la persona que despliega la aplicación, quien debe conciliarlo según docs/fiscal-claim-reconciliation.md.`,
         entityType: "dte_document",
         entityId: record.id,
-        incidentId: `${record.fiscal_operation_claim_id}:${daysOld}`
+        incidentId: `${record.fiscal_operation_claim_id}:${daysPast(claimedAt, OLD_FISCAL_CLAIM_MS)}`
+      });
+    }
+  }
+
+  // Tells a person about each accepted CDE that is still unfinalized, once a day while it stands.
+  // It changes nothing: the finalization sweeps, which run before it, are what try again.
+  async alertOnUnfinalizedCdes(): Promise<void> {
+    const { allowedAmbiente } = deploymentEnvironmentPolicy(this.env);
+    if (!allowedAmbiente) return;
+    for (const record of await this.repo.listUnfinalizedCdes(allowedAmbiente)) {
+      const acceptedAt = record.accepted_at ?? record.created_at;
+      await sendOperationalAlert(this.env, this.repo, {
+        kind: "CDE_NOT_FINALIZED",
+        title: `CDE aceptado sin terminar: ${record.numero_control}`,
+        detail: `Hacienda aceptó el CDE ${record.numero_control} (código de generación ${record.codigo_generacion}) el ${formatElSalvadorDateTime(acceptedAt)}, hora de El Salvador, pero el sistema no ha podido terminar su proceso. Es posible que el donante no haya recibido su comprobante. El CDE es válido y aparece en Fallos: no emita otro. Si sigue allí, anote el código de generación y contacte a la persona que despliega la aplicación, quien debe revisarlo según docs/fiscal-claim-reconciliation.md.`,
+        entityType: "dte_document",
+        entityId: record.id,
+        incidentId: `${record.id}:${daysPast(acceptedAt, UNFINALIZED_CDE_MS)}`
       });
     }
   }
