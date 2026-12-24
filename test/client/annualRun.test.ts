@@ -530,7 +530,7 @@ describe("what each lane says", () => {
   async function words(lane: LaneName) {
     const app = openRuns();
     await app.show(lane, ["Ana"]);
-    for (const result of [sent(), sent({ sent: 0, failed: 1 }), sent({ sent: 0, review: 1 })]) {
+    for (const result of [sent(), sent({ sent: 0, failed: 1 }), sent({ sent: 0, review: 1 }), sent({ sent: 0, skipped: 1 })]) {
       void app.run(lane).sendDonor(donorOf[lane]("Ana"));
       await app.calls.at(-1)!.answer(result);
       await app.calls.at(-1)!.answer(page(lane, ["Ana"]));
@@ -554,6 +554,7 @@ describe("what each lane says", () => {
         "Constancia 2026 enviada a Ana.",
         "No se pudo enviar la constancia a Ana.",
         "Constancia 2026 de Ana en revisión: no se pudo confirmar el envío.",
+        "No se pudo enviar la constancia a Ana.",
         "Constancias 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión. Quedan donantes por procesar.",
         "Constancias 2026: 1 enviadas, 0 omitidas, 0 fallidas, 0 en revisión. Recorrido completado.",
         "El recorrido actual ya terminó. Inicie uno nuevo para volver a revisar el año.",
@@ -571,7 +572,8 @@ describe("what each lane says", () => {
       notices: [
         "Constancia de EE. UU. 2026 enviada a Ana.",
         "No se pudo enviar la constancia a Ana.",
-        "No se pudo enviar la constancia a Ana.",
+        "Constancia de EE. UU. 2026 de Ana en revisión: no se pudo confirmar el envío. No se volverá a enviar hasta que una persona lo resuelva.",
+        "Constancia de EE. UU. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar, o con un fallo anterior sin reintento.",
         "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión.",
         "Constancias de EE. UU. 2026: 1 enviadas, 0 omitidas, 0 fallidas, 0 en revisión.",
         "El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.",
