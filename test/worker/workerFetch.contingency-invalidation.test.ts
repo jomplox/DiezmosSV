@@ -145,7 +145,7 @@ describe("contingency history (read-only)", () => {
       document_id: "doc_1",
       line_no: 1,
       status: "ACCEPTED",
-      codigo_generacion: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4",
+      codigo_generacion: "6CAE0000-0000-4000-8000-0000000000C4",
       tipo_dte: "15",
       signed_jws: "signed-cde-jws-1",
       sello_recibido: "DTE-SEAL-1",
@@ -699,11 +699,11 @@ describe("document invalidation", () => {
     expect(sentMessage.text).toBe("Hola Example Person, el CDE DTE-15-M001P004-000000000000009 quedó Invalidado ante MH.");
     expect(sentMessage.attachments.map(({ filename, type }) => ({ filename, type }))).toEqual([
       {
-        filename: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4.pdf",
+        filename: "6CAE0000-0000-4000-8000-0000000000C4.pdf",
         type: "application/pdf"
       },
       {
-        filename: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4.json",
+        filename: "6CAE0000-0000-4000-8000-0000000000C4.json",
         type: "application/json"
       }
     ]);

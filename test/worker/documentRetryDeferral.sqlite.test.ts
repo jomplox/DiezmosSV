@@ -117,7 +117,7 @@ describe("operator retry of a signed CDE", () => {
 
 const signInAccepted = async () => jsonResponse({ status: "OK", body: { token: "Bearer test" } });
 const receptionAccepted = async () =>
-  jsonResponse({ estado: "PROCESADO", selloRecibido: "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE", codigoMsg: "001", descripcionMsg: "RECIBIDO" });
+  jsonResponse({ estado: "PROCESADO", selloRecibido: "2026FACADE0000000000000000000000000000QE", codigoMsg: "001", descripcionMsg: "RECIBIDO" });
 
 async function buildRig(status: string) {
   const database = migratedDatabase();

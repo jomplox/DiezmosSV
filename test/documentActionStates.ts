@@ -40,7 +40,7 @@ const unsent = {
   transmission_deferred_at: null, fiscal_operation_claim_id: null
 };
 const accepted = {
-  ...unsent, status: "ACCEPTED", sello_recibido: "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE", accepted_at: ACCEPTED_AT, post_accept_finalized_at: ACCEPTED_AT
+  ...unsent, status: "ACCEPTED", sello_recibido: "2026FACADE0000000000000000000000000000QE", accepted_at: ACCEPTED_AT, post_accept_finalized_at: ACCEPTED_AT
 };
 const deferred = { transmission_deferred_at: ACCEPTED_AT };
 const claimed = { fiscal_operation_claim_id: "fiscal_1" };

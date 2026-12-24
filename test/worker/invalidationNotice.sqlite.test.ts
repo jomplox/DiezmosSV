@@ -239,7 +239,7 @@ describe("the notice of an accepted invalidation", () => {
     insertDocument(rig.database, acceptedDocument({
       id: "doc_2",
       wompi_event_id: "wompi_2",
-      codigo_generacion: "7CAE5F7E-A590-4573-8EF2-FE48B14796C4",
+      codigo_generacion: "7CAE0000-0000-4000-8000-0000000000C4",
       numero_control: "DTE-15-M001P004-000000000000010",
       donor_email: "second@example.org"
     }));
@@ -523,7 +523,7 @@ describe("one run of the scheduled job", () => {
         insertDocument(rig.database, acceptedDocument({
           id,
           wompi_event_id: `wompi_${index}`,
-          codigo_generacion: `7CAE5F7E-A590-4573-8EF2-FE48B14796${String(index).padStart(2, "0")}`,
+          codigo_generacion: `7CAE0000-0000-4000-8000-0000000000${String(index).padStart(2, "0")}`,
           numero_control: `DTE-15-M001P004-0000000000001${String(index).padStart(2, "0")}`,
           donor_email: `donor${index}@example.org`
         }));

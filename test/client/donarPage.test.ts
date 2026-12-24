@@ -162,12 +162,12 @@ describe("donar form validation", () => {
   });
 
   it("validates the empresa NIT format (14 digits) and requires the razón social", () => {
-    const nitBase = { ...base, donorDocumentType: "36" as const, donorDocument: "0614-280390-112-1", donorName: "Empresa Ejemplo, S.A. de C.V." };
+    const nitBase = { ...base, donorDocumentType: "36" as const, donorDocument: "0614-000000-112-1", donorName: "Empresa Ejemplo, S.A. de C.V." };
     expect(donationFormValidationMessage(nitBase)).toBe("");
     // Unhyphenated 14-digit input is also valid (format-only, no check digit).
-    expect(donationFormValidationMessage({ ...nitBase, donorDocument: "06142803901121" })).toBe("");
+    expect(donationFormValidationMessage({ ...nitBase, donorDocument: "06140000001121" })).toBe("");
     // Donor-facing copy frames the 36 type as the empresa's NIT.
-    expect(donationFormValidationMessage({ ...nitBase, donorDocument: "0614280390112" })).toBe("Ingrese el NIT de la empresa (14 dígitos).");
+    expect(donationFormValidationMessage({ ...nitBase, donorDocument: "0614000000112" })).toBe("Ingrese el NIT de la empresa (14 dígitos).");
     // Razón social is required for Empresa (36) only, capped at 200 characters.
     expect(donationFormValidationMessage({ ...nitBase, donorName: "  " })).toBe("Ingrese la razón social.");
     expect(donationFormValidationMessage({ ...nitBase, donorName: "x".repeat(201) })).toBe("La razón social no debe exceder 200 caracteres.");
@@ -206,7 +206,7 @@ describe("donar form validation", () => {
   });
 
   it("validates the DUI check digit only when the document type is DUI (13)", () => {
-    expect(donationFormValidationMessage({ ...base, donorDocument: "04182769-0" })).toBe("Revise el número de DUI.");
+    expect(donationFormValidationMessage({ ...base, donorDocument: "90000002-0" })).toBe("Revise el número de DUI.");
     // Type "Otro" (37) skips the DUI check-digit rule.
     expect(donationFormValidationMessage({ ...base, donorDocumentType: "37", donorDocument: "PASAPORTE-123" })).toBe("");
   });
@@ -246,7 +246,7 @@ describe("donar form validation", () => {
       // Amount/giftType are already locked by Paso 1: garbage there must not block Paso 2.
       const step2Valid = { ...base, amount: "", giftType: "" as const };
       expect(donationStep2ValidationMessage(step2Valid)).toBe("");
-      expect(donationStep2ValidationMessage({ ...step2Valid, donorDocument: "04182769-0" })).toBe("Revise el número de DUI.");
+      expect(donationStep2ValidationMessage({ ...step2Valid, donorDocument: "90000002-0" })).toBe("Revise el número de DUI.");
       expect(donationStep2ValidationMessage({ ...step2Valid, departamento: "" })).toBe("Seleccione un departamento.");
     });
 
@@ -255,7 +255,7 @@ describe("donar form validation", () => {
         base,
         { ...base, giftType: "" as const },
         { ...base, amount: "0" },
-        { ...base, donorDocument: "04182769-0" },
+        { ...base, donorDocument: "90000002-0" },
         { ...base, departamento: "" },
         { ...base, foreignResident: true, pais: "", departamento: "", municipio: "", distrito: "" }
       ];
@@ -296,7 +296,7 @@ describe("donar per-field validation", () => {
   it("returns EVERY invalid field at once (no one-error-at-a-time whack-a-mole)", () => {
     const errors = donationStep2FieldErrors({
       ...base,
-      donorDocument: "04182769-0",
+      donorDocument: "90000002-0",
       departamento: "",
       municipio: "",
       distrito: ""
@@ -363,7 +363,7 @@ describe("donar per-field validation", () => {
   });
 
   it("the legacy single-message validators reduce the field maps in the pinned order", () => {
-    const sample = { ...base, donorDocument: "04182769-0", departamento: "" };
+    const sample = { ...base, donorDocument: "90000002-0", departamento: "" };
     expect(donationStep2ValidationMessage(sample)).toBe("Revise el número de DUI.");
   });
 });
@@ -518,7 +518,7 @@ describe("donar intent body", () => {
   });
 
   it("includes the razón social only for NIT (36) donors", () => {
-    const body = donationIntentBody({ ...base, donorDocumentType: "36", donorDocument: "0614-280390-112-1", donorName: " Empresa Ejemplo, S.A. de C.V. " });
+    const body = donationIntentBody({ ...base, donorDocumentType: "36", donorDocument: "0614-000000-112-1", donorName: " Empresa Ejemplo, S.A. de C.V. " });
     expect(body.donorName).toBe("Empresa Ejemplo, S.A. de C.V.");
     // A stray razón social on a non-NIT type is never sent.
     expect(donationIntentBody({ ...base, donorName: "Ignorada" }).donorName).toBeUndefined();

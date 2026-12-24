@@ -3,11 +3,11 @@ import { formatDocument } from "../../src/shared/documentFormat";
 
 describe("formatDocument", () => {
   it("formats a 14-digit NIT with NIT dashes", () => {
-    expect(formatDocument("06142803901122")).toBe("0614-280390-112-2");
+    expect(formatDocument("06140000001122")).toBe("0614-000000-112-2");
   });
 
   it("formats an already-dashed NIT from its digits", () => {
-    expect(formatDocument("0614-280390-112-2")).toBe("0614-280390-112-2");
+    expect(formatDocument("0614-000000-112-2")).toBe("0614-000000-112-2");
   });
 
   it("formats a 9-digit DUI as ########-#", () => {

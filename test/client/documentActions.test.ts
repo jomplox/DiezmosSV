@@ -29,7 +29,7 @@ const HINTS: Record<"resend" | "retry" | "invalidate", Partial<Record<Answer, st
 };
 
 const cde = (state: DocumentActionState["document"]) => ({
-  id: "doc_1", codigo_generacion: "7CAE5F7E-A590-4573-8EF2-FE48B14796C4", numero_control: "DTE-15-M001P004-000000000000009",
+  id: "doc_1", codigo_generacion: "7CAE0000-0000-4000-8000-0000000000C4", numero_control: "DTE-15-M001P004-000000000000009",
   plain_json: "{}", mh_observaciones_json: "[]", amount_cents: 2500, created_at: "2026-07-01T14:00:00.000Z", ...state
 }) as DteDocument;
 const noop = () => undefined;

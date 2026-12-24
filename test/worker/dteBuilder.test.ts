@@ -370,14 +370,14 @@ describe("DTE builders", () => {
 
   it("rejects invalid DUI values in advanced CDE drafts", () => {
     const draft = buildCdeDocument(
-      { ...wompiSample, Cliente: { ...wompiSample.Cliente, DocumentoIdentidad: "00016297-5" } } as WompiWebhook,
+      { ...wompiSample, Cliente: { ...wompiSample.Cliente, DocumentoIdentidad: "90000001-7" } } as WompiWebhook,
       emisorConfig,
       {
         sequence: 1,
         issuedAt: new Date("2026-06-02T14:05:20.742-06:00")
       }
     ) as Record<string, any>;
-    draft.receptor.numDocumento = "00016297-6";
+    draft.receptor.numDocumento = "90000001-8";
 
     expect(() =>
       buildAdvancedCdeDocument(draft, emisorConfig, {
@@ -396,7 +396,7 @@ describe("DTE builders", () => {
     ) as Record<string, any>;
     draft.emisor = {
       ...draft.emisor,
-      numDocumento: "06142803901122",
+      numDocumento: "06140000001122",
       nombre: "Attacker",
       correo: "attacker@example.org"
     };

@@ -42,7 +42,7 @@ describe("audit actor context", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "cf-connecting-ip": "190.86.1.2",
+          "cf-connecting-ip": "203.0.113.86",
           "user-agent": "Mozilla/5.0 Test"
         },
         body: JSON.stringify({ email: "nobody@example.org", password: "whatever" })
@@ -55,7 +55,7 @@ describe("audit actor context", () => {
     expect(response.status).toBe(401);
     const failure = storedRows(db, "audit_logs").find((audit) => audit.action === "LOGIN_FAILED");
     expect(failure).toBeTruthy();
-    expect(failure?.actor_ip).toBe("190.86.1.2");
+    expect(failure?.actor_ip).toBe("203.0.113.86");
     expect(JSON.parse(String(failure?.actor_context))).toMatchObject({
       country: "SV",
       city: "San Salvador",
@@ -141,7 +141,7 @@ describe("audit actor context", () => {
         headers: {
           Authorization: "Bearer test-token",
           "Content-Type": "application/json",
-          "cf-connecting-ip": "201.203.9.9",
+          "cf-connecting-ip": "203.0.113.209",
           "user-agent": "AdminBrowser/1.0"
         },
         body: JSON.stringify({ role: "ADMIN" })
@@ -153,7 +153,7 @@ describe("audit actor context", () => {
 
     expect(response.status).toBe(200);
     const audit = storedRows(db, "audit_logs").find((row) => row.action === "USER_UPDATED");
-    expect(audit?.actor_ip).toBe("201.203.9.9");
+    expect(audit?.actor_ip).toBe("203.0.113.209");
     expect(JSON.parse(String(audit?.actor_context))).toMatchObject({
       asOrganization: "Claro El Salvador",
       userAgent: "AdminBrowser/1.0"
@@ -212,7 +212,7 @@ describe("audit actor context", () => {
       entity_id: "user_operator",
       summary: "Usuario actualizado",
       metadata_json: "{}",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: JSON.stringify({ city: "San Salvador", country: "SV", asOrganization: "Claro El Salvador" }),
       created_at: "2026-06-26T01:46:47.015Z"
     });
@@ -305,7 +305,7 @@ describe("audit actor context", () => {
       entity_id: "user_operator",
       summary: "operator@example.org ascendido",
       metadata_json: JSON.stringify({ email: "operator@example.org" }),
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: sensitiveContext,
       created_at: "2026-06-26T01:46:49.015Z"
     });
@@ -318,7 +318,7 @@ describe("audit actor context", () => {
       entity_id: "doc_projection",
       summary: "Documento reintentado",
       metadata_json: "{}",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: sensitiveContext,
       created_at: "2026-06-26T01:46:48.015Z"
     });
@@ -331,7 +331,7 @@ describe("audit actor context", () => {
       entity_id: "cont_projection",
       summary: "Contingencia abierta",
       metadata_json: "{}",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: sensitiveContext,
       created_at: "2026-06-26T01:46:47.015Z"
     });
@@ -385,7 +385,7 @@ describe("audit actor context", () => {
       entity_id: "user_operator",
       summary: "Usuario actualizado",
       metadata_json: "{}",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: JSON.stringify({ city: "San Salvador", country: "SV" }),
       created_at: "2026-06-26T01:46:47.015Z"
     });
@@ -403,7 +403,7 @@ describe("audit actor context", () => {
       actor_id: "user_admin",
       actor_name: "Ada Admin",
       actor_email: "admin@example.org",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       entity_id: "user_operator"
     });
     expect(JSON.parse(String(body.audit[0]?.actor_context))).toMatchObject({ city: "San Salvador" });
@@ -432,7 +432,7 @@ describe("audit actor context", () => {
       entity_id: "user_operator",
       summary: "Usuario actualizado",
       metadata_json: "{}",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: JSON.stringify({ city: "San Salvador", country: "SV", asOrganization: "Claro El Salvador" }),
       created_at: "2026-06-26T01:46:47.015Z"
     });
@@ -447,7 +447,7 @@ describe("audit actor context", () => {
     expect(body.audit[0]).toMatchObject({
       actor_name: "Ada Admin",
       actor_email: "admin@example.org",
-      actor_ip: "190.86.1.2"
+      actor_ip: "203.0.113.86"
     });
     expect(JSON.parse(String(body.audit[0]?.actor_context))).toMatchObject({ city: "San Salvador" });
   });

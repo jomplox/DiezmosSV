@@ -4,7 +4,7 @@ import { readDonorData, readGiftAmount } from "../../src/shared/donorIntake";
 const domestic = { departamento: "06", municipio: "23", distrito: "14" };
 const foreign = { departamento: "00", municipio: "00", distrito: "00", pais: "US" };
 const passport = { donorDocumentType: "03", donorDocument: "P1234567", ...domestic };
-const empresa = { donorDocumentType: "36", donorDocument: "0614-280390-112-1", donorName: "Empresa Ejemplo", ...domestic };
+const empresa = { donorDocumentType: "36", donorDocument: "0614-000000-112-1", donorName: "Empresa Ejemplo", ...domestic };
 
 function refusals(body: Record<string, unknown>): string[] {
   const read = readDonorData(body);
@@ -26,8 +26,8 @@ describe("donor intake rules", () => {
     ["Otro of 20", { ...passport, donorDocumentType: "37", donorDocument: "A".repeat(20) }, []],
     ["Otro of 21", { ...passport, donorDocumentType: "37", donorDocument: "A".repeat(21) }, ["donorDocument: invalid_document"]],
     ["DUI with a good check digit", { ...passport, donorDocumentType: "13", donorDocument: "100000019" }, []],
-    ["DUI with a bad check digit", { ...passport, donorDocumentType: "13", donorDocument: "04182769-0" }, ["donorDocument: invalid_dui"]],
-    ["NIT of 13 digits", { ...empresa, donorDocument: "0614280390112" }, ["donorDocument: invalid_nit"]],
+    ["DUI with a bad check digit", { ...passport, donorDocumentType: "13", donorDocument: "90000002-0" }, ["donorDocument: invalid_dui"]],
+    ["NIT of 13 digits", { ...empresa, donorDocument: "0614000000112" }, ["donorDocument: invalid_nit"]],
     ["empresa without a razón social", { ...empresa, donorName: " " }, ["donorName: invalid_razon_social"]],
     ["razón social of 200", { ...empresa, donorName: "x".repeat(200) }, []],
     ["razón social of 201", { ...empresa, donorName: "x".repeat(201) }, ["donorName: invalid_razon_social"]],
@@ -74,9 +74,9 @@ describe("donor intake rules", () => {
         donorPais: null
       }
     });
-    expect(readDonorData({ ...empresa, ...foreign, donorDocument: "06142803901121", donorName: " Empresa ", pais: "us" })).toMatchObject({
+    expect(readDonorData({ ...empresa, ...foreign, donorDocument: "06140000001121", donorName: " Empresa ", pais: "us" })).toMatchObject({
       ok: true,
-      data: { donorDocument: "0614-280390-112-1", donorName: "Empresa", donorPais: "US" }
+      data: { donorDocument: "0614-000000-112-1", donorName: "Empresa", donorPais: "US" }
     });
     // "Otro" is stored as typed: it is not an identity document with a canonical case.
     expect(readDonorData({ ...passport, donorDocumentType: "37", donorDocument: "Recibo-9" })).toMatchObject({

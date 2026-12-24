@@ -281,13 +281,13 @@ describe("Stripe signed webhooks", () => {
       stripe_payment_intent_id: "pi_once_fixture",
       stripe_customer_id: "cus_fixture",
       donor_email: "donante@example.org",
-      donor_phone: "+1 281 974 9002",
+      donor_phone: "+1 555 555 0192",
       donor_address_json: JSON.stringify({
-        line1: "332 Tangle Birch Court",
+        line1: "100 Nonexistent Street",
         line2: null,
-        city: "Montgomery",
+        city: "Sampletown",
         state: "TX",
-        postalCode: "77316",
+        postalCode: "00000",
         country: "US"
       })
     });
@@ -296,13 +296,13 @@ describe("Stripe signed webhooks", () => {
     expect(database.prepare(
       "SELECT donor_phone, donor_address_json FROM stripe_gifts WHERE source_id = 'pi_once_fixture'"
     ).get()).toEqual({
-      donor_phone: "+1 281 974 9002",
+      donor_phone: "+1 555 555 0192",
       donor_address_json: JSON.stringify({
-        line1: "332 Tangle Birch Court",
+        line1: "100 Nonexistent Street",
         line2: null,
-        city: "Montgomery",
+        city: "Sampletown",
         state: "TX",
-        postalCode: "77316",
+        postalCode: "00000",
         country: "US"
       })
     });
