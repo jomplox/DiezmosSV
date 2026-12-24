@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { settleStripeGift, type StripeGiftArrival } from "../../src/worker/services/stripeGiftSettlement";
 import { adoptLegacyStripeSubscription } from "../../src/worker/services/stripeLegacyAdoption";
 import { Repository } from "../../src/worker/storage/repository";
 import type { Env } from "../../src/worker/types";
@@ -102,6 +103,24 @@ describe("a one-time gift", () => {
     expect(await overlapEndings(oneTimeGift, before, outer, inner, "one-time")).toEqual(endings);
   });
 
+  it("is complete when the checkout event ends, though the charge landed while it was recorded", async () => {
+    await oneTimeGift();
+    d1.pauseBefore("INSERT OR IGNORE INTO stripe_gifts", async () => {
+      expect(await deliver("charge")).toBe("charge");
+      expect(giftRow()).toBeUndefined();
+    });
+    // The receipt claim, whose repair is the backstop, starts only after this statement.
+    let atTheEnd: unknown;
+    d1.pauseBefore(({ sql, args }) => sql.includes("UPDATE stripe_webhook_events") && args[0] === "PROCESSED", () => {
+      atTheEnd = { evidence: evidenceRows(), receipts: receiptRows() };
+    });
+    expect(await deliver("checkout")).toBe("checkout");
+    expect(atTheEnd).toMatchObject({
+      evidence: oneTimeEvidence("evt_charge"),
+      receipts: ["ORIGINAL PENDING by charge"]
+    });
+  });
+
   it.each(["checkout charge", "charge checkout"])(
     "waits when the charge was for another amount: %s",
     async (order) => {
@@ -135,6 +154,17 @@ describe("a one-time gift", () => {
     d1.failOn(/SET snapshot_hash/);
     expect(await deliverInOrder("charge")).toBe("charge!stripe_event_processing_failed charge");
     expect(receiptRows()).toEqual(["ORIGINAL SENT by charge"]);
+  });
+
+  it("fails the checkout event too when the receipt of an overlapped gift cannot be frozen", async () => {
+    await oneTimeGift();
+    d1.pauseBefore("INSERT OR IGNORE INTO stripe_gifts", async () => {
+      expect(await deliver("charge")).toBe("charge");
+    });
+    d1.failOn(/SET snapshot_hash/);
+    expect(await deliverInOrder("checkout")).toBe("checkout!stripe_event_processing_failed checkout");
+    expect(evidenceRows()).toMatchObject(oneTimeEvidence("evt_charge"));
+    expect(receiptRows()).toEqual(["ORIGINAL SENT by checkout"]);
   });
 
   it("leaves the receipt for review when it cannot be frozen at delivery", async () => {
@@ -242,6 +272,49 @@ describe("an adopted gift, which never gets a receipt", () => {
     expect(giftRow()).toMatchObject({ ...monthlyRow, ...refundedInPart, acknowledgment_suppressed: 1, ...method });
     expect(receiptRows()).toEqual([]);
   });
+
+  it("does not take a method whose charge was for another amount", async () => {
+    await monthlyGift({ paidCents: 2000 });
+    await deliverInOrder("payment charge");
+    await adoptGift();
+    expect(giftRow()).toMatchObject({ ...noMethod, payment_method_type: "legacy_stripe" });
+  });
+});
+
+describe("settleStripeGift", () => {
+  it("says what a one-time gift still lacks", async () => {
+    await oneTimeGift();
+    await deliver("checkout");
+    expect(await settleCharge()).toMatchObject({ gift: giftRow(), lacks: null });
+
+    database.close();
+    openDatabase();
+    await oneTimeGift();
+    expect(await settleCharge()).toEqual({ gift: null, lacks: "SETTLEMENT" });
+
+    database.close();
+    openDatabase();
+    await oneTimeGift();
+    const checkout = database.prepare("SELECT * FROM stripe_checkout_sessions").get() as never;
+    expect(await settle({
+      kind: "CHECKOUT_PAID", checkout, paymentIntentId: "pi_gift", settledAt: new Date(settledAt * 1000).toISOString()
+    })).toMatchObject({ gift: giftRow(), lacks: "PAYMENT_METHOD" });
+  });
+
+  it("says what a monthly gift still lacks", async () => {
+    await monthlyGift();
+    const arrival = (): StripeGiftArrival => ({
+      kind: "INVOICE_PAID",
+      settlement: database.prepare("SELECT * FROM stripe_invoice_settlements").get() as never,
+      checkout: database.prepare("SELECT * FROM stripe_checkout_sessions").get() as never
+    });
+    await deliver("invoice");
+    expect(await settle(arrival())).toEqual({ gift: null, lacks: "SETTLEMENT" });
+    await deliver("payment");
+    expect(await settle(arrival())).toMatchObject({ gift: giftRow(), lacks: "PAYMENT_METHOD" });
+    await deliver("charge");
+    expect(await settle(arrival())).toMatchObject({ gift: giftRow(), lacks: null });
+  });
 });
 
 const noMethod = {
@@ -324,20 +397,20 @@ async function oneTimeGift({ laneMetadata = true, chargedCents = 5000 } = {}): P
   };
 }
 
-async function monthlyGift(): Promise<void> {
+async function monthlyGift({ paidCents = 2500 } = {}): Promise<void> {
   const { sessionId } = await createCheckout(workerEnv, {
     requestId: "2a3f7c1e-51f4-4c55-9a53-0e3c8f8f1a02", amount: 25, frequency: "monthly"
   });
   const checkoutId = String(checkoutRow(database, sessionId).id);
   const charge = succeededCharge({
-    id: "ch_gift", paymentIntentId: "pi_gift", amountCents: 2500, methodType: "link"
+    id: "ch_gift", paymentIntentId: "pi_gift", amountCents: paidCents, methodType: "link"
   });
   events = {
     invoice: event("invoice", "invoice.paid", invoice({
       id: "in_gift", checkoutId, subscriptionId: "sub_gift", amountCents: 2500, paidAt: settledAt
     })),
     payment: event("payment", "invoice_payment.paid", invoicePaymentProof({
-      id: "inpay_gift", invoiceId: "in_gift", amountCents: 2500, paymentIntentId: "pi_gift"
+      id: "inpay_gift", invoiceId: "in_gift", amountCents: paidCents, paymentIntentId: "pi_gift"
     })),
     charge: event("charge", "charge.succeeded", charge),
     refund: event("refund", "charge.refunded", { ...charge, amount_refunded: 1000, refunded: false })
@@ -420,6 +493,20 @@ async function overlapEndings(
     if (endings.at(-1) !== ending) endings.push(ending);
   }
   return endings;
+}
+
+function settle(arrival: StripeGiftArrival) {
+  return settleStripeGift({ env: workerEnv, repo: new Repository(d1.database), now: new Date().toISOString() }, arrival);
+}
+
+/** Settles a charge whose event the webhook has claimed but not finished. */
+async function settleCharge() {
+  const event = JSON.parse(events.charge!);
+  await new Repository(d1.database).claimStripeWebhookEvent({
+    eventId: event.id, eventType: event.type, livemode: false, verifiedSecretSlot: "ACTIVE",
+    verifiedSecretGeneration: "a".repeat(64), claimId: "claim", now: new Date().toISOString()
+  });
+  return settle({ kind: "CHARGE_SUCCEEDED", event, charge: event.data.object });
 }
 
 /** Records the monthly gift as an owner adopting a subscription from a retired site does. */

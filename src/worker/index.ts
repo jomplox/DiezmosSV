@@ -67,7 +67,8 @@ import {
   stripeCheckoutRequestFingerprint,
   validateStripeCheckoutInput
 } from "./services/stripeDonations";
-import { processStripeWebhookEvent, StripeWebhookEventError } from "./services/stripeWebhook";
+import { StripeWebhookEventError } from "./services/stripeEventFields";
+import { processStripeWebhookEvent } from "./services/stripeWebhook";
 import { deliverNextStripeAcknowledgment } from "./services/stripeAcknowledgment";
 import { adoptLegacyStripeSubscription, StripeLegacyAdoptionError } from "./services/stripeLegacyAdoption";
 import { logWorkerError } from "./services/observability";
