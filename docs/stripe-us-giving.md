@@ -107,6 +107,55 @@ Una entrega única se identifica por PaymentIntent. Cada entrega mensual se iden
 
 Las constancias anuales usan una cerca y una instantánea independientes. Una fila sin correo puede aparecer en la vista previa, pero no se envía. Un reembolso cambia la instantánea y permite una constancia corregida claramente identificada; un resultado desconocido después de iniciar un envío queda en revisión, no se reintenta como si no hubiese ocurrido.
 
+### Constancia anual sin resultado conocido
+
+El panel no vuelve a enviar una constancia cuyo correo pudo haber salido sin quedar registrado, ni una que el proveedor de correo no pudo entregar. Las muestra como **omitida**, **en revisión** o **no se pudo confirmar el envío** y no tiene dónde resolverlas: lo resuelve soporte. Mientras tanto nadie debe enviarlas por su cuenta. Si el resultado es desconocido, ese donante tampoco recibe una constancia corregida de ese año.
+
+1. Busque las constancias detenidas. Esta consulta no cambia nada. Muestra correos de donantes: no los copie al caso.
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "SELECT id, year, livemode, revision, donor_email, status, dispatch_started_at, lease_expires_at, failure_code FROM stripe_annual_statement_deliveries WHERE (dispatch_started_at IS NOT NULL AND (status = 'REVIEW' OR (status = 'PROCESSING' AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))) OR (status = 'FAILED' AND retry_safe = 0 AND failure_code = 'E_DELIVERY_FAILED' AND NOT EXISTS (SELECT 1 FROM stripe_annual_statement_deliveries AS other WHERE other.year = stripe_annual_statement_deliveries.year AND other.livemode = stripe_annual_statement_deliveries.livemode AND other.donor_key = stripe_annual_statement_deliveries.donor_key AND (other.revision > stripe_annual_statement_deliveries.revision OR (other.status = 'SENT' AND other.snapshot_hash = stripe_annual_statement_deliveries.snapshot_hash)))) ORDER BY dispatch_started_at, id;"
+   ```
+
+   Siga el paso que corresponde a `status`: `REVIEW` o `PROCESSING`, el 2; `FAILED`, el 3. Si la constancia no aparece, el 4.
+
+2. **Resultado desconocido** (`REVIEW` o `PROCESSING`). Pregunte al proveedor de correo si aceptó un mensaje para `donor_email` alrededor de `dispatch_started_at`. Que no aparezca en el panel, o que el donante no lo encuentre, no prueba que no salió. Registre lo que el proveedor confirmó, para una sola fila y con su `id`. Si el proveedor no puede confirmarlo, no cambie nada.
+
+   Si **sí** lo aceptó:
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "UPDATE stripe_annual_statement_deliveries SET status = 'SENT', processing_claim_id = NULL, lease_expires_at = NULL, provider_id_hash = COALESCE(provider_id_hash, 'owner-confirmed'), failure_code = NULL, retry_safe = 0, sent_at = dispatch_started_at, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'stripe_annual_statement_11111111-1111-4111-8111-111111111111' AND dispatch_started_at IS NOT NULL AND (status = 'REVIEW' OR (status = 'PROCESSING' AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) RETURNING id, status;"
+   ```
+
+   Si **no** lo aceptó:
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "UPDATE stripe_annual_statement_deliveries SET status = 'FAILED', processing_claim_id = NULL, lease_expires_at = NULL, failure_code = 'owner_confirmed_not_sent', retry_safe = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'stripe_annual_statement_11111111-1111-4111-8111-111111111111' AND dispatch_started_at IS NOT NULL AND (status = 'REVIEW' OR (status = 'PROCESSING' AND lease_expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) RETURNING id, status;"
+   ```
+
+3. **No entregada** (`FAILED` con `E_DELIVERY_FAILED`). El proveedor confirmó que ese correo no llegó. Averigüe con él la causa y no siga hasta que esté resuelta: con la misma causa, el envío nuevo fallará igual. Después permita un envío más, para una sola fila y con su `id`:
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "UPDATE stripe_annual_statement_deliveries SET retry_safe = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = 'stripe_annual_statement_11111111-1111-4111-8111-111111111111' AND status = 'FAILED' AND retry_safe = 0 AND failure_code = 'E_DELIVERY_FAILED' AND NOT EXISTS (SELECT 1 FROM stripe_annual_statement_deliveries AS other WHERE other.year = stripe_annual_statement_deliveries.year AND other.livemode = stripe_annual_statement_deliveries.livemode AND other.donor_key = stripe_annual_statement_deliveries.donor_key AND (other.revision > stripe_annual_statement_deliveries.revision OR (other.status = 'SENT' AND other.snapshot_hash = stripe_annual_statement_deliveries.snapshot_hash))) RETURNING id, status;"
+   ```
+
+4. **La consulta no la muestra.** Busque todas las de ese donante y año, con el correo en minúsculas:
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "SELECT id, revision, status, sent_at, lease_expires_at, failure_code, retry_safe FROM stripe_annual_statement_deliveries WHERE donor_key = 'donante@example.org' AND year = 2026 AND livemode = 1 ORDER BY revision;"
+   ```
+
+   Mire la última fila:
+
+   - `SENT`: ya consta como enviada. No la libere ni la envíe a mano; si el donante no la tiene, pregunte al proveedor qué pasó con el mensaje de `sent_at`.
+   - `PROCESSING`: el envío sigue en curso. Espere cinco minutos desde el intento y repita la consulta del paso 1. Si sigue sin aparecer, no salió: envíela desde **Exportar**.
+   - `PENDING`, `FAILED` con `retry_safe` en `1`, o ninguna fila: no salió. Envíela desde **Exportar**.
+   - Otro caso: no cambie nada y consulte a quien mantiene el sistema.
+
+Cada `UPDATE` debe devolver una fila con el `id` que escribió. Si no devuelve ninguna, no cambió nada: deténgase y repita la consulta del paso 1. Anote en el caso el `id`, la respuesta del proveedor y quién la obtuvo.
+
+Después de registrar que no salió, o de permitir un envío más, envíela desde **Exportar**, no a mano: así queda registrada.
+
 ## Configuración Stripe EE. UU. en el panel
 
 Solo el rol **Propietario** usa **Configuración → Stripe EE. UU.**. El panel muestra presencia y estado operacional seguro; ningún secreto, ID de cuenta, cuerpo de webhook, ID de objeto Stripe, dato del donante ni detalle interno de error vuelve al navegador. **Configurado** significa únicamente que existe un valor en el runtime: no demuestra propiedad de la cuenta ni funcionamiento con Stripe. Solo una última entrega de webhook procesada y con `livemode` compatible permite el estado **Verificado por último evento procesado**.
