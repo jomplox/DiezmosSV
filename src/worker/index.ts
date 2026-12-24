@@ -3859,14 +3859,17 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
       }, { status: 409 });
     }
   }
-  let document: Record<string, unknown>;
-  try {
-    const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
-    document = buildDirectCdeDocument({ ...input, ...donorFields }, config, {
+  const buildWithSequence = (sequence: number) =>
+    buildDirectCdeDocument({ ...input, ...donorFields }, config, {
       sequence,
       environment,
       payment: payment.value ?? undefined
     });
+  let document: Record<string, unknown>;
+  try {
+    // Trial build: data that cannot become a CDE must fail before a control number is taken.
+    buildWithSequence(1);
+    document = buildWithSequence(await ctx.repo.nextControlSequence(environment, config.controlPrefix));
   } catch (error) {
     return jsonResponse({ error: "invalid_test_payload", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }
