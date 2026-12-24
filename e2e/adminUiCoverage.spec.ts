@@ -1793,6 +1793,42 @@ test("keeps what the owner typed when an older settings load answers after a new
   }
 });
 
+test("keeps the newer settings when an older load answers after it", async ({ page }) => {
+  let reads = 0;
+  let releaseFirst = () => {};
+  const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/wompi-notifications") return false;
+    reads += 1;
+    const older = reads === 1;
+    if (older) await first;
+    await fulfillJson(route, {
+      wompiNotifications: {
+        emailsNotificacion: older ? "anterior@example.org" : "vigente@example.org",
+        telefonosNotificacion: "",
+        notificarTransaccionCliente: false
+      }
+    });
+    return true;
+  });
+  const emails = page.getByLabel("Correos para notificaciones exitosas de Wompi");
+  try {
+    await openView(page, "Configuración");
+    await expect.poll(() => reads).toBe(1);
+    await openView(page, "Analítica");
+    await openView(page, "Configuración");
+    await openSettings(page, /^Wompi/);
+    await expect(emails).toHaveValue("vigente@example.org");
+    const olderAnswer = page.waitForResponse("**/api/settings/wompi-notifications");
+    releaseFirst();
+    await (await olderAnswer).finished();
+    await settleFrames(page);
+    await expect(emails).toHaveValue("vigente@example.org");
+  } finally {
+    releaseFirst();
+  }
+});
+
 test("keeps the sender and template edits that an older settings load answers after", async ({ page }) => {
   let reads = 0;
   let releaseSecond = () => {};
@@ -1809,7 +1845,7 @@ test("keeps the sender and template edits that an older settings load answers af
       await fulfillJson(route, {
         emailSender: {
           senderName: revised ? "Remitente revisado" : "Remitente",
-          senderAddress: "envios@example.org",
+          senderAddress: revised ? "envios-revisados@example.org" : "envios@example.org",
           replyToAddress: revised ? "revisado@example.org" : "soporte@example.org"
         }
       });
@@ -1834,6 +1870,7 @@ test("keeps the sender and template edits that an older settings load answers af
     return true;
   });
   const senderName = page.getByLabel("Nombre visible del remitente");
+  const replyTo = page.getByLabel("Correo para recibir respuestas (Reply-To)");
   const subject = page.getByLabel("Asunto — Envío de comprobante");
   const refresh = page.getByTitle("Actualizar", { exact: true });
   try {
@@ -1845,12 +1882,15 @@ test("keeps the sender and template edits that an older settings load answers af
     await refresh.click();
     await expect(page.locator(".toast")).toContainText("Configuración no disponible");
     await senderName.fill("Remitente nuevo");
+    await replyTo.fill("respuestas-nuevas@example.org");
     await openSettings(page, /^Plantillas/);
     await subject.fill("Asunto nuevo");
     await openSettings(page, /^Correo/);
     releaseSecond();
-    await expect(page.getByLabel("Correo para recibir respuestas (Reply-To)")).toHaveValue("revisado@example.org");
+    // The address is not a draft: it shows that the older answer has arrived.
+    await expect(page.getByText("Dirección activa: envios-revisados@example.org")).toBeVisible();
     await expect(senderName).toHaveValue("Remitente nuevo");
+    await expect(replyTo).toHaveValue("respuestas-nuevas@example.org");
     await openSettings(page, /^Plantillas/);
     await expect(subject).toHaveValue("Asunto nuevo");
   } finally {
