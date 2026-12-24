@@ -127,24 +127,20 @@ describe.each(CORRECTIONS)("a %s met by an outage of MH's sign-in", (caller) => 
     expectSentOnce(rig, "the deferral's answer is lost");
   });
 
-  it.each([["MH is back", true], ["MH is still down", false]])(
-    "is sent once whatever runs before any statement once there is a CDE, when %s",
-    async (_name, back) => {
+  describe.each([["MH is back", true], ["MH is still down", false]])("when %s", (_name, back) => {
+    it.each([caller, "scheduled job", "operator retry"] as const)("is sent once when the %s runs before any statement once there is a CDE", async (other) => {
       const { steps, created, email } = await statementsOf(caller);
-      for (const other of [caller, "scheduled job", "operator retry"] as const) {
-        for (const step of steps.slice(created + 1, email + 1)) {
-          const rig = await rigInOutage(caller);
-          rig.d1.pauseBefore(statement(step), async () => {
-            if (back) rig.recover();
-            await rig.run[other]();
-          });
-          await settle(rig, caller, await rig.run[caller]());
-          expectSentOnce(rig, `${other} before statement ${step}`);
-        }
+      for (const step of steps.slice(created + 1, email + 1)) {
+        const rig = await rigInOutage(caller);
+        rig.d1.pauseBefore(statement(step), async () => {
+          if (back) rig.recover();
+          await rig.run[other]();
+        });
+        await settle(rig, caller, await rig.run[caller]());
+        expectSentOnce(rig, `${other} before statement ${step}`);
       }
-    },
-    30_000
-  );
+    }, 30_000);
+  });
 
   it("is sent once when it is delivered again at the deferral and MH is slow to answer", async () => {
     const { mark, email } = await statementsOf(caller);
@@ -186,30 +182,30 @@ describe.each(CORRECTIONS)("a %s met by an outage of MH's sign-in", (caller) => 
     });
   });
 
-  it("is sent at most once in any order of statements", async () => {
-    for (let seed = 1; seed <= 40; seed += 1) {
-      const random = randomFrom(seed);
-      const rig = await buildRig(caller);
-      const recovered = rig.mh.signIn;
-      rig.mh.signIn = async () => (random() < 0.5 ? new Response("unavailable", { status: 503 }) : recovered());
-      rig.d1.pauseBefore(() => true, async () => {
-        for (let turns = Math.floor(random() * 6); turns > 0; turns -= 1) await new Promise(setImmediate);
-      }, { times: Infinity });
-      await Promise.all([rig.run[caller](), rig.run[caller](), rig.run["scheduled job"](), rig.run["scheduled job"]()]);
+  // One order to a test, far from the time limit: a test that reaches it goes on running, and what it
+  // sends would be counted in the test after it.
+  it.each(Array.from({ length: 40 }, (_, index) => index + 1))("is sent at most once in any order of statements (seed %i)", async (seed) => {
+    const random = randomFrom(seed);
+    const rig = await buildRig(caller);
+    const recovered = rig.mh.signIn;
+    rig.mh.signIn = async () => (random() < 0.5 ? new Response("unavailable", { status: 503 }) : recovered());
+    rig.d1.pauseBefore(() => true, async () => {
+      for (let turns = Math.floor(random() * 6); turns > 0; turns -= 1) await new Promise(setImmediate);
+    }, { times: Infinity });
+    await Promise.all([rig.run[caller](), rig.run[caller](), rig.run["scheduled job"](), rig.run["scheduled job"]()]);
 
-      const { transmissions, document, correction } = rig.observe();
-      expect(transmissions, `seed ${seed}`).toBeLessThanOrEqual(1);
-      // The second delivery can end the correction at two points where it cannot tell what the first
-      // one is doing: it finds the mark, or the CDE just created. The claim stays, so a person is told.
-      if (["MH_DISPATCH_UNCERTAIN", "FISCAL_CORRECTION_EXISTING_DOCUMENT_MISMATCH"].includes(correction?.failure)) {
-        expect(document.status === "ACCEPTED" || document.claim !== null, `seed ${seed}`).toBe(true);
-        continue;
-      }
-      rig.recover();
-      await rig.run[caller]();
-      await rig.run["scheduled job"]();
-      expectSentOnce(rig, `seed ${seed}`);
+    const { transmissions, document, correction } = rig.observe();
+    expect(transmissions).toBeLessThanOrEqual(1);
+    // The second delivery can end the correction at two points where it cannot tell what the first
+    // one is doing: it finds the mark, or the CDE just created. The claim stays, so a person is told.
+    if (["MH_DISPATCH_UNCERTAIN", "FISCAL_CORRECTION_EXISTING_DOCUMENT_MISMATCH"].includes(correction?.failure)) {
+      expect(document.status === "ACCEPTED" || document.claim !== null).toBe(true);
+      return;
     }
+    rig.recover();
+    await rig.run[caller]();
+    await rig.run["scheduled job"]();
+    expectSentOnce(rig, `seed ${seed}`);
   }, 30_000);
 });
 
