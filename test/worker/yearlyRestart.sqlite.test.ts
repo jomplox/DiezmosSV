@@ -3,7 +3,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { validateCde } from "../../src/worker/domain/schema";
+import worker from "../../src/worker/index";
+import { MhClient, MhPreDispatchError } from "../../src/worker/services/mhClient";
 import { Repository } from "../../src/worker/storage/repository";
+import type { DteDocumentRecord, IssuanceMessage } from "../../src/worker/types";
 import { advancedCdeDraft } from "./support/dteFixtures";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { SqliteD1 } from "./support/sqliteD1";
@@ -473,5 +476,53 @@ describe("redeploying after a late rollback", () => {
     expect(await repository.reserveWompiDocumentIdentifiers("a", "00", PREFIX, "2027-11-20")).toEqual(reserved);
     await bench.pipeline.processWompiEvent("a");
     expect(await repository.reserveWompiDocumentIdentifiers("a", "00", PREFIX, "2027-11-20")).toEqual(reserved);
+  });
+});
+
+// A saved CDE keeps its number and generation code whatever stops the Worker afterwards.
+describe("a CDE left SIGNED", () => {
+  async function gift() {
+    const { database } = databaseAt(813);
+    const bench = await issuanceBench(database);
+    setClock("2027-01-04T15:00:00.000Z");
+    seedWompiEvent(database, "a", "2027-01-04T08:00:00-06:00");
+    const saved = async () => (await bench.repository.getDteDocumentByWompiEvent("a"))!;
+    return { bench, saved, sweep: () => worker.scheduled(
+      { cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, bench.runtime
+    ) };
+  }
+  const unchanged = ({ numero_control, codigo_generacion, signed_jws }: DteDocumentRecord) =>
+    ({ numero_control, codigo_generacion, signed_jws });
+
+  it("is finished by the scheduled job when MH could not be reached", async () => {
+    const { bench, saved, sweep } = await gift();
+    vi.spyOn(MhClient.prototype, "transmitDte").mockRejectedValueOnce(new MhPreDispatchError("sin conexión", new Error("ECONNRESET")));
+    await bench.pipeline.processWompiEvent("a");
+    const left = await saved();
+    expect(left).toMatchObject({ status: "SIGNED", numero_control: controlNumber(1), transmission_deferred_at: expect.any(String) });
+
+    await sweep();
+
+    expect(await saved()).toMatchObject({ status: "ACCEPTED", ...unchanged(left) });
+  });
+
+  it("is finished by the redelivered message, not the scheduled job, when the Worker died before sending", async () => {
+    const { bench, saved, sweep } = await gift();
+    const claim = vi.spyOn(Repository.prototype, "claimDocumentTransmission")
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const message = { id: "m", body: { wompiEventId: "a" }, ack: vi.fn(), retry: vi.fn() };
+    const batch = { queue: "issuance", messages: [message] } as unknown as MessageBatch<IssuanceMessage>;
+    void worker.queue(batch, bench.runtime);
+    await vi.waitFor(() => expect(claim).toHaveBeenCalled());
+    const left = await saved();
+    expect(left).toMatchObject({ status: "SIGNED", numero_control: controlNumber(1), transmission_deferred_at: null });
+
+    setClock("2027-01-05T15:00:00.000Z");
+    await sweep();
+    expect(await saved()).toMatchObject({ status: "SIGNED" });
+
+    await worker.queue(batch, bench.runtime);
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(await saved()).toMatchObject({ status: "ACCEPTED", ...unchanged(left) });
   });
 });
