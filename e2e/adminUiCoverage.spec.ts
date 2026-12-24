@@ -1220,7 +1220,7 @@ test("preloads and edits owner-visible U.S. organization settings while Stripe c
     timeZone: "America/New_York",
     organizationPhone: "+1 (616) 555-0143",
     organizationWebsite: "https://example.org",
-    organizationMailingAddress: "100 Example Avenue\nGrandville, MI 49418\nUnited States",
+    organizationMailingAddress: "100 Example Avenue\nExample City, NY 10001\nUnited States",
     signerName: "Alex Example",
     signerTitle: "Treasurer"
   };

@@ -128,7 +128,6 @@ import {
   findCatalogOption,
   getCat013Municipalities
 } from "../shared/catalogs";
-import { stripeUsConfiguredLegalNameForDisplay } from "../shared/stripeUsConfiguration";
 import { aggregateDonorContacts, buildContactsCsv, resolveContactColumns, contactsCsvFilename } from "./services/contacts";
 import { buildDonorExplorerCsv, donorExplorerCsvFilename } from "./services/donorExport";
 import { buildF960Csv, buildF960Selection, buildF960Xlsx, XLSX_MIME, type F960Selection } from "./services/f960";
@@ -4894,7 +4893,7 @@ async function handleStripeSettings(ctx: ApiRouteContext): Promise<Response> {
         credentials: status.groups.stripe,
         operational: status.stripeOperational,
         configuration: {
-          legalName: stripeUsConfiguredLegalNameForDisplay(ctx.env.STRIPE_US_LEGAL_NAME),
+          legalName: ctx.env.STRIPE_US_LEGAL_NAME?.trim() ?? "",
           ein: ctx.env.STRIPE_US_EIN?.trim() ?? "",
           timeZone: ctx.env.STRIPE_US_TIME_ZONE?.trim() ?? "",
           organizationPhone: ctx.env.STRIPE_US_PHONE?.trim() ?? "",
@@ -4912,12 +4911,7 @@ async function handleStripeSettings(ctx: ApiRouteContext): Promise<Response> {
     malformed: "throw"
   })) as StripeCredentialUpdateInput;
   try {
-    const configuredLegalName = ctx.env.STRIPE_US_LEGAL_NAME;
-    const submittedLegalName = input.legalName?.trim();
-    const credentialInput = submittedLegalName === stripeUsConfiguredLegalNameForDisplay(configuredLegalName)
-      ? { ...input, legalName: configuredLegalName }
-      : input;
-    const patch = buildStripeCredentialSecretPatch(credentialInput, ctx.env);
+    const patch = buildStripeCredentialSecretPatch(input, ctx.env);
     if (Object.keys(patch).length === 0) {
       return jsonResponse({ error: "no_stripe_credentials_supplied" }, { status: 400 });
     }

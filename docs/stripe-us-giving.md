@@ -10,11 +10,11 @@ Cada entrega estadounidense recibe un acuse inmediato 501(c)(3) en español, con
 
 ## Frontera de correo de recibo Stripe
 
-La aplicación omite `receipt_email` de toda Checkout Session, incluso de los datos anidados de PaymentIntent, suscripción, factura y Customer. Esto no impide que Stripe recopile `customer_details.email` en su formulario: el webhook usa ese correo después para el acuse 501(c)(3) con marca Elim. Recopilarlo para ese acuse es distinto de solicitar un recibo automático de Stripe.
+La aplicación omite `receipt_email` de toda Checkout Session, incluso de los datos anidados de PaymentIntent, suscripción, factura y Customer. Esto no impide que Stripe recopile `customer_details.email` en su formulario: el webhook usa ese correo después para el acuse 501(c)(3) con la marca de la organización. Recopilarlo para ese acuse es distinto de solicitar un recibo automático de Stripe.
 
 Omitir `receipt_email` no desactiva por sí solo los recibos automáticos de Stripe. **Successful payments** es una configuración de correos de clientes a nivel de cuenta, no una opción que pueda suprimirse por Checkout Session. Durante el congelamiento actual de producción no se cambia esta configuración.
 
-En una ventana de producción aprobada por el propietario, cambie la cuenta en **Dashboard → Settings → Business → Customer emails → Payments → disable `Successful payments`**. Preserve los correos de servicio de suscripción que sean necesarios y distintos de los recibos de pagos exitosos, salvo aprobación separada. Después del cambio aprobado, complete una donación controlada y verifique que llegue exactamente un acuse con marca Elim y ningún recibo automático adicional de Stripe.
+En una ventana de producción aprobada por el propietario, cambie la cuenta en **Dashboard → Settings → Business → Customer emails → Payments → disable `Successful payments`**. Preserve los correos de servicio de suscripción que sean necesarios y distintos de los recibos de pagos exitosos, salvo aprobación separada. Después del cambio aprobado, complete una donación controlada y verifique que llegue exactamente un acuse con la marca de la organización y ningún recibo automático adicional de Stripe.
 
 Referencias oficiales: [recibos de pagos](https://docs.stripe.com/payments/advanced/receipts) y [correos de facturación](https://docs.stripe.com/invoicing/send-email).
 
@@ -68,7 +68,7 @@ No cambiar ni modificar **live** hasta completar y documentar todo este bloque e
    - `STRIPE_WEBHOOK_SECRET=whsec_…`
    - `STRIPE_PAYMENT_METHOD_CONFIGURATION_ID=pmc_…`
    - `STRIPE_BILLING_PORTAL_CONFIGURATION_ID=bpc_…`
-   - `STRIPE_US_LEGAL_NAME=<nombre legal exacto de la entidad estadounidense>`
+   - `STRIPE_US_LEGAL_NAME=<nombre legal de la entidad estadounidense, con las mayúsculas y tildes que verán los donantes>`
    - `STRIPE_US_EIN=NN-NNNNNNN`
    - `STRIPE_US_PHONE=<teléfono público de la entidad estadounidense>`
    - `STRIPE_US_WEBSITE=https://…`
@@ -113,7 +113,7 @@ Los valores son de reemplazo por escritura y se limpian al guardar; los vacíos 
 | `STRIPE_WEBHOOK_SECRET_NEXT` | Secreto `whsec_…` preparado, de solo escritura, para rotación escalonada. |
 | `STRIPE_PAYMENT_METHOD_CONFIGURATION_ID` | ID `pmc_…`, de solo escritura y estado solamente; la aplicación no verifica su cuenta o propiedad. |
 | `STRIPE_BILLING_PORTAL_CONFIGURATION_ID` | ID `bpc_…`, de solo escritura y estado solamente; la aplicación no verifica su cuenta o propiedad. |
-| `STRIPE_US_LEGAL_NAME` / `STRIPE_US_EIN` | Identidad exacta de la entidad estadounidense para acuses y constancias; reemplazo de solo escritura. |
+| `STRIPE_US_LEGAL_NAME` / `STRIPE_US_EIN` | Identidad exacta de la entidad estadounidense para acuses y constancias; el nombre se imprime tal como está guardado. |
 | `STRIPE_US_TIME_ZONE` | Zona IANA de los años y fechas de constancias; valor visible y editable. |
 | `STRIPE_US_PHONE` / `STRIPE_US_WEBSITE` / `STRIPE_US_MAILING_ADDRESS` | Bloque público de contacto impreso con la composición legal de los recibos y constancias; reemplazo de solo escritura. |
 | `STRIPE_US_SIGNER_NAME` / `STRIPE_US_SIGNER_TITLE` | Representante autorizado impreso en el recibo inmediato; reemplazo de solo escritura. |
