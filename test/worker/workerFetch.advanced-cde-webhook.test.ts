@@ -1358,7 +1358,7 @@ describe("Wompi webhook integration", () => {
 
   it("normalizes the stored raw Wompi body before generating the queued CDE", async () => {
     const db = migratedDatabase();
-    insertRow(db, "donation_intents", makeIntent({ ...makeIntent({ id: "di_pipeline_1", amount_cents: 2500, wompi_id_enlace: 555002 }) }));
+    insertRow(db, "donation_intents", makeIntent({ id: "di_pipeline_1", amount_cents: 2500, wompi_id_enlace: 555002 }));
     const secret = "wompi-secret";
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
