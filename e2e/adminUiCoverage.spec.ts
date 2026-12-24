@@ -1170,6 +1170,31 @@ test("shows a CDE's new state when it changed while its receipt was being resent
   await expect(row).toContainText("RECHAZADO");
 });
 
+for (const section of ["Documentos", "Fallos"]) {
+  test(`says why Cargar más failed in ${section}, and returns to sign-in when the session expired`, async ({ page }) => {
+    let failure = 503;
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname !== "/api/documents") return false;
+      if (url.searchParams.has("cursor")) {
+        await fulfillJson(route, { error: "Documentos no disponible" }, failure);
+      } else {
+        await fulfillJson(route, { documents: [listedDocument(1)], hasMore: true, nextCursor: "older", limit: 50 });
+      }
+      return true;
+    });
+    await openView(page, section);
+    const more = page.getByRole("button", { name: "Cargar más" });
+    await more.click();
+    await expect(page.locator(".toast")).toContainText("Documentos no disponible");
+    // What was on screen stays, and the page can be asked for again.
+    await expect(page.getByText("Mostrando 1 CDE")).toBeVisible();
+
+    failure = 401;
+    await more.click();
+    await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+  });
+}
+
 test("lists each CDE as a card on a phone, without sideways scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installDocumentList(page);
@@ -2194,6 +2219,38 @@ test("saves the sender, and reads it again after new credentials or a new organi
   // Saving the other secrets empties their fields, never the organization being edited.
   await openSettings(page, /^Stripe EE\. UU\./);
   await expect(legalName).toHaveValue("Nombre legal sin guardar");
+});
+
+test("keeps the U.S. organization fields typed before the first Stripe answer", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let saved: unknown = null;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/stripe" && route.request().method() === "POST") {
+      saved = route.request().postDataJSON();
+      await fulfillJson(route, { updated: ["STRIPE_US_LEGAL_NAME"] });
+      return true;
+    }
+    if (url.pathname === "/api/settings/stripe") await held;
+    return answerWritableSettings(route, url);
+  });
+  const legalName = page.getByLabel("Nombre legal");
+  const signer = page.getByLabel("Nombre del firmante autorizado");
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Stripe EE\. UU\./);
+    await legalName.fill("Example Church of Texas, Inc.");
+    release();
+    // What the owner has not touched takes the saved value.
+    await expect(signer).toHaveValue(STRIPE_ORGANIZATION.signerName);
+    await expect(legalName).toHaveValue("Example Church of Texas, Inc.");
+    // Only the edit is sent.
+    await page.getByRole("button", { name: "Guardar configuración de Stripe" }).click();
+    await expect.poll(() => saved).toMatchObject({ legalName: "Example Church of Texas, Inc." });
+    expect(saved).not.toHaveProperty("signerName");
+  } finally {
+    release();
+  }
 });
 
 test("drops a Stripe status asked for before a save", async ({ page }) => {
