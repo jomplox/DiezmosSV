@@ -5,6 +5,11 @@ import {
 } from "./stripeDonations";
 import { sha256Hex, utf8Bytes } from "../utils/encoding";
 
+const REQUEST_TIMEOUT_MS = 80_000;
+const REQUEST_REPETITIONS = 2;
+/** How long one create can keep sending requests to Stripe, but for the second or two of pauses between them. */
+export const STRIPE_CREATE_DURATION_LIMIT_MS = REQUEST_TIMEOUT_MS * (1 + REQUEST_REPETITIONS);
+const LISTED_SESSIONS_LIMIT = 500;
 const MOCK_EXPIRES_AT = 1_786_370_400;
 
 export interface StripeCheckoutSnapshot {
@@ -70,6 +75,8 @@ export interface StripeGateway {
     idempotencyKey: string
   ): Promise<StripeCheckoutSnapshot>;
   retrieveCheckoutSession(sessionId: string): Promise<StripeCheckoutSnapshot>;
+  /** Every Checkout Session of the account created since then, or an error when there are too many to read. */
+  listCheckoutSessionsSince(createdFromSeconds: number): Promise<StripeCheckoutSnapshot[]>;
   createBillingPortalSession(input: {
     customerId: string;
     configurationId: string;
@@ -111,7 +118,8 @@ export function createStripeGateway(configuration: StripeRuntimeConfiguration): 
   const stripe = new Stripe(configuration.apiKey, {
     apiVersion: STRIPE_API_VERSION,
     httpClient: Stripe.createFetchHttpClient(),
-    maxNetworkRetries: 2,
+    timeout: REQUEST_TIMEOUT_MS,
+    maxNetworkRetries: REQUEST_REPETITIONS,
     telemetry: false,
     ...(proxy ? {
       host: proxy.hostname,
@@ -164,6 +172,18 @@ class ApiStripeGateway implements StripeGateway {
 
   async retrieveCheckoutSession(sessionId: string): Promise<StripeCheckoutSnapshot> {
     return checkoutSnapshot(await this.stripe.checkout.sessions.retrieve(sessionId));
+  }
+
+  async listCheckoutSessionsSince(createdFromSeconds: number): Promise<StripeCheckoutSnapshot[]> {
+    const sessions: StripeCheckoutSnapshot[] = [];
+    for await (const session of this.stripe.checkout.sessions.list({
+      created: { gte: createdFromSeconds },
+      limit: 100
+    })) {
+      if (sessions.length === LISTED_SESSIONS_LIMIT) throw new Error("Too many Stripe Checkout Sessions to list");
+      sessions.push(checkoutSnapshot(session));
+    }
+    return sessions;
   }
 
   async retrieveLegacySubscription(subscriptionId: string): Promise<StripeLegacySubscriptionSnapshot> {
@@ -292,6 +312,8 @@ export class MockStripeAccount {
   private readonly openedByKey = new Map<string, { request: string; session: StripeCheckoutSnapshot }>();
   private readonly createFailures: Array<{ failure: MockStripeFailure; afterOpening: boolean }> = [];
   private readonly retrieveFailures: MockStripeFailure[] = [];
+  private readonly listFailures: MockStripeFailure[] = [];
+  private readonly createdAt = new Map<string, number>();
 
   /** Fails the next create not already planned for. `afterOpening` loses only the answer: the session exists. */
   failNextCreate(failure: MockStripeFailure, { afterOpening = false } = {}): void {
@@ -300,6 +322,10 @@ export class MockStripeAccount {
 
   failNextRetrieve(failure: MockStripeFailure): void {
     this.retrieveFailures.push(failure);
+  }
+
+  failNextList(failure: MockStripeFailure): void {
+    this.listFailures.push(failure);
   }
 
   create(params: Stripe.Checkout.SessionCreateParams, idempotencyKey: string): StripeCheckoutSnapshot {
@@ -327,6 +353,12 @@ export class MockStripeAccount {
     const planned = this.retrieveFailures.shift();
     if (planned) throw mockStripeError(planned);
     return this.sessions.find((session) => session.id === sessionId) ?? null;
+  }
+
+  listSince(createdFromSeconds: number): StripeCheckoutSnapshot[] {
+    const planned = this.listFailures.shift();
+    if (planned) throw mockStripeError(planned);
+    return this.sessions.filter(({ id }) => (this.createdAt.get(id) ?? Infinity) >= createdFromSeconds);
   }
 
   private open(params: Stripe.Checkout.SessionCreateParams): StripeCheckoutSnapshot {
@@ -357,6 +389,7 @@ export class MockStripeAccount {
       expiresAt: MOCK_EXPIRES_AT
     };
     this.sessions.push(session);
+    this.createdAt.set(id, Math.floor(Date.now() / 1000));
     return session;
   }
 }
@@ -421,6 +454,10 @@ class MockStripeGateway extends ApiStripeGateway {
       metadata: {},
       expiresAt: MOCK_EXPIRES_AT
     };
+  }
+
+  async listCheckoutSessionsSince(createdFromSeconds: number): Promise<StripeCheckoutSnapshot[]> {
+    return this.account.listSince(createdFromSeconds);
   }
 
   async createBillingPortalSession(input: {

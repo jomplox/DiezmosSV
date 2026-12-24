@@ -112,6 +112,7 @@ import {
   hasValidStripePortalCapability as hasValidStripePortalCapabilityRepository,
   issueStripePortalEmailLink as issueStripePortalEmailLinkRepository,
   getStripeCheckoutByPortalEmailLink as getStripeCheckoutByPortalEmailLinkRepository,
+  ruleOutStripeCheckoutSession as ruleOutStripeCheckoutSessionRepository,
   rotateStripePortalCapability as rotateStripePortalCapabilityRepository,
   reserveStripeCheckout as reserveStripeCheckoutRepository,
   saveStripeAcknowledgmentSnapshot as saveStripeAcknowledgmentSnapshotRepository,
@@ -434,6 +435,12 @@ export class Repository {
     input: Parameters<typeof failStripeCheckoutCreationRepository>[1]
   ): Promise<boolean> {
     return failStripeCheckoutCreationRepository(this.db, input);
+  }
+
+  async ruleOutStripeCheckoutSession(
+    lookedUp: Parameters<typeof ruleOutStripeCheckoutSessionRepository>[1]
+  ): Promise<StripeCheckoutRecord | null> {
+    return ruleOutStripeCheckoutSessionRepository(this.db, lookedUp);
   }
 
   async reclaimStripeCheckoutCreation(

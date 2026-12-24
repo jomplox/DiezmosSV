@@ -1723,8 +1723,8 @@ function stripeCheckoutContext(ctx: ApiRouteContext): StripeCheckoutContext {
   return { env: ctx.env, repo: ctx.repo, url: ctx.url, clientIp: clientIpFrom(ctx.request) };
 }
 
-// The donor's browser starts a new gift only on a 409 `stripe_checkout_unavailable`; after
-// any other answer it repeats the same request.
+// The donor's browser starts a new gift only on a 409 `stripe_checkout_unavailable` or
+// `stripe_checkout_not_opened`; after any other answer it repeats the same request.
 const STRIPE_CHECKOUT_REFUSALS: Record<StripeCheckoutRefusal, { status: number; error: string; message: string }> = {
   IN_PROGRESS: {
     status: 409,
@@ -1740,6 +1740,11 @@ const STRIPE_CHECKOUT_REFUSALS: Record<StripeCheckoutRefusal, { status: number; 
     status: 409,
     error: "stripe_checkout_unavailable",
     message: "Inicie una nueva entrega para continuar con Stripe."
+  },
+  NOT_OPENED: {
+    status: 409,
+    error: "stripe_checkout_not_opened",
+    message: "Su entrega no llegó a iniciarse y no se ha recibido nada. Puede comenzar de nuevo."
   },
   CONFLICT: {
     status: 409,
