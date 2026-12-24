@@ -72,7 +72,7 @@ async function settle(
   owed: Awaited<ReturnType<Repository["listOwedInvalidationNotices"]>>[number]
 ): Promise<void> {
   const document = await repo.getDteDocument(owed.document_id);
-  if (!document?.donor_email) {
+  if (!document) {
     return;
   }
   const actor = { actorType: "SYSTEM" } as const;
@@ -81,6 +81,9 @@ async function settle(
     // under its own incident, so the next one gets another.
     const incidentId = owed.unconfirmed_alerts ? `${owed.id}:${owed.unconfirmed_alerts + 1}` : owed.id;
     await alertPerson(env, repo, document, incidentId, owed.outcome_class ?? "UNKNOWN");
+    return;
+  }
+  if (!document.donor_email) {
     return;
   }
   const giveUp = async (claim: { id: string; claimToken: string }, outcomeClass: "UNKNOWN" | "NOT_SENT", failureCode: string) => {

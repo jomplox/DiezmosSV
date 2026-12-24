@@ -3,15 +3,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { DetailPanel, DocumentTable, Stats } from "../../src/client/documentsView";
 import type { DteDocument } from "../../src/client/types";
-import { makeDocument } from "../worker/fixtures";
 
 // Without an address for alerts this sign is all an operator gets, so it must be where they
 // look: the row, the count of failures and the CDE's own page.
 
 const invalidated = (review: DteDocument["invalidation_notice_review"]) => ({
-  ...makeDocument({ status: "INVALIDATED" }),
+  id: "doc_1", status: "INVALIDATED", codigo_generacion: "7CAE5F7E-A590-4573-8EF2-FE48B14796C4",
+  numero_control: "DTE-15-M001P004-000000000000009", plain_json: "{}", amount_cents: 2500,
+  created_at: "2026-07-01T14:00:00.000Z", accepted_at: "2026-07-01T14:00:00.000Z",
   invalidation_notice_review: review
-}) as unknown as DteDocument;
+}) as DteDocument;
 
 const text = (markup: string) => markup.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const panel = (document: DteDocument) => {

@@ -26,6 +26,7 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
 const MARK_DISPATCH = /UPDATE email_deliveries\s+SET provider_dispatch_started_at/;
+const RECORD_ALERT = /UPDATE operational_alert_deliveries\s+SET status = \?/;
 const FINALIZE = /UPDATE email_deliveries\s+SET status = \?/;
 const audit = (action: string) => ({ sql, args }: { sql: string; args: readonly unknown[] }) =>
   sql.includes("INSERT INTO audit_logs") && args.includes(action);
@@ -438,6 +439,7 @@ describe("the scheduled job", () => {
     await rig.later(25 * HOUR);
 
     expect(rig.messages).toEqual([]);
+    expect(await rig.fallos()).toEqual([]);
     expect(rig.notices()).toEqual(row ? [expect.objectContaining(row)] : []);
   });
 
@@ -479,8 +481,8 @@ describe("the scheduled job", () => {
 });
 
 describe("one run of the scheduled job", () => {
-  const owe = async (rig: Rig, count: number) => {
-    for (let index = 1; index <= count; index += 1) {
+  const owe = async (rig: Rig, last: number, first = 1) => {
+    for (let index = first; index <= last; index += 1) {
       const id = `doc_${index}`;
       if (index > 1) {
         insertDocument(rig.database, acceptedDocument({
@@ -512,20 +514,23 @@ describe("one run of the scheduled job", () => {
     expect(tried(rig).slice(5)).toEqual([2, 2]);
   });
 
-  it("does not let alerts that keep failing hold up the notices", async () => {
+  it.each([
+    ["is refused every time", (rig: Rig) => rig.alertProvider.fail(notSent())],
+    ["went out and could not be recorded", (rig: Rig) => rig.d1.failOn(RECORD_ALERT, { times: 24 })],
+    ["has no address to go to", (rig: Rig) => rig.alertsGoTo("")]
+  ])("reaches a new notice behind many that wait for a person and whose alert %s", async (_case, alerts) => {
     const rig = buildRig();
     rig.provider.fail(new Error("socket hang up"));
-    rig.alertProvider.fail(notSent());
-    await owe(rig, 6);
-    insertDocument(rig.database, acceptedDocument({ id: "doc_late", wompi_event_id: "wompi_late", codigo_generacion: "7CAE5F7E-A590-4573-8EF2-FE48B1479699", numero_control: "DTE-15-M001P004-000000000000199", donor_email: "late@example.org" }));
+    alerts(rig);
+    await owe(rig, 24);
+    vi.setSystemTime(Date.now() + 2 * HOUR);
     rig.provider.fail(notSent());
-    await rig.invalidate("doc_late");
+    await owe(rig, 25, 25);
     rig.provider.fail(undefined);
 
-    await rig.later(2 * HOUR);
-    await rig.later(15 * MINUTE);
+    for (let run = 0; run < 12; run += 1) await rig.later(15 * MINUTE);
 
-    expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_late", status: "SENT" });
+    expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_25", status: "SENT" });
   });
 });
 
