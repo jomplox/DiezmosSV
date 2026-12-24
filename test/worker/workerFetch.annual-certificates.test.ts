@@ -275,6 +275,7 @@ describe("annual donor certificates", () => {
       sent: 1,
       skipped: 0,
       failed: 0,
+      review: 0,
       hasMore: false,
       nextCursor: null
     });
@@ -335,6 +336,7 @@ describe("annual donor certificates", () => {
       sent: 0,
       skipped: 0,
       failed: 0,
+      review: 0,
       hasMore: false,
       nextCursor: null
     });
@@ -399,6 +401,7 @@ describe("annual donor certificates", () => {
       sent: 1,
       skipped: 0,
       failed: 0,
+      review: 0,
       hasMore: false,
       nextCursor: null
     });
@@ -425,9 +428,11 @@ describe("annual donor certificates", () => {
         "hasMore",
         "mode",
         "processed",
+        "review",
         "sent",
         "skipped"
       ]);
+      expect(audit.summary).toContain("0 fallidas, 0 en revisión;");
       expect(metadata).not.toHaveProperty("after");
       expect(metadata).not.toHaveProperty("nextCursor");
       expect(metadata).not.toHaveProperty("groupKey");
@@ -623,6 +628,7 @@ describe("annual donor certificates", () => {
       sent: 1,
       skipped: 0,
       failed: 0,
+      review: 0,
       hasMore: false,
       nextCursor: null
     });
