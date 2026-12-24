@@ -18,6 +18,7 @@ import { pngBytes as generatePngBytes } from "../worker/support/rasterFixtures";
 const pngBytes = Buffer.from(generatePngBytes(2, 2, { red: 20, green: 60, blue: 200 }));
 const givebutterFundFixtures = { tithe: "731902", offering: "842013" } as const;
 const dotenvFundFixtures = { tithe: "519753", offering: "628401" } as const;
+const givebutterAboutFixture = "https://campaign.example.org/about";
 const adsConversionFixture = "AW-123456789/AbCdEfGhIj_kl-mn";
 const roots: string[] = [];
 const runPrivateBuild = (
@@ -76,6 +77,7 @@ describe("private release builds", () => {
         VITE_GIVEBUTTER_CAMPAIGN: "ambient-campaign-override",
         VITE_GIVEBUTTER_TITHE_FUND_ID: "ambient-tithe-override",
         VITE_GIVEBUTTER_OFFERING_FUND_ID: "ambient-offering-override",
+        VITE_GIVEBUTTER_ABOUT_URL: "https://ambient.example.org/about",
         VITE_GOOGLE_ADS_DONATION_SEND_TO: "ambient-ads-override",
         VITE_PRIVATE_SENTINEL: "uppercase-private-canary",
         ViTe_MIXED_SENTINEL: "mixed-case-private-canary"
@@ -116,6 +118,7 @@ describe("private release builds", () => {
       expect(call.options.env.VITE_GIVEBUTTER_CAMPAIGN).toBe("campaign-fixture");
       expect(call.options.env.VITE_GIVEBUTTER_TITHE_FUND_ID).toBe(givebutterFundFixtures.tithe);
       expect(call.options.env.VITE_GIVEBUTTER_OFFERING_FUND_ID).toBe(givebutterFundFixtures.offering);
+      expect(call.options.env.VITE_GIVEBUTTER_ABOUT_URL).toBe(givebutterAboutFixture);
       expect(call.options.env.VITE_GOOGLE_ADS_DONATION_SEND_TO).toBe(adsConversionFixture);
       expect(call.options.env.INHERITED_TEST_VALUE).toBe("available-to-build");
       expect(call.options.env.PATH).toBe("/fixture/bin");
@@ -153,6 +156,7 @@ describe("private release builds", () => {
     const fixture = deploymentFixture("staging");
     const configWithoutFunds = readFileSync(fixture.configPath, "utf8")
       .replace(/^VITE_GIVEBUTTER_(?:TITHE|OFFERING)_FUND_ID=.*\n/gm, "")
+      .replace(/^VITE_GIVEBUTTER_ABOUT_URL=.*\n/gm, "")
       .replace(/^VITE_GOOGLE_ADS_DONATION_SEND_TO=.*\n/gm, "");
     writeFileSync(fixture.configPath, configWithoutFunds, { mode: 0o600 });
     const { calls, spawnImpl } = recordingSpawn(0);
@@ -170,6 +174,7 @@ describe("private release builds", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].options.env.VITE_GIVEBUTTER_TITHE_FUND_ID).toBe("");
     expect(calls[0].options.env.VITE_GIVEBUTTER_OFFERING_FUND_ID).toBe("");
+    expect(calls[0].options.env.VITE_GIVEBUTTER_ABOUT_URL).toBe("");
     expect(calls[0].options.env.VITE_GOOGLE_ADS_DONATION_SEND_TO).toBe("");
   });
 
@@ -419,6 +424,7 @@ function deploymentFixture(target: "staging" | "production"): Fixture {
       "VITE_GIVEBUTTER_CAMPAIGN=campaign-fixture",
       `VITE_GIVEBUTTER_TITHE_FUND_ID=${givebutterFundFixtures.tithe}`,
       `VITE_GIVEBUTTER_OFFERING_FUND_ID=${givebutterFundFixtures.offering}`,
+      `VITE_GIVEBUTTER_ABOUT_URL=${givebutterAboutFixture}`,
       `VITE_GOOGLE_ADS_DONATION_SEND_TO=${adsConversionFixture}`,
       `DIEZMOSSV_APP_ORIGIN=https://${target}.example.invalid`,
       `DIEZMOSSV_DONOR_LOGO_FILE=${logoPath}`,

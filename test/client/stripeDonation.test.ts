@@ -263,8 +263,8 @@ describe("Stripe donor page source contract", () => {
     expect(donarSource).not.toContain(
       "Confirme en Givebutter el tipo de entrega, el monto y la frecuencia"
     );
-    expect(donarSource).toContain('usProvider === "stripe"');
-    expect(donarSource).toContain('usProvider === "givebutter"');
+    expect(donarSource).toContain('shownUsProvider === "stripe"');
+    expect(donarSource).toContain('shownUsProvider === "givebutter"');
   });
 
   it("keeps transactional vocabulary out of every Stripe-owned donor surface", () => {

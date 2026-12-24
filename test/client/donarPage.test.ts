@@ -53,6 +53,7 @@ import {
   donationFormValidationMessage,
   donationIntentBody,
   donationStep1FieldErrors,
+  giftLimitsFrom,
   donationStep1ValidationMessage,
   donationStep2FieldErrors,
   donationStep2ValidationMessage,
@@ -233,10 +234,34 @@ describe("donar form validation", () => {
       });
     });
 
+    it("step 1 refuses an amount above the maximum the Worker states is active", () => {
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "1000.00" }, 100_000)).toEqual({});
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "1000.01" }, 100_000)).toEqual({
+        amount: "El monto debe estar entre $1.00 y $1,000.00."
+      });
+    });
+
+    it("the U.S. Paso 1 refuses an amount above Stripe's maximum when the Worker states one", () => {
+      expect(donationAmountValidationMessage("25000.00", 2_500_000)).toBe("");
+      expect(donationAmountValidationMessage("25000.01", 2_500_000)).toBe("El monto debe estar entre $1.00 y $25,000.00.");
+      expect(donationAmountValidationMessage("0.99", 2_500_000)).toBe("El monto mínimo de donación es $1.00.");
+    });
+
+    it("reads the gift limits from the branding payload, or none when they are absent or malformed", () => {
+      const giftLimits = { svMaxCents: 100_000, stripeMaxCents: 2_500_000 };
+      expect(giftLimitsFrom({ displayName: "Iglesia Central", giftLimits })).toEqual(giftLimits);
+      for (const malformed of [null, {}, { giftLimits: null }, { giftLimits: { svMaxCents: 100_000 } }, { giftLimits: { svMaxCents: "100000", stripeMaxCents: 0 } }]) {
+        expect(giftLimitsFrom(malformed)).toBeNull();
+      }
+    });
+
     it("the U.S. Paso 1 keeps its own amount rule: the El Salvador maximum does not apply", () => {
       expect(donationAmountValidationMessage("20000.01")).toBe("");
       expect(donationAmountValidationMessage("")).toBe("Ingrese un monto válido en dólares.");
       expect(donationAmountValidationMessage("abc")).toBe("Ingrese un monto válido en dólares.");
+      // The Worker's U.S. lane refuses a dangling point, so Paso 1 does too.
+      expect(donationAmountValidationMessage("50.")).toBe("Ingrese un monto válido en dólares.");
+      expect(donationAmountValidationMessage("50.5")).toBe("");
       expect(donationAmountValidationMessage("0.99")).toBe("El monto mínimo de donación es $1.00.");
       expect(donationAmountValidationMessage("1")).toBe("");
       expect(donationAmountValidationMessage("125.00")).toBe("");
@@ -1293,7 +1318,7 @@ describe("donar n1co alternative", () => {
     const n1coOnly = svEntrega.slice(svEntrega.indexOf('intent.paymentProvider === "N1CO" ? ('));
     expect(n1coOnly.length).toBeLessThan(svEntrega.length);
     const n1coBranch = n1coOnly.slice(0, n1coOnly.indexOf(") : ("));
-    expect(n1coBranch).toContain("Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.");
+    expect(n1coBranch).toContain("Por el monto de su entrega, complétela de forma segura con n1co.");
     expect(n1coBranch).not.toContain("<iframe");
     expect(n1coBranch).not.toContain("donar-wompi-hint");
     // The Wompi form lives only in the other branch, and the dock follows both.

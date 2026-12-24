@@ -476,7 +476,8 @@ describe("branding", () => {
       accentColor: "#0f766e",
       supportEmail: "legacy-contact-1@example.com",
       logoVersion: null,
-      donorLogoVersion: null
+      donorLogoVersion: null,
+      giftLimits: { svMaxCents: 2_000_000, stripeMaxCents: 2_500_000 }
     });
   });
 

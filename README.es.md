@@ -387,6 +387,8 @@ VITE_GIVEBUTTER_CAMPAIGN=example-campaign
 # Opcional: reemplace ambos valores con IDs numéricos reales y distintos, u omita ambos.
 # VITE_GIVEBUTTER_TITHE_FUND_ID=<id-real-fondo-diezmo>
 # VITE_GIVEBUTTER_OFFERING_FUND_ID=<id-real-fondo-ofrenda>
+# Opcional: la página https a la que enlaza el nombre de la organización estadounidense, u omítala.
+# VITE_GIVEBUTTER_ABOUT_URL=https://<direccion-de-la-pagina-de-campana>
 # Opcional: la conversión de Google Ads que reporta una entrega confirmada, u omítala.
 # VITE_GOOGLE_ADS_DONATION_SEND_TO=AW-<id-de-conversion>/<etiqueta-de-conversion>
 DIEZMOSSV_APP_ORIGIN=https://staging.example.invalid
@@ -409,6 +411,12 @@ mapea a `VITE_GIVEBUTTER_TITHE_FUND_ID` y Ofrenda a `VITE_GIVEBUTTER_OFFERING_FU
 rechaza un par incompleto, vacío, no numérico, parecido a un marcador o duplicado. Son identificadores
 públicos de enrutamiento que solo entran al navegador después de la validación; nunca los adivine a partir
 del nombre de la campaña.
+
+La dirección de la página de la campaña es opcional e independiente de los IDs de fondo. Defina
+`VITE_GIVEBUTTER_ABOUT_URL` con la dirección https de la página que presenta a la organización
+estadounidense, y su nombre en el paso de entrega de EE. UU. enlaza a ella en una pestaña nueva. Omita la
+clave y la misma oración muestra el nombre como texto simple. El build privado rechaza un valor vacío o que
+no sea una dirección https.
 
 La conversión de donación de Google Ads también es opcional. Defina `VITE_GOOGLE_ADS_DONATION_SEND_TO` con
 el destino `AW-<ID de conversión>/<etiqueta>` de una acción de conversión de Google Ads, y el navegador
@@ -659,7 +667,7 @@ configuración privada seleccionada y se duplican por ambiente de Wrangler:
 
 **Frontera de tiempo de build.** La envoltura vinculada al ambiente
 `npm run build:private -- --env staging|production` valida el archivo externo de release/marca e
-inyecta únicamente valores públicos: el slug `VITE_GIVEBUTTER_CAMPAIGN` usado por la alternativa elegida por el donante, sus IDs de fondo opcionales y el destino de conversión opcional `VITE_GOOGLE_ADS_DONATION_SEND_TO`. Las claves, IDs de configuración, identidad legal y
+inyecta únicamente valores públicos: el slug `VITE_GIVEBUTTER_CAMPAIGN` usado por la alternativa elegida por el donante, sus IDs de fondo opcionales, la página de campaña opcional `VITE_GIVEBUTTER_ABOUT_URL` y el destino de conversión opcional `VITE_GOOGLE_ADS_DONATION_SEND_TO`. Las claves, IDs de configuración, identidad legal y
 política BNPL de Stripe son configuración de runtime del Worker. Solo la clave publicable se devuelve
 al navegador, junto con una sesión de Embedded Checkout creada; la clave restringida y el secreto del webhook
 nunca salen del Worker. Colocar cualquiera en un valor `VITE_*` está prohibido porque fijaría el ambiente
@@ -889,6 +897,11 @@ mapea a su ID de fondo explícito; el monto y la frecuencia Única/Mensual son v
 el proveedor que se pide confirmar al donante en Givebutter. Sin el par de fondos, la alternativa se oculta.
 **Volver a Stripe — Formulario en español** revierte la elección y reutiliza la Session de Stripe existente
 en vez de crear otra.
+
+El máximo de $25,000.00 por entrega es de Stripe, no de la puerta de EE. UU. El Worker lo aplica y lo indica
+en `GET /api/branding`. Por encima de ese monto, con el par de fondos configurado, el Paso 2 abre directamente
+en Givebutter, lo indica en una línea, no ofrece volver a Stripe y no crea ninguna Session de Stripe. Sin el par
+de fondos, el Paso 1 rechaza el monto igual que lo haría el Worker.
 
 El asistente SV no crea un enlace Wompi en el Paso 1, cuando todavía se desconoce la residencia del
 donante. Si después el donante de la ruta SV selecciona Estados Unidos, la ruta de seguridad conserva el

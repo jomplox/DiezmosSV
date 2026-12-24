@@ -5,6 +5,7 @@ import { GIVEBUTTER_ICON_DATA_URI } from "./assets/givebutterIcon";
 import { N1CO_ICON_DATA_URI } from "./assets/n1coIcon";
 import { AlertCircle, CheckCircle2, ShieldCheck, SquareArrowOutUpRight } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   DONAR_ALL_COUNTRIES_GROUP_LABEL,
   DONAR_AMOUNT_CHIPS,
@@ -46,6 +47,7 @@ import {
   DONAR_WOMPI_CHECKOUT_ORIGIN,
   GIVEBUTTER_ABOUT_URL,
   GIVEBUTTER_LOADING_MESSAGE,
+  GIVEBUTTER_ONLY_MESSAGE,
   GIVEBUTTER_RENDER_TIMEOUT_MS,
   STRIPE_CANCELED_MESSAGE,
   STRIPE_CHECKOUT_PATH,
@@ -67,6 +69,7 @@ import {
   donationStep1FieldErrors,
   donationStep2FieldErrors,
   firstDonationFieldError,
+  giftLimitsFrom,
   doorFromSearch,
   givebutterEmbedUrl,
   givebutterHostedUrl,
@@ -100,6 +103,7 @@ import {
 } from "./branding";
 import { ORG_LOGO_PATHS, ORG_LOGO_VIEW_BOX } from "../worker/services/orgLogo";
 import { getCat008Districts, getCat013Municipalities, type CatalogOption } from "../shared/catalogs";
+import type { GiftLimits } from "../shared/donorIntake";
 import { formatDui, isValidDui } from "../shared/dui";
 import { formatUsdAmount } from "../shared/money";
 import { formatNit, isValidNitFormat } from "../shared/nit";
@@ -480,6 +484,12 @@ export function DonarPage() {
   // Branding begins identity-neutral. Once resolved, it either supplies a decoded donor
   // logo or explicitly selects the stock/fixed-space fallback.
   const [branding, setBranding] = useState<DonorBrandingState>(unresolvedDonorBranding);
+  // The maximums the Worker enforces right now, stated on the same read. Null until they
+  // arrive, or if it fails: the Worker then refuses on submit.
+  const [giftLimits, setGiftLimits] = useState<GiftLimits | null>(null);
+  // The smallest amount Stripe's lane has refused on this page, for when the read maximum
+  // is missing or out of date.
+  const [stripeRefusedCents, setStripeRefusedCents] = useState(Number.POSITIVE_INFINITY);
   // US-donor (Stripe) path state: gift type + frequency (stacked segmented
   // control), the stable identifier for one amount/frequency/gift-type attempt, and the
   // promise that initializes Stripe Embedded Checkout inside Paso 2.
@@ -531,6 +541,11 @@ export function DonarPage() {
   const givebutterFallbackRef = useRef<HTMLAnchorElement | null>(null);
   const usProviderSwitchedRef = useRef(false);
 
+  // The door and amount on screen now, for a refusal that arrives after the donor moved on.
+  const shownGift = `${door}:${Number.parseFloat(form.amount)}`;
+  const shownGiftRef = useRef(shownGift);
+  shownGiftRef.current = shownGift;
+
   // When to render the Stripe wizard instead of the SV fiscal steps: the EE.
   // UU. door, OR the país=US safety net on the SV form (harmless belt-and-braces).
   // "← Cambiar opción" is the only way back — the donor deliberately chose the door.
@@ -549,6 +564,14 @@ export function DonarPage() {
   const givebutterFrameUrl = givebutterEmbedUrl(givebutterInput);
   const givebutterHostedPageUrl = givebutterHostedUrl(givebutterInput);
   const givebutterAvailable = givebutterFrameUrl !== null && givebutterHostedPageUrl !== null;
+  // The U.S. maximum is Stripe's, not the door's: above it Givebutter, where the build
+  // offers it, is the one way on, so Paso 2 shows it unprompted and leads nowhere else.
+  const amountCents = Math.round(Number.parseFloat(form.amount.trim()) * 100);
+  const givebutterOnly = usDonation
+    && givebutterAvailable
+    && (amountCents > (giftLimits?.stripeMaxCents ?? Number.POSITIVE_INFINITY) || amountCents >= stripeRefusedCents);
+  const shownUsProvider = givebutterOnly ? "givebutter" : usProvider;
+  const givebutterShown = givebutterMounted || givebutterOnly;
 
   // Choose a door: record it in ?ruta (composing with — never clobbering — any
   // existing query) so a refresh keeps the door, then swap the view. null returns
@@ -627,6 +650,7 @@ export function DonarPage() {
     let cancelled = false;
     void donarApi<unknown>("/api/branding")
       .then(async (data) => {
+        if (!cancelled) setGiftLimits(giftLimitsFrom(data));
         const nextBranding = await resolveDonorBranding(data);
         if (!cancelled) setBranding(nextBranding);
       })
@@ -679,15 +703,15 @@ export function DonarPage() {
     return () => created.forEach((link) => link.remove());
   }, [door]);
 
-  // Givebutter's embed is mounted only after the donor explicitly selects it. This
-  // timer is authoritative for that mount: the render budget clears the loading
-  // placeholder whether or not the frame reported load. A cross-origin iframe fires
+  // Givebutter's embed is mounted only after the donor explicitly selects it, or when the
+  // amount is above Stripe's maximum. This timer is authoritative for that mount: the
+  // render budget clears the loading placeholder whether or not the frame reported load. A cross-origin iframe fires
   // load for the browser's own error documents too, so load is never proof that the
   // embed rendered and must not suppress the stable hosted-page escape hatch.
   // Provider switches deliberately do not restart this lifecycle; the iframe remains
   // mounted and retains both its document and any donor input.
   useLayoutEffect(() => {
-    if (!usDonation || step !== 2 || !givebutterMounted || !givebutterFrameUrl) {
+    if (!usDonation || step !== 2 || !givebutterShown || !givebutterFrameUrl) {
       return;
     }
     let cancelled = false;
@@ -702,7 +726,7 @@ export function DonarPage() {
       cancelled = true;
       window.clearTimeout(timeout);
     };
-  }, [givebutterFrameUrl, givebutterMounted, step, usDonation]);
+  }, [givebutterFrameUrl, givebutterShown, step, usDonation]);
 
   // A provider switch unmounts the button that was just activated; without this,
   // focus falls to <body> and the donor loses their place mid-donation.
@@ -882,12 +906,15 @@ export function DonarPage() {
   // is always an explicit state choice and travels in the Stripe request.
   function continueFromMonto(event: FormEvent) {
     event.preventDefault();
-    const amountMessage = donationAmountValidationMessage(form.amount);
+    const amountMessage = donationAmountValidationMessage(
+      form.amount,
+      givebutterAvailable ? undefined : giftLimits?.stripeMaxCents
+    );
     const errors: DonationFieldErrors = usDonation
       ? amountMessage
         ? { amount: amountMessage }
         : {}
-      : donationStep1FieldErrors(form);
+      : donationStep1FieldErrors(form, giftLimits?.svMaxCents);
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       focusFirstInvalidField(errors, DONATION_STEP1_FIELD_ORDER);
@@ -895,13 +922,30 @@ export function DonarPage() {
     }
     setFieldErrors({});
     setError("");
-    if (usDonation) {
+    if (givebutterOnly) {
+      setStripeSessionAttempt(null);
+    } else if (usDonation) {
       const fingerprint = stripeFingerprint();
       if (stripeSessionAttempt?.fingerprint !== fingerprint) {
         setStripeSessionAttempt(createStripeSessionAttempt());
       }
     }
     setStep(2);
+  }
+
+  // The Worker refused an amount Paso 1 let through, because the limits were unread or
+  // had changed since: take the donor back to the field that has to change. If the donor
+  // has already changed the amount or the door, the refusal no longer applies.
+  function returnToRefusedAmount(refusedGift: string, message: string) {
+    if (shownGiftRef.current !== refusedGift) {
+      return;
+    }
+    const errors: DonationFieldErrors = { amount: message };
+    flushSync(() => {
+      editAmount();
+      setFieldErrors(errors);
+    });
+    focusFirstInvalidField(errors, DONATION_STEP1_FIELD_ORDER);
   }
 
   async function continueToPago(event: FormEvent) {
@@ -928,6 +972,10 @@ export function DonarPage() {
       setStage("widget");
       setStep(3);
     } catch (err) {
+      if (err instanceof DonarApiError && err.code === "invalid_amount") {
+        returnToRefusedAmount(shownGift, err.message);
+        return;
+      }
       setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
     } finally {
       setSubmitting(false);
@@ -969,7 +1017,6 @@ export function DonarPage() {
   // never opened it. An indeterminate Session keeps the original identity so no fresh
   // provider request can escape, however often it is repeated.
   function stripeFingerprint(): string {
-    const amountCents = Math.round(Number.parseFloat(form.amount.trim()) * 100);
     return `${monthly ? "monthly" : "once"}:${stripeGiftType.toLowerCase()}:${amountCents}`;
   }
 
@@ -997,6 +1044,18 @@ export function DonarPage() {
           && stripeAttemptRef.current.fingerprint === ownedAttempt.fingerprint
         ) {
           stripeAttemptRef.current = null;
+        }
+        if (err instanceof DonarApiError && err.code === "invalid_amount") {
+          if (givebutterAvailable) {
+            setStripeRefusedCents((current) => Math.min(current, amountCents));
+          }
+          if (stripeAttemptRef.current === ownedAttempt) {
+            stripeAttemptRef.current = null;
+            setStripeSessionAttempt(null);
+            if (!givebutterAvailable) {
+              returnToRefusedAmount(shownGift, err.message);
+            }
+          }
         }
         ownedAttempt.unconfirmedAnswers = refusal === "stripe_checkout_indeterminate"
           ? ownedAttempt.unconfirmedAnswers + 1
@@ -1487,27 +1546,30 @@ export function DonarPage() {
                     {/* The legal name and its qualifier move to the next line as one unit
                         instead of breaking mid-name or stranding "(501c3)". */}
                     <span className="donar-intro-legal">
-                      <a
-                        className="donar-intro-organization-link"
-                        href={GIVEBUTTER_ABOUT_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {stripeIntroduction.legalOrganizationName}
-                      </a>{" "}
+                      {GIVEBUTTER_ABOUT_URL ? (
+                        <a
+                          className="donar-intro-organization-link"
+                          href={GIVEBUTTER_ABOUT_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {stripeIntroduction.legalOrganizationName}
+                        </a>
+                      ) : stripeIntroduction.legalOrganizationName}{" "}
                       {stripeIntroduction.legalOrganizationQualifier}
                     </span>
                   </>
                 )}
+                {givebutterOnly && <><br />{GIVEBUTTER_ONLY_MESSAGE}</>}
               </p>
               {/* One persistent live region for the whole step: visibility changes are
                   silent otherwise because both loaded provider trees remain mounted. */}
               <p className="donar-provider-announcement" aria-live="polite" aria-atomic="true">
-                {usProvider === "givebutter"
+                {shownUsProvider === "givebutter"
                   ? "Formulario de Givebutter, en inglés."
                   : "Formulario de Stripe, en español."}
               </p>
-              <div className="donar-provider-panel" hidden={usProvider !== "stripe"}>
+              <div className="donar-provider-panel" hidden={shownUsProvider !== "stripe"}>
                 {stripeSessionAttempt && (
                   <StripeDonationForm
                     key={stripeSessionAttempt.sequence}
@@ -1516,8 +1578,8 @@ export function DonarPage() {
                   />
                 )}
               </div>
-              {givebutterMounted && givebutterFrameUrl && givebutterHostedPageUrl && (
-                <div className="donar-provider-panel donar-givebutter-surface" hidden={usProvider !== "givebutter"}>
+              {givebutterShown && givebutterFrameUrl && givebutterHostedPageUrl && (
+                <div className="donar-provider-panel donar-givebutter-surface" hidden={shownUsProvider !== "givebutter"}>
                   {/* The single escape hatch stays above the bounded frame: a donor staring
                       at a blank embed must not have to scroll past it to find the way out.
                       It uses the same quiet, single-line link treatment as Wompi. */}
@@ -1556,11 +1618,12 @@ export function DonarPage() {
                   </div>
                 </div>
               )}
-              {/* The active provider owns one switch control and one support line. The
+              {/* The active provider owns one support line and one switch control, unless the
+                  amount is above Stripe's maximum and there is nothing to switch to. The
                   dock follows the visible form on desktop and stays fixed on mobile. */}
               {givebutterAvailable && (
                 <div className="donar-provider-dock">
-                  {usProvider === "stripe" ? (
+                  {shownUsProvider === "stripe" ? (
                     <button
                       type="button"
                       className="donar-provider-choice"
@@ -1581,7 +1644,7 @@ export function DonarPage() {
                       </span>
                       <span className="donar-provider-choice-arrow" aria-hidden="true">→</span>
                     </button>
-                  ) : (
+                  ) : !givebutterOnly && (
                     <button
                       type="button"
                       className="donar-provider-choice donar-provider-choice-stripe"
@@ -1629,7 +1692,7 @@ export function DonarPage() {
                         the over-tope explanation says why n1co replaced Wompi. */}
                     <p className={intent.paymentProvider === "N1CO" ? "donar-intro" : "donar-intro donar-provider-intro"}>
                       {intent.paymentProvider === "N1CO"
-                        ? "Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co."
+                        ? "Por el monto de su entrega, complétela de forma segura con n1co."
                         : "Complete su entrega de forma segura con n1co. Al finalizar, verá aquí la confirmación."}
                     </p>
                     {!n1coFrameLoaded && (
@@ -1653,7 +1716,7 @@ export function DonarPage() {
                     </a>
                   </>
                 ) : intent.paymentProvider === "N1CO" ? (
-                  <p className="donar-intro">Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.</p>
+                  <p className="donar-intro">Por el monto de su entrega, complétela de forma segura con n1co.</p>
                 ) : (
                 <>
                 <p className="donar-intro donar-provider-intro">Complete su entrega de forma segura con Wompi. Al finalizar, verá aquí la confirmación.</p>

@@ -42,7 +42,8 @@ import {
   isDraftIntentBody,
   validateDatosInput,
   validateDraftIntentInput,
-  validateIntentInput
+  validateIntentInput,
+  WOMPI_MAX_AMOUNT_CENTS
 } from "./services/donations";
 import { EmailService, receiptEmailType } from "./services/email";
 import {
@@ -62,6 +63,7 @@ import {
   StripeConfigurationError,
   StripeDonationValidationError,
   STRIPE_API_VERSION,
+  MAX_AMOUNT_CENTS,
   resolveStripeConfiguration,
   validateStripeCheckoutInput
 } from "./services/stripeDonations";
@@ -159,6 +161,7 @@ import {
   WOMPI_NOTIFY_DONOR_EMAIL_SETTING_KEY,
   WompiNotificationValidationError
 } from "./services/wompiNotifications";
+import { MAX_GIFT_CENTS, type GiftLimits } from "../shared/donorIntake";
 import {
   invalidateRefusal,
   isTransmissionDeferred,
@@ -1592,7 +1595,7 @@ async function handleBootstrapStatus(ctx: ApiRouteContext): Promise<Response> {
 // Public branding read: the login screen needs the display name, accent color, and
 // logo version BEFORE any session exists, so these two routes are unauthenticated.
 async function handlePublicBranding(ctx: ApiRouteContext): Promise<Response> {
-  return handlePublicBrandingRoute(ctx.repo);
+  return handlePublicBrandingRoute(ctx.env, ctx.repo);
 }
 
 async function handleAdminBrandingLogo(ctx: ApiRouteContext): Promise<Response> {
@@ -3945,7 +3948,8 @@ async function handleAlertEmailSetting(ctx: ApiRouteContext): Promise<Response> 
 // Public branding read (unauthenticated): the login screen consumes this before any
 // session. logoVersion is the cache-busting token clients append to the logo stream
 // URL; null when no logo is stored so the client falls back to the built-in mark.
-async function handlePublicBrandingRoute(repo: Repository): Promise<Response> {
+// giftLimits is for the donor wizard alone: the maximums this Worker enforces right now.
+async function handlePublicBrandingRoute(env: Env, repo: Repository): Promise<Response> {
   const branding = parseBrandingSettings(
     await repo.getSetting(BRANDING_DISPLAY_NAME_SETTING_KEY),
     await repo.getSetting(BRANDING_ACCENT_COLOR_SETTING_KEY),
@@ -3953,12 +3957,17 @@ async function handlePublicBrandingRoute(repo: Repository): Promise<Response> {
   );
   const logo = parseBrandingLogoMeta(await repo.getSetting(BRANDING_LOGO_SETTING_KEY));
   const donorLogo = parseBrandingLogoMeta(await repo.getSetting(BRANDING_DONOR_LOGO_SETTING_KEY));
+  const giftLimits: GiftLimits = {
+    svMaxCents: isN1coAvailable(env) ? MAX_GIFT_CENTS : WOMPI_MAX_AMOUNT_CENTS,
+    stripeMaxCents: MAX_AMOUNT_CENTS
+  };
   return jsonResponse({
     displayName: branding.displayName,
     accentColor: branding.accentColor,
     supportEmail: branding.supportEmail,
     logoVersion: logo?.version ?? null,
-    donorLogoVersion: donorLogo?.version ?? null
+    donorLogoVersion: donorLogo?.version ?? null,
+    giftLimits
   });
 }
 

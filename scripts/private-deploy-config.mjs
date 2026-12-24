@@ -24,6 +24,7 @@ const GIVEBUTTER_PLACEHOLDER_FUND_IDS = new Set([
   "12345678",
   "123456789"
 ]);
+const GIVEBUTTER_ABOUT_KEY = "VITE_GIVEBUTTER_ABOUT_URL";
 const GOOGLE_ADS_DONATION_KEY = "VITE_GOOGLE_ADS_DONATION_SEND_TO";
 const GOOGLE_ADS_SEND_TO_PATTERN = /^AW-[0-9]{6,15}\/[A-Za-z0-9_-]{8,64}$/;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -72,6 +73,7 @@ export function loadPrivateDeployConfig({
     environment: { VITE_GIVEBUTTER_CAMPAIGN: campaign }
   });
   const givebutterFunds = optionalGivebutterFunds(parsed);
+  const givebutterAboutUrl = optionalGivebutterAboutUrl(parsed);
   const googleAdsDonationSendTo = optionalGoogleAdsDonationSendTo(parsed);
 
   const originValue = requiredValue(parsed, "DIEZMOSSV_APP_ORIGIN", "deploy config");
@@ -104,6 +106,7 @@ export function loadPrivateDeployConfig({
     resourceManifest,
     campaign,
     givebutterFunds,
+    givebutterAboutUrl,
     googleAdsDonationSendTo,
     origin,
     donorLogo: {
@@ -213,6 +216,21 @@ function optionalGivebutterFunds(parsed) {
     );
   }
   return { tithe, offering };
+}
+
+// The campaign page the U.S. organization's name links to. Optional: without it the
+// donor sees the name as plain text.
+function optionalGivebutterAboutUrl(parsed) {
+  if (!Object.hasOwn(parsed, GIVEBUTTER_ABOUT_KEY)) {
+    return null;
+  }
+  const value = parsed[GIVEBUTTER_ABOUT_KEY]?.trim() ?? "";
+  if (!URL.canParse(value) || new URL(value).protocol !== "https:") {
+    throw sanitizedError(
+      `The private deploy config setting ${GIVEBUTTER_ABOUT_KEY} must be an https address or be omitted`
+    );
+  }
+  return value;
 }
 
 // The conversion a confirmed gift reports to Google Ads. Optional: without it the
