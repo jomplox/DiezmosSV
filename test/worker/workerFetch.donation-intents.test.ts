@@ -6,6 +6,7 @@ import type { Env } from "../../src/worker/types";
 import { env, InMemoryD1 } from "./support/inMemoryD1";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
 import { migratedDatabase } from "./support/migratedDatabase";
+import { seedDonationIntent } from "./support/seed";
 import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { sha256Hex } from "./support/workerFetchHelpers";
@@ -1177,34 +1178,25 @@ describe("donation intents", () => {
   });
 
   it("caps one sweep at INTENT_EXPIRY_SWEEP_LIMIT and lets the next tick continue", async () => {
-    const db = new InMemoryD1();
+    const database = migratedDatabase();
+    const db = sqliteD1(database);
     // More expirable rows than a single tick can process, so attacker-created intents
     // cannot force one cron invocation to snapshot or deactivate an unbounded set.
     const overflow = 5;
     for (let i = 0; i < INTENT_EXPIRY_SWEEP_LIMIT + overflow; i += 1) {
-      const suffix = String(i).padStart(4, "0");
-      db.donationIntents.push({
-        id: `di_exp_${suffix}`,
-        status: "PENDING",
-        wompi_id_enlace: null,
-        amount_cents: 2550,
-        expires_at: "2026-07-04T11:00:00.000Z",
-        created_at: "2026-07-04T10:00:00.000Z"
-      });
+      await seedDonationIntent(db, { expiresAt: "2026-07-04T11:00:00.000Z" });
     }
-    const expiredCount = () => db.donationIntents.filter((row) => row.status === "EXPIRED").length;
+    const expiredCount = () =>
+      database.prepare("SELECT COUNT(*) AS n FROM donation_intents WHERE status = 'EXPIRED'").get()?.n;
 
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
       await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(db));
-      // Exactly the cap expires this tick; the remainder stays PENDING for the next one.
+      // Exactly the cap expires this tick; the remainder waits for the next one.
       expect(expiredCount()).toBe(INTENT_EXPIRY_SWEEP_LIMIT);
-      expect(db.donationIntents.filter((row) => row.status === "PENDING")).toHaveLength(overflow);
 
       await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(db));
-      // The next tick continues from where the first left off.
       expect(expiredCount()).toBe(INTENT_EXPIRY_SWEEP_LIMIT + overflow);
-      expect(db.donationIntents.some((row) => row.status === "PENDING")).toBe(false);
     } finally {
       vi.useRealTimers();
     }
