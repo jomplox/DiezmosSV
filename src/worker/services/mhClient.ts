@@ -1,6 +1,7 @@
 import { isMockMode, mhEndpoint, requireSecret, resolveMhTestAuthFallbackEndpoint } from "../config";
 import type { Ambiente, Env, MhResponse } from "../types";
 import { nowIso } from "../utils/dates";
+import { bytesToBase64, utf8Bytes } from "../utils/encoding";
 import { generationCode } from "../utils/ids";
 import { assertDeploymentAllowsAmbiente } from "./environmentPolicy";
 import { logMhSignInRefused, type MhSignInAddress } from "./observability";
@@ -9,6 +10,9 @@ const MH_REQUEST_TIMEOUT_MS = 60 * 1000;
 const MH_REDACTION = "[REDACTED]";
 const MH_TOKEN_TYPE = "Bearer";
 const MH_REFUSAL_MESSAGE_LENGTH = 200;
+const MH_REFUSAL_READ_TIMEOUT_MS = 3 * 1000;
+// Shorter than this, the letters of a credential could be part of an ordinary word.
+const MH_DISGUISED_ECHO_MIN_LENGTH = 6;
 const MH_SIGN_IN_ADDRESS_NAMES: Record<MhSignInAddress, string> = {
   test: "pruebas",
   central: "central",
@@ -146,7 +150,7 @@ export class MhClient {
       body: form
     });
     if (!response.ok) {
-      const explained = mhRefusal(address, response.status, await readAuthResponse(response).catch(() => ({})), credentials);
+      const explained = mhRefusal(address, response.status, await readRefusedAuthResponse(response), credentials);
       if (explained.code || explained.message || refusals.length) refusals.push(explained);
       throw new Error(`Falló la autenticación con el Ministerio de Hacienda (HTTP ${response.status})`);
     }
@@ -222,6 +226,22 @@ async function readAuthResponse(response: Response): Promise<MhAuthResponse> {
   }
 }
 
+// The HTTP status already decided this sign-in. Its body only explains why, so a body that
+// breaks or does not end counts as empty.
+async function readRefusedAuthResponse(response: Response): Promise<MhAuthResponse> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<MhAuthResponse>((resolve) => {
+    timer = setTimeout(() => resolve({}), MH_REFUSAL_READ_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([readAuthResponse(response), timedOut]);
+  } catch {
+    return {};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 interface MhSignInRefusal {
   address: MhSignInAddress;
   status: number;
@@ -235,12 +255,13 @@ function mhRefusal(
   data: MhAuthResponse,
   { user, password }: { user: string; password: string }
 ): MhSignInRefusal {
-  const code = String(data.body?.codigoMsg ?? "");
+  const codigoMsg: unknown = data.body?.codigoMsg;
+  const code = typeof codigoMsg === "string" || typeof codigoMsg === "number" ? String(codigoMsg) : "";
   return {
     address,
     status,
     code: /^\d{3}$/.test(code) ? code : null,
-    message: safeRefusalMessage(data.body?.descripcionMsg, providerRedactions(user, password, ""))
+    message: safeRefusalMessage(data.body?.descripcionMsg, [user, password])
   };
 }
 
@@ -248,13 +269,31 @@ function mhRefusal(
 // dropped whole, and what could be a document number or a token is masked in the others.
 function safeRefusalMessage(value: unknown, credentials: string[]): string | null {
   if (typeof value !== "string") return null;
+  const echoes = credentials.flatMap((credential) => credentialEchoes(credential.trim()));
   const lowerCase = value.toLowerCase();
-  if (credentials.some((credential) => lowerCase.includes(credential.toLowerCase()))) return null;
-  return value
+  if (echoes.some((echo) => lowerCase.includes(echo.toLowerCase()))) return null;
+  const masked = value
     .replace(/[\p{C}\s]+/gu, " ")
-    .replace(/\S{20,}|\d[\d .-]{6,}\d/g, MH_REDACTION)
-    .slice(0, MH_REFUSAL_MESSAGE_LENGTH)
-    .trim() || null;
+    .replace(/\S{20,}|\d[\d .-]{6,}\d/g, MH_REDACTION);
+  // Letters and digits alone also show an echo that is escaped or split.
+  const letters = lettersAndDigits(masked);
+  const disguised = echoes.map(lettersAndDigits)
+    .filter((echo) => echo.length >= MH_DISGUISED_ECHO_MIN_LENGTH);
+  if (disguised.some((echo) => letters.includes(echo))) return null;
+  return masked.slice(0, MH_REFUSAL_MESSAGE_LENGTH).trim() || null;
+}
+
+function credentialEchoes(credential: string): string[] {
+  if (!credential) return [];
+  return [
+    ...providerRedactions(credential, undefined, ""),
+    encodeURIComponent(encodeURIComponent(credential)),
+    bytesToBase64(utf8Bytes(credential))
+  ];
+}
+
+function lettersAndDigits(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
 function withMhRefusals(error: unknown, refusals: MhSignInRefusal[]): unknown {
