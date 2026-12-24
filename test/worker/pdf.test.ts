@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildDteQrPayload, DTE_PDF_RENDERER_VERSION, loadPdfBrandingLogo, renderDtePdf } from "../../src/worker/services/pdf";
 import type { DteDocumentRecord } from "../../src/worker/types";
 import { makeDocument } from "./fixtures";
-import { FakeArchiveBucket } from "./support/inMemoryD1";
+import { FakeArchiveBucket } from "./support/env";
 import { corruptJpegBytes, pngBytes, svgBytes } from "./support/rasterFixtures";
 
 describe("DTE PDF rendering", () => {

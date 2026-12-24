@@ -3,14 +3,18 @@ import worker from "../../src/worker/index";
 import { EmailService } from "../../src/worker/services/email";
 import { MhClient } from "../../src/worker/services/mhClient";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
-import type { Env } from "../../src/worker/types";
+import type { DteDocumentRecord, Env } from "../../src/worker/types";
 import { makeDocument as testDocument } from "./fixtures";
 import {
   emailResendDb,
   resendDocument,
   TEST_RESEND_REQUEST_ID
 } from "./support/documentDeliveryFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
+import { InMemoryD1 } from "./support/inMemoryD1";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertDocument, insertRow, openSession, storedRow, storedRows } from "./support/rows";
+import { meeting, SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { jsonResponse, sha256Hex } from "./support/workerFetchHelpers";
 
@@ -813,10 +817,10 @@ describe("document email resend", () => {
 
 describe("document contact email", () => {
   it("updates the delivery email without mutating the legal DTE JSON", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const document = testDocument();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(document);
+    openSession(db, "OPERATOR");
+    insertDocument(db, document);
 
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/email", {
@@ -827,26 +831,26 @@ describe("document contact email", () => {
         },
         body: JSON.stringify({ email: "nuevo@example.org" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
-    expect(db.documents[0].donor_email).toBe("nuevo@example.org");
-    expect(JSON.parse(db.documents[0].plain_json)).toMatchObject({
+    expect(storedRow<DteDocumentRecord>(db, "dte_documents", "doc_1").donor_email).toBe("nuevo@example.org");
+    expect(JSON.parse(storedRow<DteDocumentRecord>(db, "dte_documents", "doc_1").plain_json)).toMatchObject({
       receptor: { correo: "legacy-contact-2@example.com" }
     });
-    expect(db.audits).toContainEqual(expect.objectContaining({ action: "DTE_EMAIL_UPDATED", entity_id: "doc_1" }));
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({ action: "DTE_EMAIL_UPDATED", entity_id: "doc_1" }));
   });
 
   it("rejects a donor-email correction while accepted-document finalization owns the row", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const document = testDocument({
       post_accept_finalized_at: null,
       post_accept_finalization_claim_id: "finalize_active",
       post_accept_finalization_claimed_at: "2026-07-14T15:00:00.000Z"
     });
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(document);
+    openSession(db, "OPERATOR");
+    insertDocument(db, document);
 
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/email", {
@@ -857,21 +861,21 @@ describe("document contact email", () => {
         },
         body: JSON.stringify({ email: "nuevo@example.org" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({ error: "document_finalization_pending" });
-    expect(db.documents[0].donor_email).toBe("legacy-contact-2@example.com");
-    expect(db.audits.some((audit) => audit.action === "DTE_EMAIL_UPDATED")).toBe(false);
+    expect(storedRow<DteDocumentRecord>(db, "dte_documents", "doc_1").donor_email).toBe("legacy-contact-2@example.com");
+    expect(storedRows(db, "audit_logs").some((audit) => audit.action === "DTE_EMAIL_UPDATED")).toBe(false);
   });
 });
 
 describe("document JSON download", () => {
   it("returns valid plain DTE JSON even when a signed JWS exists", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
-    db.documents.push({
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
+    insertDocument(db, {
       ...testDocument(),
       signed_jws: "eyJhbGciOiJSUzUxMiJ9.eyJyZWNlcHRvciI6e319fQ.signature"
     });
@@ -880,7 +884,7 @@ describe("document JSON download", () => {
       new Request("https://example.org/api/documents/doc_1/json", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -893,16 +897,16 @@ describe("document JSON download", () => {
 
 describe("document retry", () => {
   it("rejects retry for an accepted or invalidated DTE", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push({ ...testDocument(), status: "INVALIDATED" });
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    insertDocument(db, { ...testDocument(), status: "INVALIDATED" });
 
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/retry", {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(409);
@@ -913,10 +917,10 @@ describe("document retry", () => {
   });
 
   it("rejects a production DTE retry from staging before queueing or auditing", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const send = vi.fn();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument({
+    openSession(db, "OPERATOR");
+    insertDocument(db, testDocument({
       status: "FAILED",
       environment: "01",
       signed_jws: null,
@@ -929,36 +933,29 @@ describe("document retry", () => {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, { APP_ENV: "staging", ISSUANCE_QUEUE: { send } as unknown as Queue })
+      env(sqliteD1(db), { APP_ENV: "staging", ISSUANCE_QUEUE: { send } as unknown as Queue })
     );
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toMatchObject({ error: "environment_not_allowed" });
     expect(send).not.toHaveBeenCalled();
-    expect(db.audits).toHaveLength(0);
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 
   it("allows exactly one of two concurrent retries to transmit a signed CDE", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument({
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "OPERATOR");
+    insertDocument(db, testDocument({
       status: "SIGNED",
       signed_jws: "signed-retry-jws",
       sello_recibido: null,
       mh_estado: null,
       accepted_at: null
     }));
-    let documentReads = 0;
-    let releaseDocumentReads!: () => void;
-    const bothDocumentReads = new Promise<void>((resolve) => {
-      releaseDocumentReads = resolve;
-    });
-    db.beforeDocumentRead = async () => {
-      documentReads += 1;
-      if (documentReads === 2) releaseDocumentReads();
-      await bothDocumentReads;
-    };
-    const runtime = env(db);
+    d1.pauseBefore("SET status = 'SIGNED', fiscal_operation_claim_id", meeting(2), { times: 2 });
+    const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
+    const runtime = env(d1.database);
     const retry = () => worker.fetch(
       new Request("https://example.org/api/documents/doc_1/retry", {
         method: "POST",
@@ -972,14 +969,15 @@ describe("document retry", () => {
     expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
     const conflict = responses.find((response) => response.status === 409)!;
     await expect(conflict.json()).resolves.toMatchObject({ error: "document_retry_in_progress" });
-    expect(db.audits.filter((audit) => audit.action === "DTE_RETRIED")).toHaveLength(1);
-    expect(db.documents[0].status).toBe("ACCEPTED");
+    expect(transmit).toHaveBeenCalledTimes(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "DTE_RETRIED")).toHaveLength(1);
+    expect(storedRow<DteDocumentRecord>(db, "dte_documents", "doc_1").status).toBe("ACCEPTED");
   });
 
   it("keeps the fiscal claim when a retry's MH outcome is unknown", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument({
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    insertDocument(db, testDocument({
       status: "SIGNED",
       signed_jws: "signed-ambiguous-retry-jws",
       sello_recibido: null,
@@ -991,7 +989,7 @@ describe("document retry", () => {
       .mockResolvedValueOnce(jsonResponse({ status: "OK", body: { token: "Bearer test-token" }, tokenType: "Bearer" }))
       .mockRejectedValueOnce(new Error("connection reset after request write"));
     vi.stubGlobal("fetch", fetchMock);
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       MH_USER_TEST: "10000003520015",
       MH_PASSWORD_TEST: "test-password",
@@ -1008,7 +1006,7 @@ describe("document retry", () => {
 
     const first = await retry();
     expect(first.status).toBe(500);
-    expect(db.documents[0]).toMatchObject({
+    expect(storedRow<DteDocumentRecord>(db, "dte_documents", "doc_1")).toMatchObject({
       fiscal_operation_claim_id: expect.stringMatching(/^fiscal_/),
       fiscal_operation_kind: "TRANSMISSION",
       fiscal_operation_event_id: null
@@ -1055,10 +1053,10 @@ describe("document retry", () => {
   });
 
   it("requires an explicit receptor correction for a rejected Wompi CDE", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
     // Real payment-link payload shape: no DocumentoIdentidad, no Direccion.
-    db.wompiEvents.push({
+    insertRow(db, "wompi_events", {
       id: "wompi_evt_reject",
       transaction_id: "TX-REJECTED-1",
       environment: "00",
@@ -1078,7 +1076,7 @@ describe("document retry", () => {
       created_document_id: "doc_1",
       received_at: "2026-07-05T16:33:20.000Z"
     });
-    db.documents.push({
+    insertDocument(db, {
       ...testDocument(),
       status: "REJECTED",
       wompi_event_id: "wompi_evt_reject",
@@ -1088,14 +1086,14 @@ describe("document retry", () => {
       mh_estado: "HTTP_400"
     });
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
-    const before = structuredClone(db.documents[0]);
+    const before = storedRow(db, "dte_documents", "doc_1");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/documents/doc_1/retry", {
         method: "POST",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(409);
@@ -1103,7 +1101,7 @@ describe("document retry", () => {
       error: "document_correction_required",
       message: "Corrija los datos rechazados antes de crear un nuevo intento fiscal."
     });
-    expect(db.documents[0]).toEqual(before);
+    expect(storedRow(db, "dte_documents", "doc_1")).toEqual(before);
     expect(transmit).not.toHaveBeenCalled();
   });
 });
