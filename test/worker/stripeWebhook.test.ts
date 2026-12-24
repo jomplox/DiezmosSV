@@ -466,7 +466,7 @@ describe("Stripe signed webhooks", () => {
       status: "FAILED",
       stripe_session_id: checkout.sessionId,
       creation_attempt_count: 3,
-      creation_outcome_class: "AMBIGUOUS",
+      creation_outcome_class: null,
       checkout_event_created: 2_000_000_500,
       checkout_event_id: "evt_exhausted_async_failed"
     });

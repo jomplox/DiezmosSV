@@ -150,7 +150,7 @@ describe("Stripe donation repository", () => {
     })).toBeNull();
   });
 
-  it("fences ambiguous fingerprint drift but atomically freezes a corrected definite retry", async () => {
+  it("fences ambiguous fingerprint drift, also after a definite failure of a later attempt", async () => {
     await reserveStripeCheckout(db, checkoutInput({ requestFingerprint: "v2:original" }));
     await failStripeCheckoutCreation(db, {
       outcomeClass: "AMBIGUOUS",
@@ -198,12 +198,16 @@ describe("Stripe donation repository", () => {
         expectedProviderCreationClaimId: "provider_claim_one",
         expectedIdempotencyGeneration: 1
       }
-    })).toMatchObject({
-      status: "CREATING",
-      creation_attempt_count: 3,
-      request_fingerprint: "v2:corrected",
-      idempotency_generation: 2,
-      provider_creation_claim_id: "provider_claim_two"
+    })).toBeNull();
+    expect(database.prepare(
+      `SELECT status, creation_attempt_count, creation_outcome_class, request_fingerprint, idempotency_generation
+         FROM stripe_checkout_sessions WHERE id = 'stripe_checkout_one'`
+    ).get()).toEqual({
+      status: "FAILED",
+      creation_attempt_count: 2,
+      creation_outcome_class: "AMBIGUOUS",
+      request_fingerprint: "v2:original",
+      idempotency_generation: 1
     });
   });
 

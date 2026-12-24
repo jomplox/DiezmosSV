@@ -72,9 +72,9 @@ interface CreationClaim {
  * id names the gift, so the donor may repeat it at any time.
  *
  * The reservation is stored before Stripe is asked. A create without a clear answer keeps
- * its idempotency key, so asking again finds the same session; only a clear rejection moves
- * to a new key. When the session cannot be stored it is still returned: its event, or a
- * read by session id, attaches it later.
+ * its idempotency key, so asking again finds the same session; only when every create under
+ * a key was clearly rejected does the next one move to a new key. When the session cannot be
+ * stored it is still returned: its event, or a read by session id, attaches it later.
  */
 export async function openStripeCheckout(
   context: StripeCheckoutContext,
