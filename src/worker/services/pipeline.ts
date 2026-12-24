@@ -34,6 +34,7 @@ import {
   buildCorrectedWompiCandidate,
   sameFiscalContent
 } from "./fiscalCorrection";
+import { isTransmissionDeferred } from "../../shared/documentActions";
 import type { FiscalReceptorCorrection } from "../../shared/fiscalCorrection";
 import { formatElSalvadorDateTime } from "../../shared/legalWindows";
 
@@ -1285,7 +1286,7 @@ export class IssuancePipeline {
       // A deferred row whose local validation/signing still cannot proceed must
       // remain in the deferred sweep. Configuration can be corrected without
       // converting the recoverable CDE into an operator-facing FAILED record.
-      if (record.status === "SIGNED" && record.transmission_deferred_at) {
+      if (isTransmissionDeferred(record)) {
         throw error;
       }
       const failed = await this.repo.markDocumentFailed(record.id, null, {
