@@ -569,6 +569,17 @@ describe("an operator's resend for an invalidated CDE", () => {
     expect(rig.alerts()).toHaveLength(2);
   });
 
+  it("tells a person again when the same request first did not leave and then may have", async () => {
+    const rig = buildRig({ status: "INVALIDATED" });
+    rig.provider.failOnce(notSent());
+    await rig.resend();
+    rig.provider.failOnce(lostAnswer());
+    await rig.resend();
+
+    expect(rig.notices()).toHaveLength(1);
+    expect(rig.alerts()).toHaveLength(2);
+  });
+
   it("sends one notice when the job runs at the same moment", async () => {
     const rig = buildRig();
     rig.provider.failOnce(notSent());
