@@ -686,82 +686,28 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
-function d1WithAfterFinalCheckoutPage(
-  database: D1Database,
-  afterPage: () => void
-): D1Database {
-  let injected = false;
-  return {
-    prepare(sql: string) {
-      const statement = database.prepare(sql);
-      const wrapped = {
-        bind(...values: unknown[]) {
-          statement.bind(...values);
-          return wrapped;
-        },
-        first<T>() {
-          return statement.first<T>();
-        },
-        run() {
-          return statement.run();
-        },
-        async all<T>() {
-          const result = await statement.all<T>();
-          if (
-            !injected
-            && (
-              sql.includes("SELECT * FROM stripe_checkout_sessions")
-              || sql.includes("JOIN stripe_checkout_sessions AS snapshot")
-            )
-          ) {
-            injected = true;
-            afterPage();
-          }
-          return result;
-        }
-      };
-      return wrapped as unknown as D1PreparedStatement;
-    },
-    batch(statements: D1PreparedStatement[]) {
-      return database.batch(statements);
-    }
-  } as D1Database;
-}
-
 function d1WithAfterFirstPageMatching(
   database: D1Database,
   sqlMatches: (sql: string) => boolean,
   afterPage: () => void
 ): D1Database {
   let injected = false;
-  return {
-    prepare(sql: string) {
-      const statement = database.prepare(sql);
-      const wrapped = {
-        bind(...values: unknown[]) {
-          statement.bind(...values);
-          return wrapped;
-        },
-        first<T>() {
-          return statement.first<T>();
-        },
-        run() {
-          return statement.run();
-        },
-        async all<T>() {
-          const result = await statement.all<T>();
-          if (!injected && sqlMatches(sql)) {
-            injected = true;
-            afterPage();
-          }
-          return result;
-        }
-      };
-      return wrapped as unknown as D1PreparedStatement;
-    },
-    batch(statements: D1PreparedStatement[]) {
-      return database.batch(statements);
+  const wrap = (sql: string, statement: D1PreparedStatement): D1PreparedStatement => ({
+    bind: (...values: unknown[]) => wrap(sql, statement.bind(...values)),
+    first: <T>() => statement.first<T>(),
+    run: () => statement.run(),
+    async all<T>() {
+      const result = await statement.all<T>();
+      if (!injected && sqlMatches(sql)) {
+        injected = true;
+        afterPage();
+      }
+      return result;
     }
+  }) as unknown as D1PreparedStatement;
+  return {
+    prepare: (sql: string) => wrap(sql, database.prepare(sql)),
+    batch: (statements: D1PreparedStatement[]) => database.batch(statements)
   } as D1Database;
 }
 
@@ -1206,7 +1152,10 @@ describe("runRetentionExport", () => {
     ));
 
     let raceInserted = false;
-    const db = d1WithAfterFinalCheckoutPage(sqliteD1(source), () => {
+    const readsCheckouts = (sql: string) =>
+      sql.includes("SELECT * FROM stripe_checkout_sessions")
+      || sql.includes("JOIN stripe_checkout_sessions AS snapshot");
+    const db = d1WithAfterFirstPageMatching(sqliteD1(source), readsCheckouts, () => {
       raceInserted = true;
       source.exec(`
         UPDATE stripe_webhook_events

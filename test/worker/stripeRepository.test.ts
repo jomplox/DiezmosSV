@@ -610,14 +610,16 @@ function checkoutInput(overrides: Partial<Parameters<typeof reserveStripeCheckou
 }
 
 function withInflatedChanges(db: D1Database): D1Database {
+  const inflate = (statement: D1PreparedStatement): D1PreparedStatement => {
+    const bind = statement.bind.bind(statement);
+    const run = statement.run.bind(statement);
+    return Object.assign(statement, {
+      bind: (...values: unknown[]) => inflate(bind(...values)),
+      run: async () => inflateChanges(await run())
+    });
+  };
   return {
-    prepare(sql: string) {
-      const statement = db.prepare(sql);
-      const mutableStatement = statement as unknown as { run: () => Promise<D1Result> };
-      const run = mutableStatement.run.bind(mutableStatement);
-      mutableStatement.run = async () => inflateChanges(await run());
-      return statement;
-    },
+    prepare: (sql: string) => inflate(db.prepare(sql)),
     async batch(statements: D1PreparedStatement[]) {
       return (await db.batch(statements)).map(inflateChanges);
     }
