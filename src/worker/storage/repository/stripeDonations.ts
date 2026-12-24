@@ -319,19 +319,6 @@ export async function getStripeCheckoutByPortalEmailLink(
   ).bind(input.tokenHash, input.now).first<StripeCheckoutRecord>();
 }
 
-export async function revokeStripePortalCapability(
-  db: D1Database,
-  input: { checkoutId: string; now: string }
-): Promise<boolean> {
-  const result = await db.prepare(
-    `UPDATE stripe_checkout_sessions
-        SET portal_capability_revoked_at = ?, updated_at = ?
-      WHERE id = ? AND portal_capability_hash IS NOT NULL
-        AND portal_capability_revoked_at IS NULL`
-  ).bind(input.now, input.now, input.checkoutId).run();
-  return Number(result.meta?.changes ?? 0) > 0;
-}
-
 export async function attachStripeCheckoutSession(
   db: D1Database,
   input: {
@@ -416,15 +403,7 @@ export async function reclaimStripeCheckoutCreation(
   }
   return db.prepare(
     `UPDATE stripe_checkout_sessions
-        SET request_fingerprint = CASE
-              WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN ?
-              ELSE request_fingerprint END,
-            status = 'CREATING', creation_attempt_count = creation_attempt_count + 1,
-            idempotency_generation = idempotency_generation
-              + CASE WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN 1 ELSE 0 END,
-            creation_outcome_class = CASE
-              WHEN creation_outcome_class = 'DEFINITE_FAILURE' THEN NULL
-              ELSE creation_outcome_class END,
+        SET status = 'CREATING', creation_attempt_count = creation_attempt_count + 1,
             error_code = NULL, updated_at = ?
       WHERE id = ? AND stripe_session_id IS NULL
         AND creation_attempt_count < 3
@@ -436,7 +415,6 @@ export async function reclaimStripeCheckoutCreation(
         )
       RETURNING *`
   ).bind(
-    input.requestFingerprint,
     input.now,
     input.id,
     input.requestFingerprint,
