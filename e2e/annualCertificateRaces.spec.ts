@@ -1026,7 +1026,7 @@ test("says what became of a U.S. single send that did not go out", async ({ page
     },
     {
       answer: { sent: 0, skipped: 1 },
-      says: "Constancia de EE. UU. 2026 de Outcome donor omitida: ya enviada, con otro envío en curso " +
+      says: "Constancia de EE. UU. 2026 de Outcome donor omitida: ya enviada, con otro envío en curso o sin confirmar, " +
         "o con un fallo anterior sin reintento."
     },
     { answer: { sent: 0, failed: 1 }, says: "No se pudo enviar la constancia a Outcome donor." }

@@ -573,7 +573,7 @@ describe("what each lane says", () => {
         "Constancia de EE. UU. 2026 enviada a Ana.",
         "No se pudo enviar la constancia a Ana.",
         "Constancia de EE. UU. 2026 de Ana en revisión: no se pudo confirmar el envío. No se volverá a enviar hasta que una persona lo resuelva.",
-        "Constancia de EE. UU. 2026 de Ana omitida: ya enviada, con otro envío en curso o con un fallo anterior sin reintento.",
+        "Constancia de EE. UU. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar, o con un fallo anterior sin reintento.",
         "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión.",
         "Constancias de EE. UU. 2026: 1 enviadas, 0 omitidas, 0 fallidas, 0 en revisión.",
         "El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.",
