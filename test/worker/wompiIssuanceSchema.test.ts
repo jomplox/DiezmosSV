@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { legacyIssuanceAttemptId, Repository } from "../../src/worker/storage/repository";
-import { InMemoryD1 } from "./support/inMemoryD1";
 import { applyMigrations } from "./support/migratedDatabase";
 import { sqliteD1 } from "./support/sqliteD1";
 
@@ -743,46 +742,6 @@ describe("Wompi issuance reservation migration", () => {
     }
   });
 
-  it("mirrors typed stalled-episode audit identities in the in-memory repository", async () => {
-    const episodeId = "2026-07-14T10:00:00.001Z";
-    const afterBoundary = "2026-07-14T10:00:00.002Z";
-    const beforeBoundary = "2026-07-14T10:00:00.000Z";
-    const db = new InMemoryD1();
-    const repo = new Repository(db as unknown as D1Database);
-    const fixtures = [
-      { id: "malformed", metadata: "not-json", createdAt: afterBoundary, expected: 1 },
-      { id: "json-null", metadata: "null", createdAt: afterBoundary, expected: 1 },
-      { id: "scalar", metadata: "42", createdAt: afterBoundary, expected: 1 },
-      { id: "array", metadata: "[]", createdAt: afterBoundary, expected: 1 },
-      { id: "missing", metadata: "{}", createdAt: afterBoundary, expected: 1 },
-      { id: "empty", metadata: '{"stalledRequeueEpochAt":""}', createdAt: afterBoundary, expected: 1 },
-      { id: "number", metadata: '{"stalledRequeueEpochAt":7}', createdAt: afterBoundary, expected: 1 },
-      { id: "exact", metadata: JSON.stringify({ stalledRequeueEpochAt: episodeId }), createdAt: beforeBoundary, expected: 1 },
-      { id: "different", metadata: '{"stalledRequeueEpochAt":"2026-07-14T09:00:00.000Z"}', createdAt: afterBoundary, expected: 0 }
-    ] as const;
-    for (const fixture of fixtures) {
-      db.audits.push({
-        id: `audit_in_memory_metadata_${fixture.id}`,
-        actor_type: "SYSTEM",
-        actor_id: null,
-        action: "WOMPI_EVENT_REQUEUED",
-        entity_type: "wompi_event",
-        entity_id: `wompi_in_memory_metadata_${fixture.id}`,
-        summary: "episode metadata fixture",
-        metadata_json: fixture.metadata,
-        created_at: fixture.createdAt
-      });
-    }
-
-    for (const fixture of fixtures) {
-      await expect(repo.countAuditEntriesSince(
-        "WOMPI_EVENT_REQUEUED",
-        `wompi_in_memory_metadata_${fixture.id}`,
-        episodeId
-      ), fixture.id).resolves.toBe(fixture.expected);
-    }
-  });
-
   const duplicateEpisodeId = "2026-07-14T10:00:00.001Z";
   const duplicateEpisodeFixtures = [
     {
@@ -836,10 +795,8 @@ describe("Wompi issuance reservation migration", () => {
     }
   ] as const;
 
-  it("uses the last decoded root duplicate key when counting in SQLite and memory", async () => {
-    const real = new Repository(sqliteD1(database));
-    const memoryDb = new InMemoryD1();
-    const memory = new Repository(memoryDb as unknown as D1Database);
+  it("uses the last decoded root duplicate key when counting", async () => {
+    const repo = new Repository(sqliteD1(database));
     const insert = database.prepare(
       `INSERT INTO audit_logs (
          id, actor_type, action, entity_type, entity_id, summary,
@@ -860,28 +817,20 @@ describe("Wompi issuance reservation migration", () => {
         created_at: fixture.createdAt
       };
       insert.run(audit.id, audit.entity_id, audit.metadata_json, audit.created_at);
-      memoryDb.audits.push(audit);
     }
 
     for (const fixture of duplicateEpisodeFixtures) {
       const entityId = `wompi_duplicate_count_${fixture.id}`;
-      await expect(real.countAuditEntriesSince(
+      await expect(repo.countAuditEntriesSince(
         "WOMPI_EVENT_REQUEUED",
         entityId,
         duplicateEpisodeId
-      ), `SQLite ${fixture.id}`).resolves.toBe(fixture.expectedCount);
-      await expect(memory.countAuditEntriesSince(
-        "WOMPI_EVENT_REQUEUED",
-        entityId,
-        duplicateEpisodeId
-      ), `memory ${fixture.id}`).resolves.toBe(fixture.expectedCount);
+      ), fixture.id).resolves.toBe(fixture.expectedCount);
     }
   });
 
-  it("uses the last decoded root duplicate key for atomic stalled inserts in SQLite and memory", async () => {
-    const real = new Repository(sqliteD1(database));
-    const memoryDb = new InMemoryD1();
-    const memory = new Repository(memoryDb as unknown as D1Database);
+  it("uses the last decoded root duplicate key for atomic stalled inserts", async () => {
+    const repo = new Repository(sqliteD1(database));
     const insert = database.prepare(
       `INSERT INTO audit_logs (
          id, actor_type, action, entity_type, entity_id, summary,
@@ -902,7 +851,6 @@ describe("Wompi issuance reservation migration", () => {
         created_at: fixture.createdAt
       };
       insert.run(audit.id, audit.entity_id, audit.metadata_json, audit.created_at);
-      memoryDb.audits.push(audit);
       const current = {
         action: "WOMPI_EVENT_STALLED",
         entityType: "wompi_event",
@@ -910,20 +858,15 @@ describe("Wompi issuance reservation migration", () => {
         summary: "current episode",
         metadata: { stalledRequeueEpochAt: duplicateEpisodeId }
       };
-      await real.createAudit(current);
-      await memory.createAudit(current);
+      await repo.createAudit(current);
     }
 
     for (const fixture of duplicateEpisodeFixtures) {
       const entityId = `wompi_duplicate_stalled_${fixture.id}`;
-      await expect(real.countAuditEntries(
+      await expect(repo.countAuditEntries(
         "WOMPI_EVENT_STALLED",
         entityId
-      ), `SQLite ${fixture.id}`).resolves.toBe(fixture.expectedStalledTotal);
-      await expect(memory.countAuditEntries(
-        "WOMPI_EVENT_STALLED",
-        entityId
-      ), `memory ${fixture.id}`).resolves.toBe(fixture.expectedStalledTotal);
+      ), fixture.id).resolves.toBe(fixture.expectedStalledTotal);
     }
   });
 

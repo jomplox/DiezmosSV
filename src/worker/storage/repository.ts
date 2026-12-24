@@ -88,7 +88,6 @@ import {
   adoptLegacyStripeCheckout as adoptLegacyStripeCheckoutRepository,
   applyStripeRefund as applyStripeRefundRepository,
   attachStripeCheckoutSession as attachStripeCheckoutSessionRepository,
-  attachStripeInvoicePaymentIntent as attachStripeInvoicePaymentIntentRepository,
   claimNextStripeAcknowledgment as claimNextStripeAcknowledgmentRepository,
   claimStripeAdoptionIntroduction as claimStripeAdoptionIntroductionRepository,
   claimStripeWebhookEvent as claimStripeWebhookEventRepository,
@@ -102,7 +101,6 @@ import {
   getStripeCheckoutById as getStripeCheckoutByIdRepository,
   getStripeCheckoutByRequestId as getStripeCheckoutByRequestIdRepository,
   getStripeCheckoutBySessionId as getStripeCheckoutBySessionIdRepository,
-  getStripeChargePaymentMethodByPaymentIntent as getStripeChargePaymentMethodByPaymentIntentRepository,
   getStripeGiftBySourceId as getStripeGiftBySourceIdRepository,
   markStripeAcknowledgmentDispatchStarted as markStripeAcknowledgmentDispatchStartedRepository,
   markStripeInvoiceSettlementRecorded as markStripeInvoiceSettlementRecordedRepository,
@@ -111,9 +109,6 @@ import {
   reconcileStripeAcknowledgment as reconcileStripeAcknowledgmentRepository,
   recordStripeGiftAndAcknowledgment as recordStripeGiftAndAcknowledgmentRepository,
   recordSuppressedStripeInvoiceGift as recordSuppressedStripeInvoiceGiftRepository,
-  recordStripePaymentMethodForCheckout as recordStripePaymentMethodForCheckoutRepository,
-  recordStripePaymentMethodForInvoiceByPaymentIntent as recordStripePaymentMethodForInvoiceByPaymentIntentRepository,
-  recordStripeWebhookPaymentMethodEvidence as recordStripeWebhookPaymentMethodEvidenceRepository,
   hasValidStripePortalCapability as hasValidStripePortalCapabilityRepository,
   issueStripePortalEmailLink as issueStripePortalEmailLinkRepository,
   getStripeCheckoutByPortalEmailLink as getStripeCheckoutByPortalEmailLinkRepository,
@@ -128,11 +123,18 @@ import {
   updateStripeSubscriptionStatus as updateStripeSubscriptionStatusRepository,
   type StripeAcknowledgmentClaim,
   type StripeAcknowledgmentReconciliationRecord,
-  type StripeChargePaymentMethodRecord,
   type StripeCheckoutRecord,
   type StripeGiftRecord,
   type StripeWebhookHealthRecord
 } from "./repository/stripeDonations";
+import {
+  fillStripeGiftsFromCharges as fillStripeGiftsFromChargesRepository,
+  getStripeChargeEvidence as getStripeChargeEvidenceRepository,
+  recordStripePaymentMethodForCheckout as recordStripePaymentMethodForCheckoutRepository,
+  recordStripePaymentMethodForInvoiceByPaymentIntent as recordStripePaymentMethodForInvoiceByPaymentIntentRepository,
+  recordStripeWebhookPaymentMethodEvidence as recordStripeWebhookPaymentMethodEvidenceRepository,
+  type StripeChargeEvidence
+} from "./repository/stripeGiftEvidence";
 import {
   claimStripeAnnualStatementDelivery as claimStripeAnnualStatementDeliveryRepository,
   finalizeStripeAnnualStatementDelivery as finalizeStripeAnnualStatementDeliveryRepository,
@@ -149,6 +151,7 @@ import {
   claimManualEmailDelivery as claimManualEmailDeliveryRepository,
   claimOperationalAlertDelivery as claimOperationalAlertDeliveryRepository,
   finalizeEmailDeliveryClaim as finalizeEmailDeliveryClaimRepository,
+  discardUnsentEmailDelivery as discardUnsentEmailDeliveryRepository,
   finalizeOperationalAlertDelivery as finalizeOperationalAlertDeliveryRepository,
   getLatestReceiptEmailDelivery as getLatestReceiptEmailDeliveryRepository,
   markEmailDeliveryDispatchStarted as markEmailDeliveryDispatchStartedRepository,
@@ -504,10 +507,12 @@ export class Repository {
     return recordStripeWebhookPaymentMethodEvidenceRepository(this.db, input);
   }
 
-  async getStripeChargePaymentMethodByPaymentIntent(
-    paymentIntentId: string
-  ): Promise<StripeChargePaymentMethodRecord | null> {
-    return getStripeChargePaymentMethodByPaymentIntentRepository(this.db, paymentIntentId);
+  async getStripeChargeEvidence(paymentIntentId: string): Promise<StripeChargeEvidence | null> {
+    return getStripeChargeEvidenceRepository(this.db, paymentIntentId);
+  }
+
+  async fillStripeGiftFromCharge(input: { paymentIntentId: string; now: string }): Promise<void> {
+    return fillStripeGiftsFromChargesRepository(this.db, input);
   }
 
   async recordStripePaymentMethodForInvoiceByPaymentIntent(
@@ -538,12 +543,6 @@ export class Repository {
 
   async getStripeGiftBySourceId(sourceId: string): Promise<StripeGiftRecord | null> {
     return getStripeGiftBySourceIdRepository(this.db, sourceId);
-  }
-
-  async attachStripeInvoicePaymentIntent(
-    input: Parameters<typeof attachStripeInvoicePaymentIntentRepository>[1]
-  ): Promise<StripeGiftRecord | null> {
-    return attachStripeInvoicePaymentIntentRepository(this.db, input);
   }
 
   async claimNextStripeAcknowledgment(
@@ -1675,6 +1674,10 @@ export class Repository {
 
   async markEmailDeliveryDispatchStarted(id: string, claimToken: string): Promise<boolean> {
     return markEmailDeliveryDispatchStartedRepository(this.db, id, claimToken);
+  }
+
+  async discardUnsentEmailDelivery(id: string, claimToken: string): Promise<void> {
+    return discardUnsentEmailDeliveryRepository(this.db, id, claimToken);
   }
 
   // Finalize the exact PENDING row won above. This deliberately updates instead of

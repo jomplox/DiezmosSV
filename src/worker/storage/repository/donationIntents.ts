@@ -10,7 +10,8 @@ interface DonationIntentHost {
   getDonationIntent(id: string): Promise<DonationIntentRecord | null>;
 }
 
-export const INTENT_EXPIRY_SWEEP_LIMIT = 100;
+// D1 binds at most 100 parameters, and expiring a page binds its ids and the time.
+export const INTENT_EXPIRY_SWEEP_LIMIT = 99;
 export const INTENT_RECONCILIATION_SWEEP_LIMIT = 25;
 
 export interface CreateDonationIntentInput {
