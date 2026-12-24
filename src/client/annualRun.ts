@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { encodePreviewCursor, PREVIEW_CURSOR_HEADER } from "../shared/previewCursor";
-import type { JsonRequestOptions } from "./adminRequest";
+import { StaleAccountStateError } from "./accountState";
+import { isApiError, type JsonRequestOptions } from "./adminRequest";
 import { SALVADORAN_LANE, UNITED_STATES_LANE, type AnnualLane, type AnnualSendResult } from "./annualLanes";
 import type { AnnualCertificatePreview, AnnualCertificatePreviewDonor } from "./App";
 import type { StripeAnnualStatementPreview, StripeAnnualStatementPreviewDonor } from "./types";
@@ -105,6 +106,14 @@ export function useAnnualRuns(context: AnnualRunContext) {
   return { ...runs, ...runs.in(context), view: view ?? runs.view() };
 }
 
+// The Worker refuses a send before any e-mail leaves, and names the refusal. Its general failure,
+// an answer that is not its own and no answer at all can each come after one left.
+function mayHaveSent(error: unknown): boolean {
+  if (error instanceof StaleAccountStateError) return false;
+  if (!isApiError(error)) return true;
+  return error.status >= 500 && [undefined, "internal_error"].includes(error.details.error as string | undefined);
+}
+
 interface Claim {
   lane: string;
 }
@@ -201,8 +210,16 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
         return request<Preview>(`${lane.path}?year=${asked.year}${query}`, { headers });
       }
 
-      function send(year: string, body: { after?: string; donor?: string }): Promise<AnnualSendResult> {
-        return request<AnnualSendResult>(`${lane.path}/send?year=${year}`, { method: "POST", body });
+      async function send(
+        year: string,
+        body: { after?: string; donor?: string },
+        unconfirmed: string | undefined
+      ): Promise<AnnualSendResult> {
+        try {
+          return await request<AnnualSendResult>(`${lane.path}/send?year=${year}`, { method: "POST", body });
+        } catch (error) {
+          throw unconfirmed && mayHaveSent(error) ? new Error(unconfirmed) : error;
+        }
       }
 
       // The claim is taken before the question and held until `work` ends, including the reload
@@ -255,7 +272,7 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
             return;
           }
           await whileClaimed("send", lane.batchQuestion, () => batch === asked, async (commit) => {
-            const result = await send(asked.year, asked.cursor ? { after: asked.cursor } : {});
+            const result = await send(asked.year, asked.cursor ? { after: asked.cursor } : {}, lane.batchUnconfirmed);
             commit(() => {
               batch = { year: asked.year, cursor: result.nextCursor, started: true, hasMore: result.hasMore };
               changed();
@@ -276,7 +293,7 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
           const key = lane.donorKey(donor);
           const question = lane.donorQuestion(preview.year, donor.donorName);
           await whileClaimed(`send-${key}`, question, () => position === asked, async (commit) => {
-            const result = await send(asked.year, { donor: key });
+            const result = await send(asked.year, { donor: key }, lane.donorUnconfirmed?.(asked.year, donor.donorName));
             const sent = commit(() => {
               notify(lane.donorSent(result, donor.donorName));
               asked = startOver();

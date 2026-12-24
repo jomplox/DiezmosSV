@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { DOCUMENT_ACTION_STATES } from "../test/documentActionStates";
 
 const OWNER = {
@@ -1118,27 +1118,123 @@ test("keeps the Documentos list compact and opens a CDE from the keyboard", asyn
   expect(await donorValue.evaluate((element) => getComputedStyle(element).fontSize)).toBe("14px");
 });
 
-test("says why Actualizar failed in Documentos, and returns to sign-in when the session expired", async ({ page }) => {
-  const runtimeErrors: string[] = [];
-  page.on("pageerror", (error) => runtimeErrors.push(error.message));
+for (const section of ["Documentos", "Fallos"]) {
+  test(`says why Actualizar failed in ${section}, and returns to sign-in when the session expired`, async ({ page }) => {
+    const runtimeErrors: string[] = [];
+    page.on("pageerror", (error) => runtimeErrors.push(error.message));
+    let failure = 0;
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname !== "/api/documents" || !failure) return false;
+      await fulfillJson(route, { error: "Documentos no disponible" }, failure);
+      return true;
+    });
+    await openView(page, section);
+    await settleFrames(page);
+    const refresh = page.getByTitle("Actualizar", { exact: true });
+
+    failure = 503;
+    await refresh.click();
+    await expect(page.locator(".toast")).toContainText("Documentos no disponible");
+
+    // The notice lasts six seconds. A list that did load takes it down at once.
+    failure = 0;
+    await refresh.click();
+    await expect(page.locator(".toast")).toHaveCount(0, { timeout: 2000 });
+
+    failure = 503;
+    await refresh.click();
+    await expect(page.locator(".toast")).toContainText("Documentos no disponible");
+    failure = 0;
+    await openView(page, "Auditoría");
+    await expect(page.locator(".toast")).toHaveCount(0, { timeout: 2000 });
+    failure = 503;
+    await openView(page, section);
+    await expect(page.locator(".toast")).toContainText("Documentos no disponible");
+
+    failure = 401;
+    await refresh.click();
+    await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+    expect(runtimeErrors).toEqual([]);
+  });
+}
+
+test("keeps another action's failure notice when a list that once failed with the same words loads", async ({ page }) => {
   let failure = 0;
   await installOwnerAdmin(page, async (route, url) => {
-    if (url.pathname !== "/api/documents" || !failure) return false;
-    await fulfillJson(route, { error: "Documentos no disponible" }, failure);
+    const list = url.pathname === "/api/documents";
+    if (!list && !url.pathname.endsWith("/pdf")) return false;
+    if (failure) await fulfillJson(route, { error: "Servicio no disponible" }, failure);
+    else await fulfillJson(route, { documents: [listedDocument(1)], hasMore: false, nextCursor: null, limit: 50 });
     return true;
   });
   await openView(page, "Documentos");
+  await page.getByRole("table").locator("tbody tr").first().click();
   await settleFrames(page);
+  const refresh = page.getByTitle("Actualizar", { exact: true });
+  const notice = page.locator(".toast");
 
   failure = 503;
-  await page.getByTitle("Actualizar", { exact: true }).click();
-  await expect(page.locator(".toast")).toContainText("Documentos no disponible");
+  await refresh.click();
+  await expect(notice).toContainText("Servicio no disponible");
+  await notice.click();
+  await expect(notice).toHaveCount(0);
 
-  failure = 401;
-  await page.getByTitle("Actualizar", { exact: true }).click();
-  await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
-  expect(runtimeErrors).toEqual([]);
+  await page.getByRole("button", { name: "PDF", exact: true }).click();
+  await expect(notice).toContainText("Servicio no disponible");
+  failure = 0;
+  const loaded = page.waitForResponse((response) => response.url().includes("/api/documents?"));
+  await refresh.click();
+  expect((await loaded).status()).toBe(200);
+  await settleFrames(page);
+  await expect(notice).toBeVisible();
 });
+
+for (const { name, act } of [
+  { name: "a newer list has loaded", act: (page: Page) => page.getByTitle("Actualizar", { exact: true }).click() },
+  { name: "the operator opened another section", act: (page: Page) => openView(page, "Auditoría") }
+]) {
+  for (const button of ["Actualizar", "Cargar más"]) {
+    test(`drops a late failure of ${button} in Documentos once ${name}`, async ({ page }) => {
+      let hold = false;
+      let held = 0;
+      let release = () => {};
+      const late = new Promise<void>((resolve) => { release = resolve; });
+      await installOwnerAdmin(page, async (route, url) => {
+        if (url.pathname !== "/api/documents") return false;
+        if (hold) {
+          hold = false;
+          held += 1;
+          await late;
+          await fulfillJson(route, { error: "Documentos no disponible" }, 503);
+        } else {
+          await fulfillJson(route, { documents: [listedDocument(1)], hasMore: true, nextCursor: "older", limit: 50 });
+        }
+        return true;
+      });
+      try {
+        await openView(page, "Documentos");
+        await expect(page.getByText("Mostrando 1 CDE")).toBeVisible();
+        await settleFrames(page);
+        hold = true;
+        await page.getByRole("button", { name: button, exact: true }).click();
+        await expect.poll(() => held).toBe(1);
+
+        const newer = page.waitForResponse((response) => response.url().includes("/api/documents?"));
+        await act(page);
+        expect((await newer).status()).toBe(200);
+        const failed = page.waitForResponse((response) => response.url().includes("/api/documents?"));
+        release();
+        expect((await failed).status()).toBe(503);
+        await (await failed).finished();
+        // Long enough for a notice to appear, and well under the six seconds it stays.
+        await page.waitForTimeout(300);
+        await expect(page.locator(".toast")).toHaveCount(0, { timeout: 1000 });
+      } finally {
+        release();
+      }
+    });
+  }
+}
 
 test("shows a CDE's new state when it changed while its receipt was being resent", async ({ page }) => {
   const message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
@@ -1176,10 +1272,11 @@ for (const section of ["Documentos", "Fallos"]) {
     let failure = 503;
     await installOwnerAdmin(page, async (route, url) => {
       if (url.pathname !== "/api/documents") return false;
-      if (url.searchParams.has("cursor")) {
+      const older = url.searchParams.has("cursor");
+      if (older && failure) {
         await fulfillJson(route, { error: "Documentos no disponible" }, failure);
       } else {
-        await fulfillJson(route, { documents: [listedDocument(1)], hasMore: true, nextCursor: "older", limit: 50 });
+        await fulfillJson(route, { documents: [listedDocument(older ? 2 : 1)], hasMore: true, nextCursor: "older", limit: 50 });
       }
       return true;
     });
@@ -1189,6 +1286,12 @@ for (const section of ["Documentos", "Fallos"]) {
     await expect(page.locator(".toast")).toContainText("Documentos no disponible");
     // What was on screen stays, and the page can be asked for again.
     await expect(page.getByText("Mostrando 1 CDE")).toBeVisible();
+
+    // The notice lasts six seconds. A page that did load takes it down at once.
+    failure = 0;
+    await more.click();
+    await expect(page.getByText("Mostrando 2 CDE")).toBeVisible();
+    await expect(page.locator(".toast")).toHaveCount(0, { timeout: 2000 });
 
     failure = 401;
     await more.click();
@@ -1981,8 +2084,10 @@ for (const moment of ["the first load", "a reload"]) {
       }
       await expect.poll(() => reads).toBe(heldRead);
       await emails.fill("nuevo@example.org");
+      await phones.fill("7");
+      await phones.fill(heldRead === 2 ? "70000001" : "");
       release();
-      // What the owner has not touched takes the saved value.
+      // What the owner has not touched, or put back, takes the saved value.
       await expect(phones).toHaveValue(`7000000${heldRead}`);
       await expect(emails).toHaveValue("nuevo@example.org");
       // A load asked for after the edit still fills every field.
@@ -1994,6 +2099,290 @@ for (const moment of ["the first load", "a reload"]) {
     }
   });
 }
+
+test("fills a Configuración field put back to its saved value while a reload was pending", async ({ page }) => {
+  let revised = false;
+  let asked = false;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const template = (text: string) => ({
+    emailTemplates: {
+      definitions: [{
+        type: "dteReceipt", scope: "SV_CDE", label: "Envío de comprobante", description: "Correo con el CDE.",
+        defaultSubject: "Comprobante", defaultBody: "Cuerpo", placeholders: []
+      }],
+      placeholders: [],
+      templates: { dteReceipt: { subject: `Asunto ${text}`, body: `Cuerpo ${text}` } }
+    }
+  });
+  await installOwnerAdmin(page, async (route, url) => {
+    const saved = revised ? "ajeno" : "guardado";
+    const answers: Record<string, unknown> = {
+      "/api/settings/email-sender": {
+        emailSender: { senderName: `Remitente ${saved}`, senderAddress: "envios@example.org", replyToAddress: `${saved}@example.org` }
+      },
+      "/api/settings/wompi-notifications": {
+        wompiNotifications: {
+          emailsNotificacion: `wompi-${saved}@example.org`,
+          telefonosNotificacion: revised ? "70000002" : "70000001",
+          notificarTransaccionCliente: revised
+        }
+      },
+      "/api/settings/alert-email": { alertEmail: `avisos-${saved}@example.org` },
+      "/api/settings/email-templates": template(saved)
+    };
+    if (!(url.pathname in answers)) return false;
+    if (revised) {
+      asked = true;
+      await held;
+    }
+    await fulfillJson(route, answers[url.pathname]);
+    return true;
+  });
+  const sections = [
+    {
+      open: /^Correo/,
+      fields: [
+        { field: page.getByLabel("Nombre visible del remitente"), saved: "Remitente guardado", now: "Remitente ajeno" },
+        { field: page.getByLabel("Correo para recibir respuestas (Reply-To)"), saved: "guardado@example.org", now: "ajeno@example.org" },
+        { field: page.getByLabel("Correos para avisos operativos"), saved: "avisos-guardado@example.org", now: "avisos-ajeno@example.org" }
+      ]
+    },
+    {
+      open: /^Plantillas/,
+      fields: [
+        { field: page.getByLabel("Asunto — Envío de comprobante"), saved: "Asunto guardado", now: "Asunto ajeno" },
+        { field: page.getByLabel("Cuerpo del correo — Envío de comprobante"), saved: "Cuerpo guardado", now: "Cuerpo ajeno" }
+      ]
+    },
+    {
+      open: /^Wompi/,
+      fields: [
+        { field: page.getByLabel("Correos para notificaciones exitosas de Wompi"), saved: "wompi-guardado@example.org", now: "wompi-ajeno@example.org" },
+        { field: page.getByLabel("Celulares para SMS exitosos de Wompi"), saved: "70000001", now: "70000002" }
+      ]
+    }
+  ];
+  // The template body is an editable element, not a form field.
+  const expectText = (field: Locator, text: string) =>
+    expect.poll(() => field.evaluate((element) => (element as HTMLInputElement).value ?? element.textContent)).toBe(text);
+  const notifyDonor = page.getByRole("checkbox");
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Correo/);
+    await expect(sections[0].fields[0].field).toHaveValue("Remitente guardado");
+    revised = true;
+    await page.getByTitle("Actualizar", { exact: true }).click();
+    await expect.poll(() => asked).toBe(true);
+    for (const section of sections) {
+      await openSettings(page, section.open);
+      for (const { field, saved } of section.fields) {
+        await expectText(field, saved);
+        await field.fill("otro");
+        await field.fill(saved);
+      }
+    }
+    await notifyDonor.check();
+    await notifyDonor.uncheck();
+    release();
+    await expect(notifyDonor).toBeChecked();
+    for (const section of sections) {
+      await openSettings(page, section.open);
+      for (const { field, now } of section.fields) await expectText(field, now);
+    }
+  } finally {
+    release();
+  }
+});
+
+const SETTINGS_SAVES = [
+  {
+    open: /^Correo/,
+    path: "/api/settings/email-sender",
+    save: "Guardar remitente",
+    fields: [
+      { label: "Nombre visible del remitente", old: "Remitente viejo", saved: "Remitente nuevo" },
+      { label: "Correo para recibir respuestas (Reply-To)", old: "viejo@example.org", saved: "nuevo@example.org" }
+    ]
+  },
+  {
+    open: /^Correo/,
+    path: "/api/settings/alert-email",
+    save: "Guardar correos de alertas",
+    fields: [{ label: "Correos para avisos operativos", old: "avisos-viejos@example.org", saved: "avisos-nuevos@example.org" }]
+  },
+  {
+    open: /^Plantillas/,
+    path: "/api/settings/email-templates",
+    save: "Guardar plantillas de El Salvador",
+    fields: [
+      { label: "Asunto — Envío de comprobante", old: "Asunto viejo", saved: "Asunto nuevo" },
+      { label: "Cuerpo del correo — Envío de comprobante", old: "Cuerpo viejo", saved: "Cuerpo nuevo" }
+    ]
+  },
+  {
+    open: /^Wompi/,
+    path: "/api/settings/wompi-notifications",
+    save: "Guardar notificaciones de Wompi",
+    fields: [
+      { label: "Correos para notificaciones exitosas de Wompi", old: "wompi-viejo@example.org", saved: "wompi-nuevo@example.org" },
+      { label: "Celulares para SMS exitosos de Wompi", old: "70000001", saved: "79999999" },
+      { label: "Enviar también el correo de Wompi al donante", old: false, saved: true }
+    ]
+  }
+];
+
+// The settings that the Worker stores and answers, starting from the `old` values above.
+function storedSettings() {
+  const emailSender = { senderName: "Remitente viejo", senderAddress: "envios@example.org", replyToAddress: "viejo@example.org" };
+  const wompiNotifications = {
+    emailsNotificacion: "wompi-viejo@example.org", telefonosNotificacion: "70000001", notificarTransaccionCliente: false
+  };
+  const alerts = { alertEmail: "avisos-viejos@example.org" };
+  const templates: Record<string, unknown> = { dteReceipt: { subject: "Asunto viejo", body: "Cuerpo viejo" } };
+  const answers: Record<string, () => unknown> = {
+    "/api/settings/email-sender": () => ({ emailSender }),
+    "/api/settings/wompi-notifications": () => ({ wompiNotifications }),
+    "/api/settings/alert-email": () => alerts,
+    "/api/settings/email-templates": () => ({
+      emailTemplates: {
+        definitions: [{
+          type: "dteReceipt", scope: "SV_CDE", label: "Envío de comprobante", description: "Correo con el CDE.",
+          defaultSubject: "Comprobante", defaultBody: "Cuerpo", placeholders: []
+        }],
+        placeholders: [],
+        templates
+      }
+    })
+  };
+  const targets: Record<string, object> = {
+    "/api/settings/email-sender": emailSender,
+    "/api/settings/wompi-notifications": wompiNotifications,
+    "/api/settings/alert-email": alerts
+  };
+  return {
+    has: (path: string) => path in answers,
+    answer: (path: string) => structuredClone(answers[path]()),
+    save(path: string, body: Record<string, unknown>) {
+      Object.assign(targets[path] ?? templates, targets[path] ? body : body.templates);
+    }
+  };
+}
+
+// One of these fields is a checkbox, and the template body is an editable element.
+const setting = (page: Page, label: string) => page.getByLabel(label).evaluate((element) => {
+  const input = element as HTMLInputElement;
+  return input.type === "checkbox" ? input.checked : input.value ?? element.textContent;
+});
+const changeSetting = (page: Page, label: string, value: string | boolean) =>
+  typeof value === "boolean" ? page.getByLabel(label).setChecked(value) : page.getByLabel(label).fill(value);
+
+for (const { path, open, save, fields } of SETTINGS_SAVES) {
+  for (const away of [false, true]) {
+    test(`keeps what "${save}" stored when a load asked for before it answers later${away ? ", after leaving and coming back" : ""}`, async ({ page }) => {
+      let stored = storedSettings();
+      let hold = false;
+      let held = 0;
+      let release = () => {};
+      let late = new Promise<void>((resolve) => { release = resolve; });
+      await installOwnerAdmin(page, async (route, url) => {
+        if (!stored.has(url.pathname)) return false;
+        const request = route.request();
+        if (request.method() !== "GET") stored.save(url.pathname, request.postDataJSON() as Record<string, unknown>);
+        // Read before the save, answered after it.
+        const answer = stored.answer(url.pathname);
+        if (request.method() === "GET" && hold) {
+          held += 1;
+          await late;
+        }
+        await fulfillJson(route, answer);
+        return true;
+      });
+      const changeAndRestore = async () => {
+        for (const { label, saved } of fields) {
+          await changeSetting(page, label, typeof saved === "boolean" ? !saved : `${saved}9`);
+          await changeSetting(page, label, saved);
+        }
+      };
+      const type = async () => { for (const { label, saved } of fields) await changeSetting(page, label, saved); };
+      try {
+        await openView(page, "Configuración");
+        await openSettings(page, open);
+        for (const { label, old } of fields) await expect.poll(() => setting(page, label)).toBe(old);
+        if (away) {
+          await type();
+          await openView(page, "Analítica");
+          hold = true;
+          await openView(page, "Configuración");
+          await openSettings(page, open);
+        } else {
+          hold = true;
+          await page.getByTitle("Actualizar", { exact: true }).click();
+          await expect.poll(() => held).toBe(4);
+          await type();
+        }
+        await expect.poll(() => held).toBe(4);
+        const button = page.getByRole("button", { name: save });
+        await button.click();
+        await expect(page.locator(".toast")).toBeVisible();
+        await expect(button).toBeEnabled();
+        await changeAndRestore();
+        const answered = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+        release();
+        await (await answered).finished();
+        await settleFrames(page);
+        for (const { label, saved } of fields) expect(await setting(page, label)).toBe(saved);
+
+        // Then another owner stores the first values again. The fields hold what was saved here,
+        // so a load asked for after the save does fill them.
+        stored = storedSettings();
+        held = 0;
+        late = new Promise<void>((resolve) => { release = resolve; });
+        await page.getByTitle("Actualizar", { exact: true }).click();
+        await expect.poll(() => held).toBe(4);
+        await changeAndRestore();
+        release();
+        for (const { label, old } of fields) await expect.poll(() => setting(page, label)).toBe(old);
+      } finally {
+        release();
+      }
+    });
+  }
+}
+
+test("does not let the owner save Wompi notices or alert addresses that never loaded", async ({ page }) => {
+  let failing = true;
+  const saves: string[] = [];
+  const stored = storedSettings();
+  await installOwnerAdmin(page, async (route, url) => {
+    if (route.request().method() !== "GET") saves.push(url.pathname);
+    // Any one of the requests is enough to lose the whole load.
+    if (url.pathname === "/api/credentials" && failing) {
+      await fulfillJson(route, { error: "Configuración no disponible" }, 503);
+      return true;
+    }
+    if (!stored.has(url.pathname)) return false;
+    await fulfillJson(route, stored.answer(url.pathname));
+    return true;
+  });
+  const saveWompi = page.getByRole("button", { name: "Guardar notificaciones de Wompi" });
+  const saveAlerts = page.getByRole("button", { name: "Guardar correos de alertas" });
+  await openView(page, "Configuración");
+  await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+  await openSettings(page, /^Correo/);
+  await expect(saveAlerts).toBeDisabled();
+  await openSettings(page, /^Wompi/);
+  await page.getByLabel("Correos para notificaciones exitosas de Wompi").fill("wompi-nuevo@example.org");
+  await expect(saveWompi).toBeDisabled();
+  expect(saves).toEqual([]);
+
+  failing = false;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect(page.getByLabel("Celulares para SMS exitosos de Wompi")).toHaveValue("70000001");
+  await expect(saveWompi).toBeEnabled();
+  await openSettings(page, /^Correo/);
+  await expect(saveAlerts).toBeEnabled();
+});
 
 test("keeps the newer settings when an older load answers after it", async ({ page }) => {
   let reads = 0;
@@ -2074,6 +2463,7 @@ test("keeps the sender and template edits that an older settings load answers af
   const senderName = page.getByLabel("Nombre visible del remitente");
   const replyTo = page.getByLabel("Correo para recibir respuestas (Reply-To)");
   const subject = page.getByLabel("Asunto — Envío de comprobante");
+  const body = page.getByLabel("Cuerpo del correo — Envío de comprobante");
   const refresh = page.getByTitle("Actualizar", { exact: true });
   try {
     await openView(page, "Configuración");
@@ -2087,6 +2477,7 @@ test("keeps the sender and template edits that an older settings load answers af
     await replyTo.fill("respuestas-nuevas@example.org");
     await openSettings(page, /^Plantillas/);
     await subject.fill("Asunto nuevo");
+    await body.fill("Cuerpo nuevo");
     await openSettings(page, /^Correo/);
     releaseSecond();
     // The address is not a draft: it shows that the older answer has arrived.
@@ -2095,6 +2486,7 @@ test("keeps the sender and template edits that an older settings load answers af
     await expect(replyTo).toHaveValue("respuestas-nuevas@example.org");
     await openSettings(page, /^Plantillas/);
     await expect(subject).toHaveValue("Asunto nuevo");
+    await expect(body).toHaveText("Cuerpo nuevo");
   } finally {
     releaseSecond();
   }
@@ -3042,8 +3434,8 @@ test("says Exportar could not load instead of loading forever", async ({ page })
   await expect(page.getByText("Cargando…")).toHaveCount(0);
 });
 
-test("fits the Donantes table beside the open detail panel", async ({ page }) => {
-  const donor = (index: number) => ({
+function explorerDonor(index: number) {
+  return {
     key: `donor_${index}`,
     documentType: "13",
     documentNumber: `0123456${index}-9`,
@@ -3061,11 +3453,87 @@ test("fits the Donantes table beside the open detail panel", async ({ page }) =>
     totalCents: 1_234_500,
     preferredGiftType: "DIEZMO",
     source: "MIXED"
+  };
+}
+
+test("keeps the donors on screen when another page of Donantes fails, and asks for that page again", async ({ page }) => {
+  let failure = 0;
+  const offsets: string[] = [];
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/donors") return false;
+    const offset = Number(url.searchParams.get("offset"));
+    offsets.push(String(offset));
+    if (failure) {
+      await fulfillJson(route, { error: "Donantes no disponible" }, failure);
+    } else {
+      const donors = offset === 0 ? Array.from({ length: 25 }, (_, index) => explorerDonor(index)) : [explorerDonor(90)];
+      await fulfillJson(route, { donors, total: 26, limit: 25, offset, hasMore: offset === 0 });
+    }
+    return true;
   });
+  await openView(page, "Donantes");
+  const rows = page.getByRole("table", { name: "Donantes" }).locator("tbody tr");
+  const previous = page.getByRole("button", { name: "Anterior" });
+  const next = page.getByRole("button", { name: "Siguiente" });
+  await expect(rows).toHaveCount(25);
+
+  failure = 503;
+  await next.click();
+  await expect(page.getByRole("alert")).toContainText("No se pudieron cargar los donantes. Intente de nuevo.");
+  await expect(rows).toHaveCount(25);
+  await expect(page.getByText("Mostrando 1 a 25 de 26 donantes")).toBeVisible();
+  await expect(previous).toBeDisabled();
+
+  failure = 0;
+  await next.click();
+  await expect(page.getByText("Mostrando 26 a 26 de 26 donantes")).toBeVisible();
+  expect(offsets.slice(-3)).toEqual(["0", "25", "25"]);
+
+  // Donors found with other filters do not stay under the new ones.
+  failure = 503;
+  await page.getByLabel("Nombre", { exact: true }).fill("Otro");
+  await page.getByRole("button", { name: "Actualizar" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(rows).toHaveCount(0);
+});
+
+test("does not leave donors of one environment under the other", async ({ page }) => {
+  let releaseEnvironment = () => {};
+  const changed = new Promise<void>((resolve) => { releaseEnvironment = resolve; });
+  let environmentReads = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/emission-environment") {
+      // Another owner changed it since this one signed in.
+      environmentReads += 1;
+      const environment = environmentReads === 1 ? "00" : "01";
+      if (environment === "01") await changed;
+      await fulfillJson(route, {
+        emissionEnvironment: { environment, source: "setting", appEnv: "local", locked: false, allowedEnvironments: ["00", "01"] }
+      });
+      return true;
+    }
+    if (url.pathname !== "/api/donors") return false;
+    if (url.searchParams.get("environment") === "01") await fulfillJson(route, { error: "Donantes no disponible" }, 503);
+    else await fulfillJson(route, { donors: [explorerDonor(1)], total: 1, limit: 25, offset: 0, hasMore: false });
+    return true;
+  });
+  try {
+    await openView(page, "Donantes");
+    const rows = page.getByRole("table", { name: "Donantes" }).locator("tbody tr");
+    await expect(rows).toHaveCount(1);
+    releaseEnvironment();
+    await expect(page.getByRole("alert")).toContainText("No se pudieron cargar los donantes");
+    await expect(rows).toHaveCount(0);
+  } finally {
+    releaseEnvironment();
+  }
+});
+
+test("fits the Donantes table beside the open detail panel", async ({ page }) => {
   await page.setViewportSize({ width: 1525, height: 959 });
   await installOwnerAdmin(page, async (route, url) => {
     if (url.pathname !== "/api/donors") return false;
-    await fulfillJson(route, { donors: [donor(1), donor(2), donor(3)], total: 3, limit: 25, offset: 0, hasMore: false });
+    await fulfillJson(route, { donors: [explorerDonor(1), explorerDonor(2), explorerDonor(3)], total: 3, limit: 25, offset: 0, hasMore: false });
     return true;
   });
   await openView(page, "Donantes");

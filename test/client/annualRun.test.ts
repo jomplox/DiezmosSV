@@ -374,7 +374,7 @@ describe.each(LANES)("annual run, $lane lane", ({ lane, other, path, busy }) => 
       const app = openRuns();
       void app.run(lane).sendBatch();
       await app.calls[0].fail("refused");
-      expect(app.errors).toEqual(["refused"]);
+      expect(app.errors).toHaveLength(1);
       void app.run(lane).sendBatch();
       expect(app.calls).toHaveLength(2);
     });
@@ -572,9 +572,9 @@ describe("what each lane says", () => {
       notices: [
         "Constancia de EE. UU. 2026 enviada a Ana.",
         "No se pudo enviar la constancia a Ana.",
-        "Constancia de EE. UU. 2026 de Ana en revisión: no se pudo confirmar el envío. No se volverá a enviar hasta que una persona lo resuelva.",
-        "Constancia de EE. UU. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar, o con un fallo anterior sin reintento.",
-        "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión.",
+        "Constancia de EE. UU. 2026 de Ana en revisión: no se pudo confirmar el envío y el correo pudo haber llegado. No la envíe por su cuenta; contacte a soporte.",
+        "Constancia de EE. UU. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar, o con un fallo anterior sin reintento. El correo pudo haber llegado o no. No la envíe por su cuenta; si el donante no la tiene, contacte a soporte.",
+        "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 3 fallidas, 4 en revisión. Los correos en revisión pudieron haber llegado: no los envíe por su cuenta; contacte a soporte.",
         "Constancias de EE. UU. 2026: 1 enviadas, 0 omitidas, 0 fallidas, 0 en revisión.",
         "El recorrido de EE. UU. actual ya terminó. Inicie uno nuevo para volver a revisar el año.",
         "Recorrido de constancias de EE. UU. reiniciado."

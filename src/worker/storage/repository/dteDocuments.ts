@@ -25,12 +25,26 @@ export interface DteDocumentHost {
 const POST_ACCEPT_FINALIZATION_STALE_MS = 15 * 60 * 1000;
 // A dispatch holds its claim for about three minutes at most (two sign-ins and a transmission,
 // 60 s each), and a correction's claim is recovered after 15. After an hour nothing is coming.
-export const OLD_TRANSMISSION_CLAIM_MS = 60 * 60 * 1000;
-// Binds the time before which a claim is old: oldTransmissionClaimCutoff().
-const OLD_TRANSMISSION_CLAIM = `dte_documents.fiscal_operation_claim_id IS NOT NULL
-          AND dte_documents.fiscal_operation_kind = 'TRANSMISSION'
+export const OLD_FISCAL_CLAIM_MS = 60 * 60 * 1000;
+// Binds the time before which a claim is old: oldFiscalClaimCutoff().
+const OLD_FISCAL_CLAIM = `dte_documents.fiscal_operation_claim_id IS NOT NULL
           AND dte_documents.fiscal_operation_claimed_at < ?`;
-const oldTransmissionClaimCutoff = () => new Date(Date.now() - OLD_TRANSMISSION_CLAIM_MS).toISOString();
+const oldFiscalClaimCutoff = () => new Date(Date.now() - OLD_FISCAL_CLAIM_MS).toISOString();
+// The scheduled job finalizes every 15 minutes, and takes over the claim of a Worker that stopped
+// after another 15. After an hour several attempts have failed, and a person has to find out why.
+export const UNFINALIZED_CDE_MS = 60 * 60 * 1000;
+const ACCEPTED_AT = "COALESCE(dte_documents.accepted_at, dte_documents.created_at)";
+// Binds the time before which the acceptance is old: unfinalizedCdeCutoff().
+const UNFINALIZED_CDE = `dte_documents.status = 'ACCEPTED'
+          AND dte_documents.post_accept_finalized_at IS NULL
+          AND ${ACCEPTED_AT} < ?`;
+const unfinalizedCdeCutoff = () => new Date(Date.now() - UNFINALIZED_CDE_MS).toISOString();
+/** When a CDE was last alerted on, so that a run that cannot name them all starts with the others. */
+const lastAlertAt = (kind: string) => `(
+                   SELECT MAX(created_at) FROM audit_logs
+                    WHERE action IN ('ALERT_SENT:${kind}', 'ALERT_FAILED:${kind}')
+                      AND entity_id = dte_documents.id
+                 )`;
 const POST_ACCEPT_FINALIZATION_CLAIMABLE_PREDICATE = `(
   post_accept_finalization_claim_id IS NULL
   OR (
@@ -393,9 +407,10 @@ export async function listDteDocuments(
                    'fiscal_correction_' || fiscal_corrections.id
           )
         )
-        OR (${OLD_TRANSMISSION_CLAIM})
+        OR (${OLD_FISCAL_CLAIM})
+        OR (${UNFINALIZED_CDE})
       )`);
-    bindings.push(oldTransmissionClaimCutoff());
+    bindings.push(oldFiscalClaimCutoff(), unfinalizedCdeCutoff());
   } else if (params.status === "TRANSMISSION_PENDING") {
     // Estado VIRTUAL "En trámite": transmisión diferida = SIGNED + marcador. No es
     // un valor real de dte_documents.status (el CHECK no se pudo ampliar en D1);
@@ -1012,7 +1027,7 @@ export async function listDeferredTransmissionDocuments(
     .then((result) => result.results ?? []);
 }
 
-export type OldTransmissionClaim = DteDocumentRecord & {
+export type OldFiscalClaim = DteDocumentRecord & {
   /** The fiscal correction that holds the claim, if one does. */
   correction_id: string | null;
   /** When that correction began to send the CDE to MH; null if it never did. */
@@ -1023,11 +1038,11 @@ export type OldTransmissionClaim = DteDocumentRecord & {
 // of a correction that never began to send. The least recently alerted come first, so that each
 // gets its turn when there are more than `limit`. The `+` keeps SQLite on the claims index: by
 // ambiente it would read every CDE.
-export async function listOldTransmissionClaims(
+export async function listOldFiscalClaims(
   db: D1Database,
   environment: Ambiente,
   limit = 100
-): Promise<OldTransmissionClaim[]> {
+): Promise<OldFiscalClaim[]> {
   return db
     .prepare(
       `SELECT dte_documents.*,
@@ -1045,17 +1060,31 @@ export async function listOldTransmissionClaims(
                 AND correction.wompi_event_id = dte_documents.wompi_event_id
                 AND 'fiscal_correction_' || correction.id = dte_documents.fiscal_operation_claim_id
               )
-        WHERE ${OLD_TRANSMISSION_CLAIM} AND +dte_documents.environment = ?
-        ORDER BY (
-                   SELECT MAX(created_at) FROM audit_logs
-                    WHERE action IN ('ALERT_SENT:MH_RESULT_PENDING', 'ALERT_FAILED:MH_RESULT_PENDING')
-                      AND entity_id = dte_documents.id
-                 ) ASC,
+        WHERE ${OLD_FISCAL_CLAIM} AND +dte_documents.environment = ?
+        ORDER BY ${lastAlertAt("MH_RESULT_PENDING")} ASC,
                  dte_documents.fiscal_operation_claimed_at ASC, dte_documents.id ASC
         LIMIT ?`
     )
-    .bind(oldTransmissionClaimCutoff(), environment, limit)
-    .all<OldTransmissionClaim>()
+    .bind(oldFiscalClaimCutoff(), environment, limit)
+    .all<OldFiscalClaim>()
+    .then((result) => result.results ?? []);
+}
+
+export async function listUnfinalizedCdes(
+  db: D1Database,
+  environment: Ambiente,
+  limit = 100
+): Promise<DteDocumentRecord[]> {
+  return db
+    .prepare(
+      // Without the hint SQLite reads every accepted CDE.
+      `SELECT dte_documents.* FROM dte_documents INDEXED BY idx_dte_documents_post_accept_pending
+        WHERE ${UNFINALIZED_CDE} AND +dte_documents.environment = ?
+        ORDER BY ${lastAlertAt("CDE_NOT_FINALIZED")} ASC, ${ACCEPTED_AT} ASC, dte_documents.id ASC
+        LIMIT ?`
+    )
+    .bind(unfinalizedCdeCutoff(), environment, limit)
+    .all<DteDocumentRecord>()
     .then((result) => result.results ?? []);
 }
 

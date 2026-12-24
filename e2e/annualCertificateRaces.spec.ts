@@ -166,9 +166,9 @@ function deferred(): { promise: Promise<void>; release: () => void } {
   return { promise, release };
 }
 
-async function fulfillJson(route: Route, value: unknown): Promise<void> {
+async function fulfillJson(route: Route, value: unknown, status = 200): Promise<void> {
   await route.fulfill({
-    status: 200,
+    status,
     contentType: "application/json",
     body: JSON.stringify(value)
   });
@@ -1018,24 +1018,42 @@ laneTest("claims a recipient synchronously so two native clicks dispatch one sin
 });
 
 test("says what became of a U.S. single send that did not go out", async ({ page }) => {
-  const outcomes = [
+  const unconfirmed = "No se pudo confirmar el envío de la constancia de EE. UU. 2026 a Outcome donor: el correo pudo haber llegado. " +
+    "No la envíe por su cuenta; contacte a soporte.";
+  const outcomes: Array<{ status?: number; answer: Record<string, unknown> | "none" | "cut short"; says: string }> = [
     {
       answer: { sent: 0, review: 1 },
-      says: "Constancia de EE. UU. 2026 de Outcome donor en revisión: no se pudo confirmar el envío. " +
-        "No se volverá a enviar hasta que una persona lo resuelva."
+      says: "Constancia de EE. UU. 2026 de Outcome donor en revisión: no se pudo confirmar el envío y el correo pudo haber llegado. " +
+        "No la envíe por su cuenta; contacte a soporte."
     },
     {
       answer: { sent: 0, skipped: 1 },
       says: "Constancia de EE. UU. 2026 de Outcome donor omitida: ya enviada, con otro envío en curso o sin confirmar, " +
-        "o con un fallo anterior sin reintento."
+        "o con un fallo anterior sin reintento. El correo pudo haber llegado o no. " +
+        "No la envíe por su cuenta; si el donante no la tiene, contacte a soporte."
     },
-    { answer: { sent: 0, failed: 1 }, says: "No se pudo enviar la constancia a Outcome donor." }
+    { answer: { sent: 0, failed: 1 }, says: "No se pudo enviar la constancia a Outcome donor." },
+    // The provider may have taken the e-mail before the Worker failed.
+    { status: 500, answer: { error: "internal_error", message: "Ocurrió un error interno." }, says: unconfirmed },
+    { status: 503, answer: {}, says: unconfirmed },
+    { answer: "none", says: unconfirmed },
+    { answer: "cut short", says: unconfirmed },
+    // The Worker's own refusal comes before any e-mail.
+    {
+      status: 503,
+      answer: { error: "stripe_annual_statement_unavailable", message: "Falta configurar la constancia de EE. UU." },
+      says: "Falta configurar la constancia de EE. UU."
+    }
   ];
   let sends = 0;
   await installAdminApp(page, async (route, url) => {
     const request = route.request();
     if (url.pathname === UNITED_STATES.sendPath && request.method() === "POST") {
-      await fulfillJson(route, { ...UNITED_STATES.sendResult(2026), mode: "single", ...outcomes[sends++].answer });
+      const { status, answer } = outcomes[sends++];
+      if (answer === "none") await route.abort();
+      else if (answer === "cut short") await route.fulfill({ contentType: "application/json", body: '{"mode":"single","se' });
+      else if (status) await fulfillJson(route, answer, status);
+      else await fulfillJson(route, { ...UNITED_STATES.sendResult(2026), mode: "single", ...answer });
       return true;
     }
     if (url.pathname === UNITED_STATES.previewPath && request.method() === "GET") {
@@ -1049,7 +1067,42 @@ test("says what became of a U.S. single send that did not go out", async ({ page
   for (const { says } of outcomes) {
     await send.click();
     await expect(page.getByRole("status")).toHaveText(says);
+    await page.locator(".toast").click();
+    await expect(page.locator(".toast")).toHaveCount(0, { timeout: 1000 });
   }
+});
+
+test("says after a U.S. batch that some e-mails may have arrived, and repeats a batch that was not confirmed", async ({ page }) => {
+  const bodies: unknown[] = [];
+  await installAdminApp(page, async (route, url) => {
+    const request = route.request();
+    if (url.pathname === UNITED_STATES.sendPath && request.method() === "POST") {
+      bodies.push(request.postDataJSON());
+      if (bodies.length === 2) await fulfillError(route, "internal_error");
+      else await fulfillJson(route, { ...UNITED_STATES.sendResult(2026, { hasMore: true, nextCursor: "second-batch" }), sent: 0, review: 1 });
+      return true;
+    }
+    if (url.pathname === UNITED_STATES.previewPath && request.method() === "GET") {
+      await fulfillJson(route, UNITED_STATES.preview(2026, ["Outcome donor"]));
+      return true;
+    }
+    return false;
+  });
+
+  const notice = page.getByRole("status");
+  await laneButton(page, UNITED_STATES, "Enviar primera tanda").click();
+  await expect(notice).toHaveText(
+    "Constancias de EE. UU. 2026: 0 enviadas, 0 omitidas, 0 fallidas, 1 en revisión. " +
+    "Los correos en revisión pudieron haber llegado: no los envíe por su cuenta; contacte a soporte."
+  );
+  await laneButton(page, UNITED_STATES, "Enviar siguiente tanda").click();
+  await expect(notice).toHaveText(
+    "No se pudo confirmar la tanda de EE. UU.: algunos correos pudieron haber llegado. " +
+    "No los envíe por su cuenta. Repita la tanda: lo que ya salió no se vuelve a enviar."
+  );
+  await laneButton(page, UNITED_STATES, "Enviar siguiente tanda").click();
+  await expect.poll(() => bodies.length).toBe(3);
+  expect(bodies[2]).toEqual(bodies[1]);
 });
 
 laneTest("keeps bulk traversal independent from search and explicitly starts over without the old cursor", async (page, lane) => {
