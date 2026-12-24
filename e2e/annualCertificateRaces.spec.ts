@@ -193,9 +193,12 @@ async function installAdminApp(page: Page, handleCertificate: CertificateHandler
     if (await handleCertificate(route, url)) {
       return;
     }
-    const quietLane = LANES.find((candidate) => candidate.previewPath === url.pathname);
-    if (quietLane && route.request().method() === "GET") {
-      await fulfillJson(route, quietLane.preview(Number(url.searchParams.get("year")), []));
+    if (url.pathname === "/api/certificates/annual" && route.request().method() === "GET") {
+      await fulfillJson(route, SALVADORAN.preview(Number(url.searchParams.get("year")), []));
+      return;
+    }
+    if (url.pathname === "/api/statements/stripe/annual" && route.request().method() === "GET") {
+      await fulfillJson(route, UNITED_STATES.preview(Number(url.searchParams.get("year")), []));
       return;
     }
     if (url.pathname === "/api/branding") {
