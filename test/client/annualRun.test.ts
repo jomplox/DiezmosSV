@@ -203,6 +203,20 @@ describe.each(LANES)("annual run, $lane lane", ({ lane, other, path, busy }) => 
       expect(app.names(lane)).toEqual(["newer"]);
     });
 
+    it("drops a reload answered once the search or the year has changed", async () => {
+      const app = openRuns();
+      const changes = [() => app.run(lane).changeSearch("eva"), () => app.run(lane).changeYear("2025")];
+      for (const change of changes) {
+        app.reset();
+        await app.show(lane, ["ana"]);
+        const landing = app.run(lane).reload();
+        change();
+        await app.calls.at(-1)!.answer(page(lane, ["late"]));
+        expect((await landing)()).toBeNull();
+        expect(app.names(lane)).toBeNull();
+      }
+    });
+
     it("lets a second reload of an empty panel land after the first", async () => {
       const app = openRuns();
       const first = app.run(lane).reload();
@@ -383,6 +397,80 @@ describe.each(LANES)("annual run, $lane lane", ({ lane, other, path, busy }) => 
       void app.run(lane).reload();
       expect(app.calls.at(-1)!.path).toBe(`${path}?year=2025`);
     });
+  });
+
+  // The year on screen is again the one each answer was asked for, but not the same visit to it.
+  describe("a year left and opened again", () => {
+    async function leaveAndReturn(app: ReturnType<typeof openRuns>) {
+      app.run(lane).changeYear("2025");
+      app.run(lane).changeYear("2026");
+      await app.show(lane, ["fresh"], "cursor");
+    }
+
+    it("drops the page asked for before", async () => {
+      const app = openRuns();
+      await app.show(lane, ["ana"], "cursor");
+      void app.run(lane).loadMore();
+      const held = app.calls.at(-1)!;
+      // The panel is empty after a year change, so it reloads even while the page is in flight.
+      await leaveAndReturn(app);
+      await held.answer(page(lane, ["late"], "later-cursor"));
+      expect(app.names(lane)).toEqual(["fresh"]);
+    });
+
+    it("drops the reload asked for before, and its failure", async () => {
+      const app = openRuns();
+      for (const end of [(call: Call) => call.answer(page(lane, ["late"])), (call: Call) => call.fail("late")]) {
+        app.reset();
+        await app.show(lane, ["ana"], "cursor");
+        const landing = app.run(lane).reload();
+        const held = app.calls.at(-1)!;
+        await leaveAndReturn(app);
+        await end(held);
+        expect((await landing)()).toBeNull();
+        expect(app.names(lane)).toEqual(["fresh"]);
+      }
+    });
+
+    it("says and reloads nothing for the single send made before", async () => {
+      const app = openRuns();
+      await app.show(lane, ["ana"], "cursor");
+      void app.run(lane).sendDonor(donorOf[lane]("ana"));
+      const held = app.calls.at(-1)!;
+      await leaveAndReturn(app);
+      const asked = app.calls.length;
+      await held.answer(sent());
+      expect(app.notices).toEqual([]);
+      expect(app.calls).toHaveLength(asked);
+      expect(app.names(lane)).toEqual(["fresh"]);
+    });
+
+    it("does not take up the batch sent before", async () => {
+      const app = openRuns();
+      void app.run(lane).sendBatch();
+      const held = app.calls.at(-1)!;
+      await leaveAndReturn(app);
+      await held.answer(sent({ hasMore: true, nextCursor: "after-ten" }));
+      expect(app.notices).toEqual([]);
+      expect(app.shown(lane)).toMatchObject({ bulkTraversalStarted: false, bulkHasMore: false });
+      void app.run(lane).sendBatch();
+      expect(app.calls.at(-1)!.options.body).toEqual({});
+    });
+  });
+
+  it("reloads from the first page after a single send, however far the preview was paged", async () => {
+    const app = openRuns();
+    await app.show(lane, ["ana"], "cursor");
+    void app.run(lane).loadMore();
+    await app.calls.at(-1)!.answer(page(lane, ["eva"], "later-cursor"));
+    const ended = app.run(lane).sendDonor(donorOf[lane]("eva"));
+    await app.calls.at(-1)!.answer(sent());
+    const reload = app.calls.at(-1)!;
+    expect(reload.path).toBe(`${path}?year=2026`);
+    expect(reload.options.headers).toBeUndefined();
+    await reload.answer(page(lane, ["ana"], "cursor"));
+    await ended;
+    expect(app.names(lane)).toEqual(["ana"]);
   });
 
   describe("a single send overtaken by the operator", () => {
