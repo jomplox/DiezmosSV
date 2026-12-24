@@ -1,3 +1,5 @@
+import { donorFilterLengthError } from "../shared/donorFilters";
+
 export interface DonorExplorerFilters {
   documentType: string;
   documentValue: string;
@@ -89,6 +91,8 @@ export function buildDonorExplorerQuery(
       error: "El monto desde no puede ser mayor que el monto hasta."
     };
   }
+  const lengthError = donorFilterLengthError(input.filters);
+  if (lengthError) return { params: null, error: lengthError };
 
   const params = new URLSearchParams({ environment: input.environment });
   const textFilters: Array<[string, string]> = [
