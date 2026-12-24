@@ -3946,7 +3946,8 @@ async function handleAdvancedDte(ctx: ApiRouteContext): Promise<Response> {
   const environment = await activeEmissionEnvironment(ctx.repo, ctx.env);
   let document: Record<string, unknown>;
   try {
-    buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment });
+    // Trial build, as in handleTestDte: a draft that cannot become a CDE must not take a control number.
+    cdeDocumentSummary(buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment }));
     const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
     document = buildAdvancedCdeDocument(body.draft, config, { sequence, environment });
   } catch (error) {
