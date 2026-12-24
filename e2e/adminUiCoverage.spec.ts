@@ -1320,6 +1320,31 @@ test("loads Auditoría while Documentos fails, and reports its own failures", as
   await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
 });
 
+test("does not report a failed Auditoría load once the operator has left the section", async ({ page }) => {
+  let asked = false;
+  let releaseFailure = () => {};
+  const failure = new Promise<void>((resolve) => { releaseFailure = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    asked = true;
+    await failure;
+    await fulfillJson(route, { error: "Fallo tardío" }, 503);
+    return true;
+  });
+  try {
+    await openView(page, "Auditoría");
+    await expect.poll(() => asked).toBe(true);
+    await openView(page, "Analítica");
+    const late = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/audit");
+    releaseFailure();
+    await (await late).finished();
+    await settleFrames(page);
+    expect(await page.getByText("Fallo tardío").count()).toBe(0);
+  } finally {
+    releaseFailure();
+  }
+});
+
 test("keeps the Auditoría filter between sections and forgets the section with the account", async ({ page }) => {
   let secondAccount = false;
   let releaseNext = () => {};
