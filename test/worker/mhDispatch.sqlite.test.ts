@@ -52,7 +52,14 @@ const CASES: Array<{ name: string; outcome: Outcome; why?: string; arrange: (rig
   { name: "MH answers something unreadable", outcome: "unknown", arrange: (rig) => { rig.mh.reception = async () => new Response("<html>"); } },
   { name: "MH accepts without a seal", outcome: "unknown", arrange: (rig) => { rig.mh.reception = async () => jsonResponse({ estado: "PROCESADO" }); } },
   { name: "the verdict cannot be stored", outcome: "unknown", arrange: (rig) => rig.d1.failOn(STATEMENTS.complete) },
-  { name: "the claim is gone when MH answers", outcome: "verdictLost", arrange: (rig) => rig.d1.pauseBefore(STATEMENTS.complete, takeClaim(rig)) },
+  { name: "the claim is gone when MH accepts", outcome: "verdictLost", arrange: (rig) => rig.d1.pauseBefore(STATEMENTS.complete, takeClaim(rig)) },
+  {
+    name: "the claim is gone when MH rejects", outcome: "verdictLost",
+    arrange: (rig) => {
+      rig.mh.reception = receptionRejected;
+      rig.d1.pauseBefore(STATEMENTS.complete, takeClaim(rig));
+    }
+  },
   { name: "another claim comes first", outcome: "claimLost", arrange: (rig) => rig.d1.pauseBefore(STATEMENTS.claim, takeClaim(rig)) },
   { name: "the claim cannot be written", outcome: "claimFails", arrange: (rig) => rig.d1.failOn(STATEMENTS.claim) },
   {
