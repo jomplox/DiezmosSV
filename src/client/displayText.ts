@@ -76,6 +76,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   // Transmisión diferida (MH no disponible al emitir; reintento automático cada 15 min).
   DTE_TRANSMISSION_DEFERRED: "Transmisión diferida",
   MH_RESULT_PENDING: "CDE sin resultado de Hacienda",
+  CDE_NOT_FINALIZED: "CDE aceptado sin terminar",
   MH_UNAVAILABLE: "Hacienda no disponible",
   EMAIL_FAILED: "Correo fallido",
   EMAIL_INVALIDATION_FAILED: "Aviso de invalidación fallido",
