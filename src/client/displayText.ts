@@ -128,6 +128,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   DONATION_INTENT_N1CO_SELECTED: "n1co elegido para la intención",
   DONOR_CERTIFICATE_SENT: "Constancia anual enviada",
   DONOR_CERTIFICATE_FAILED: "Constancia anual fallida",
+  DONOR_CERTIFICATE_REVIEW: "Constancia anual en revisión",
   DTE_ACCEPTED_FINALIZED: "Cierre posterior a la aceptación completado",
   F960_EXPORTED: "CSV F960 exportado",
   F960_INSPECTION_EXPORTED: "XLSX F960 exportado",
