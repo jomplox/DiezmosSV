@@ -23,7 +23,7 @@ const MAX_PHONE = 30;
 const MAX_COMPLEMENTO = 200; // receptor.direccion.complemento
 
 export const MIN_GIFT_CENTS = 100; // $1.00
-const MAX_GIFT_CENTS = 2_000_000; // $20,000.00, n1co's merchant limit
+export const MAX_GIFT_CENTS = 2_000_000; // $20,000.00, n1co's merchant limit
 
 // The 00 codes across CAT-008/012/013 are "Otro (Para extranjeros)": the marker
 // for the foreign-donor path, which additionally requires a CAT-020 país.
@@ -65,6 +65,13 @@ export type DonorDataReading =
   | { ok: true; data: DonorData }
   // Every wrong field, in the order the Worker answers them. Never empty.
   | { ok: false; problems: DonorDataProblem[] };
+
+// The most the Worker accepts right now through the El Salvador door and through Stripe. It
+// states both on GET /api/branding, so the wizard never sends an amount it would refuse.
+export interface GiftLimits {
+  svMaxCents: number;
+  stripeMaxCents: number;
+}
 
 export interface GiftAmountProblem {
   reason: "not_a_number" | "not_positive" | "below_minimum" | "above_maximum";
@@ -169,8 +176,9 @@ export function readDonorData(body: Record<string, unknown>): DonorDataReading {
 }
 
 // Reads dollars (a string like "25.50" or a number) into integer cents. Sub-cent
-// precision is rounded to the nearest cent rather than refused.
-export function readGiftAmount(value: unknown): GiftAmountReading {
+// precision is rounded to the nearest cent rather than refused. `maxCents` narrows the
+// maximum to the one that is active; without it, the most any provider takes applies.
+export function readGiftAmount(value: unknown, maxCents: number = MAX_GIFT_CENTS): GiftAmountReading {
   const amount = typeof value === "number" ? value : Number.parseFloat(text(value));
   const amountCents = Math.round(amount * 100);
   const reason = !Number.isFinite(amount)
@@ -179,11 +187,11 @@ export function readGiftAmount(value: unknown): GiftAmountReading {
       ? "not_positive"
       : amountCents < MIN_GIFT_CENTS
         ? "below_minimum"
-        : amountCents > MAX_GIFT_CENTS
+        : amountCents > maxCents
           ? "above_maximum"
           : null;
   return reason
-    ? { ok: false, problem: { reason, minCents: MIN_GIFT_CENTS, maxCents: MAX_GIFT_CENTS } }
+    ? { ok: false, problem: { reason, minCents: MIN_GIFT_CENTS, maxCents } }
     : { ok: true, amountCents };
 }
 

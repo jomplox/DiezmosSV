@@ -999,7 +999,7 @@ test("hands a gift above Wompi's tope to n1co alone, embedded on Paso 3", async 
   await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
 
   // No Wompi form to decline the gift: n1co's page loads in its place, unprompted.
-  await expect(page.getByText("Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.")).toBeVisible();
+  await expect(page.getByText("Por el monto de su entrega, complétela de forma segura con n1co.")).toBeVisible();
   await expect(page.locator('iframe[title="Entrega segura con Wompi"]')).toHaveCount(0);
   const n1coEmbed = page.locator("iframe.donar-n1co-embed");
   await expect(n1coEmbed).toHaveAttribute("src", "https://pay-sandbox.n1co.shop/mock-e2e-only");
@@ -1174,6 +1174,301 @@ test("Paso 2 reports every invalid field at once and clears each error as it is 
   await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
   await expect(page.getByText("Seleccione un departamento.")).toHaveCount(0);
   await expect(page.getByText("Seleccione un municipio.")).toBeVisible();
+});
+
+test("Paso 2 refuses a passport longer than the CDE can carry before anything is sent", async ({ page }) => {
+  let intentRequests = 0;
+  await page.route("**/api/donations/intent", async (route) => {
+    intentRequests += 1;
+    await route.abort();
+  });
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill(DONOR.amount);
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Tipo de documento").selectOption({ label: "Pasaporte" });
+  const documento = page.getByLabel("Número de documento");
+  await documento.fill("A".repeat(21));
+  await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+  await page.getByLabel("Municipio").selectOption({ index: 1 });
+  await page.getByLabel("Distrito").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+
+  await expect(documento).toHaveAttribute("aria-invalid", "true");
+  await expect(documento).toHaveAccessibleDescription("Ingrese su documento (entre 5 y 20 caracteres).");
+  await expect(documento).toBeFocused();
+  expect(intentRequests).toBe(0);
+});
+
+async function stubGiftLimits(page: Page, giftLimits?: { svMaxCents: number; stripeMaxCents: number }): Promise<void> {
+  await page.route("**/api/branding", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ displayName: BRANDING_DISPLAY_NAME, giftLimits }) })
+  );
+}
+
+// The test build carries both Givebutter Fund IDs. A build without them offers no Givebutter,
+// so "off" serves the same scripts with one Fund ID blanked.
+async function turnGivebutterOff(page: Page): Promise<void> {
+  await page.route("**/assets/*.js", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replaceAll("731902", "") });
+  });
+}
+
+async function stubGivebutter(page: Page): Promise<void> {
+  await page.route("https://givebutter.com/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><p>Givebutter test form</p>" })
+  );
+}
+
+async function expectGivebutterOnly(page: Page, expected: { amount: string; frequency: string }): Promise<void> {
+  await expect(page.getByText("Paso 2 de 2")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Diezmos y Ofrendas" })).toBeVisible();
+  await expect(page.getByText("Para este monto, complete su entrega con Givebutter, en inglés.")).toBeVisible();
+  const frame = page.getByTitle("Formulario de donación Givebutter (en inglés)");
+  await expect(frame).toBeVisible();
+  for (const url of [
+    await frame.getAttribute("src"),
+    await page.locator(".donar-givebutter-hint").getAttribute("href")
+  ]) {
+    const params = new URL(url ?? "").searchParams;
+    expect({ amount: params.get("amount"), frequency: params.get("frequency") }).toEqual(expected);
+  }
+  // Stripe refuses this amount, so nothing on the page leads to it.
+  await expect(page.getByRole("button", { name: /Stripe/ })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+}
+
+async function expectRefusedAmount(page: Page, message: string): Promise<void> {
+  const monto = page.getByLabel("Monto");
+  await expect(monto).toHaveAttribute("aria-invalid", "true");
+  await expect(monto).toHaveAccessibleDescription(message);
+  await expect(monto).toBeFocused();
+}
+
+test("Paso 1 of the El Salvador door refuses an amount above the maximum the server states", async ({ page }) => {
+  const creates: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") creates.push(request.url());
+  });
+  await stubGiftLimits(page, { svMaxCents: 100_000, stripeMaxCents: 2_500_000 });
+
+  const limitsRead = page.waitForResponse("**/api/branding");
+  await page.goto("/donar?ruta=sv");
+  await limitsRead;
+  await page.getByLabel("Monto").fill("1000.01");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $1,000.00.");
+  await page.getByLabel("Monto").fill("1000.00");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expect(page.getByLabel("Número de documento")).toBeVisible();
+  expect(creates).toEqual([]);
+});
+
+test("an amount only the server refuses brings the donor back to the marked amount on both doors", async ({ page }) => {
+  await turnGivebutterOff(page);
+  // The limits never arrive, so Paso 1 lets the amount through and the server refuses it.
+  await stubGiftLimits(page);
+  const refusal = (message: string) => ({
+    status: 400,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "invalid_amount", message })
+  });
+  await page.route("**/api/donations/intent", (route) =>
+    route.fulfill(refusal("El monto debe estar entre $1.00 y $1,000.00."))
+  );
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill("1500");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Número de documento").fill(DONOR.dui);
+  await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+  await page.getByLabel("Municipio").selectOption({ index: 1 });
+  await page.getByLabel("Distrito").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $1,000.00.");
+  // The data already typed on Paso 2 is still there once the amount is corrected.
+  await page.getByLabel("Monto").fill("1000");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expect(page.getByLabel("Número de documento")).toHaveValue(DONOR.dui);
+
+  let checkouts = 0;
+  await page.route("**/api/donations/stripe/checkout", (route) => {
+    checkouts += 1;
+    return route.fulfill(refusal("El monto debe estar entre $1.00 y $25,000.00."));
+  });
+  await page.goto("/donar?ruta=eeuu");
+  await page.getByLabel("Monto").fill("25000.01");
+  await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $25,000.00.");
+  // Continuing again asks the server again instead of showing the refused attempt.
+  await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+  await expect.poll(() => checkouts).toBe(2);
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $25,000.00.");
+});
+
+for (const givebutter of [true, false]) {
+  test(`the maximum on the EE. UU. door is Stripe's alone (Givebutter ${givebutter ? "on" : "off"})`, async ({ page }) => {
+    const stripeAmounts: unknown[] = [];
+    await page.route("**/api/donations/stripe/checkout", (route) => {
+      stripeAmounts.push((route.request().postDataJSON() as { amount: unknown }).amount);
+      return route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        body: JSON.stringify({
+          sessionId: "cs_test_browser_fixture",
+          clientSecret: "cs_test_browser_fixture_secret_mock",
+          publishableKey: "pk_test_mock",
+          mock: true
+        })
+      });
+    });
+    await stubGivebutter(page);
+    if (!givebutter) await turnGivebutterOff(page);
+    await stubGiftLimits(page, { svMaxCents: 100_000, stripeMaxCents: 2_500_000 });
+    const limitsRead = page.waitForResponse("**/api/branding");
+    await page.goto("/donar?ruta=eeuu");
+    await limitsRead;
+    const monto = page.getByLabel("Monto");
+    const stripeForm = page.getByRole("heading", { name: "Formulario seguro alojado por Stripe" });
+    const givebutterChoice = page.getByRole("button", { name: /Diezmar con Givebutter/ });
+
+    // At the maximum nothing changes: Stripe's form, with Givebutter as the donor's own choice.
+    await monto.fill("25000.00");
+    await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+    await expect(stripeForm).toBeVisible();
+    await expect(givebutterChoice).toHaveCount(givebutter ? 1 : 0);
+    await page.getByRole("button", { name: "Editar" }).click();
+
+    await page.getByRole("radio", { name: "Mensual" }).check();
+    for (const amount of ["25000.01", "100000"]) {
+      await monto.fill(amount);
+      await page.getByRole("button", { name: /^Continuar con su diezmo/ }).click();
+      if (givebutter) {
+        await expectGivebutterOnly(page, { amount, frequency: "monthly" });
+        await page.getByRole("button", { name: "Editar" }).click();
+      } else {
+        await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $25,000.00.");
+      }
+    }
+    expect(stripeAmounts).toEqual(["25000.00"]);
+
+    // Back at the maximum, Stripe's form is the first one again.
+    await monto.fill("25000");
+    await page.getByRole("button", { name: /^Continuar con su diezmo/ }).click();
+    await expect(stripeForm).toBeVisible();
+    await expect(givebutterChoice).toHaveCount(givebutter ? 1 : 0);
+    expect(stripeAmounts).toEqual(["25000.00", "25000"]);
+  });
+}
+
+test("an amount only Stripe's own check refuses goes on to Givebutter, and a smaller one back to Stripe", async ({ page }) => {
+  // The maximum never arrives, so Paso 2 opens on Stripe and the refusal comes late.
+  await stubGiftLimits(page);
+  await stubGivebutter(page);
+  const refusal = await delayRoute(page, "**/api/donations/stripe/checkout", {
+    status: 400,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "invalid_amount", message: "El monto debe estar entre $1.00 y $25,000.00." })
+  });
+  await page.goto("/donar?ruta=eeuu");
+  const monto = page.getByLabel("Monto");
+  const continuar = page.getByRole("button", { name: "Continuar con su diezmo", exact: true });
+  await monto.fill("30000");
+  await continuar.click();
+  await refusal.held;
+  refusal.release();
+  await expectGivebutterOnly(page, { amount: "30000", frequency: "once" });
+
+  // What Stripe refused is remembered: that amount or more is not asked again.
+  await page.getByRole("button", { name: "Editar" }).click();
+  await expect(monto).not.toHaveAttribute("aria-invalid", "true");
+  await monto.fill("30000.01");
+  await continuar.click();
+  await expectGivebutterOnly(page, { amount: "30000.01", frequency: "once" });
+  expect(refusal.requestCount()).toBe(1);
+
+  await page.getByRole("button", { name: "Editar" }).click();
+  await monto.fill("50");
+  const asked = page.waitForRequest("**/api/donations/stripe/checkout");
+  await continuar.click();
+  expect((await asked).postDataJSON()).toMatchObject({ amount: "50" });
+});
+
+for (const door of ["sv", "eeuu"] as const) {
+  test(`a late refusal does not mark the new amount the donor has typed since (${door})`, async ({ page }) => {
+    await turnGivebutterOff(page);
+    await stubGiftLimits(page);
+    const path = door === "sv" ? "**/api/donations/intent" : "**/api/donations/stripe/checkout";
+    const message = "El monto debe estar entre $1.00 y $1,000.00.";
+    const refusal = await delayRoute(page, path, {
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "invalid_amount", message })
+    });
+    const monto = page.getByLabel("Monto");
+    const continuar = page.getByRole("button", { name: door === "sv" ? "Continuar" : "Continuar con su diezmo", exact: true });
+
+    await page.goto(`/donar?ruta=${door}`);
+    await monto.fill("15000");
+    await continuar.click();
+    if (door === "sv") {
+      await page.getByLabel("Número de documento").fill(DONOR.dui);
+      await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+      await page.getByLabel("Municipio").selectOption({ index: 1 });
+      await page.getByLabel("Distrito").selectOption({ index: 1 });
+      await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+    }
+    await refusal.held;
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await monto.fill("50");
+
+    const refused = page.waitForResponse(path);
+    refusal.release();
+    await (await refused).finished();
+    // Two frames: long enough for the refusal to have been rendered.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+    await expect(monto).toHaveValue("50");
+    await expect(monto).not.toHaveAttribute("aria-invalid", "true");
+    await expect(page.getByText(message)).toHaveCount(0);
+
+    // Going back to the refused amount asks the server again and marks it then.
+    await monto.fill("15000");
+    await continuar.click();
+    if (door === "sv") await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+    await expectRefusedAmount(page, message);
+    expect(refusal.requestCount()).toBe(2);
+  });
+}
+
+test("a late refusal from the El Salvador door does not mark the amount on the EE. UU. door", async ({ page }) => {
+  await stubGiftLimits(page);
+  const message = "El monto debe estar entre $1.00 y $1,000.00.";
+  const refusal = await delayRoute(page, "**/api/donations/intent", {
+    status: 400,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "invalid_amount", message })
+  });
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill("15000");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Número de documento").fill(DONOR.dui);
+  await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+  await page.getByLabel("Municipio").selectOption({ index: 1 });
+  await page.getByLabel("Distrito").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+  await refusal.held;
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: /Cambiar opción/ }).click();
+  await page.locator(".donar-door").nth(1).click();
+
+  const refused = page.waitForResponse("**/api/donations/intent");
+  refusal.release();
+  await (await refused).finished();
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+  await expect(page.getByLabel("Monto")).toHaveValue("15000");
+  await expect(page.getByLabel("Monto")).not.toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByText(message)).toHaveCount(0);
 });
 
 test("the EE. UU. door says when a gift cannot be confirmed and offers a new start only once it is safe", async ({ page }) => {
@@ -1694,7 +1989,7 @@ test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", as
   expect(String(checkoutBodies[0].requestId)).toMatch(
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
   );
-  await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:8787\/(?:donar)?\?ruta=eeuu$/);
+  await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/(?:donar)?\?ruta=eeuu$/);
 });
 
 test("provider preconnects begin only after the U.S. lane is selected", async ({ page }) => {

@@ -851,6 +851,11 @@ one-time/monthly frequency are provider-supported prefills that the donor is ask
 Givebutter. With no Fund pair the alternative is hidden. **Volver a Stripe — Formulario en español**
 reverses the choice and reuses the existing Stripe Session rather than creating another one.
 
+The $25,000.00 maximum per gift belongs to Stripe, not to the U.S. door. The Worker enforces it and states it
+on `GET /api/branding`. Above it, with the Fund pair configured, Step 2 opens directly on Givebutter, says so
+in one line, offers no way back to Stripe, and creates no Stripe Session. Without the Fund pair, Step 1 refuses
+the amount as the Worker would.
+
 The SV wizard does not mint a Wompi link on Step 1, while the donor's residence is still unknown. If an
 SV-path donor later selects Estados Unidos, the safety route preserves the truthful amount and Diezmo/Ofrenda
 choice, resets frequency to Única, and returns to an explicit U.S. Step 1. No Stripe Session exists until the
