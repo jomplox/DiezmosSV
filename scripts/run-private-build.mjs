@@ -9,6 +9,7 @@ const PUBLIC_VITE_VARIABLES = [
   ["VITE_GIVEBUTTER_CAMPAIGN", (config) => config.campaign],
   ["VITE_GIVEBUTTER_TITHE_FUND_ID", (config) => config.givebutterFunds?.tithe],
   ["VITE_GIVEBUTTER_OFFERING_FUND_ID", (config) => config.givebutterFunds?.offering],
+  ["VITE_GIVEBUTTER_ABOUT_URL", (config) => config.givebutterAboutUrl],
   ["VITE_GOOGLE_ADS_DONATION_SEND_TO", (config) => config.googleAdsDonationSendTo]
 ];
 

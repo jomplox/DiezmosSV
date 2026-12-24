@@ -35,6 +35,8 @@ const DONOR = {
 // organization, so "the stub was honored" stays a real assertion.
 const BRANDING_DISPLAY_NAME = "Iglesia Ejemplo Central";
 const BRANDING_SUPPORT_EMAIL = "support@example.org";
+// The value playwright.config.ts compiles in as VITE_GIVEBUTTER_ABOUT_URL.
+const GIVEBUTTER_ABOUT_URL = "https://campaign.example.org/about";
 const CONFIGURED_DONOR_LOGO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><rect width="12" height="12" fill="#111"/></svg>`;
 
 interface RouteDelay {
@@ -1383,7 +1385,7 @@ test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", as
   });
   await expect(legalOrganizationLink).toHaveAttribute(
     "href",
-    "https://givebutter.com/amigos-de-elim/about"
+    GIVEBUTTER_ABOUT_URL
   );
   await expect(legalOrganizationLink).toHaveAttribute("target", "_blank");
   await expect(legalOrganizationLink).toHaveAttribute("rel", "noopener noreferrer");
@@ -2470,3 +2472,54 @@ test("SV quick amounts preserve the previously verified donor anchors", async ({
     await expect(page.getByRole("button", { name: staleAmount, exact: true })).toHaveCount(0);
   }
 });
+
+for (const [configuration, value] of [
+  ["unset", ""],
+  ["not an https address", "http://campaign.example.org/about"]
+]) {
+  test(`the U.S. organization is named without a link when its campaign page is ${configuration}`, async ({ page }) => {
+    // The suite serves one build, so the compiled value is swapped on its way to the browser.
+    let swapped = 0;
+    await page.route("**/assets/*.js", async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      swapped += source.split(GIVEBUTTER_ABOUT_URL).length - 1;
+      await route.fulfill({ response, body: source.replaceAll(GIVEBUTTER_ABOUT_URL, value) });
+    });
+    await page.route("**/api/donations/stripe/checkout", (route) =>
+      route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        body: JSON.stringify({
+          sessionId: "cs_test_browser_fixture",
+          clientSecret: "cs_test_browser_fixture_secret_mock",
+          publishableKey: "pk_test_mock",
+          mock: true
+        })
+      })
+    );
+    await page.route("**/api/branding", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          displayName: BRANDING_DISPLAY_NAME,
+          accentColor: "#000000",
+          supportEmail: BRANDING_SUPPORT_EMAIL,
+          logoVersion: null,
+          donorLogoVersion: null
+        })
+      })
+    );
+    await page.goto("/donar");
+    await page.getByRole("button", { name: "EE. UU." }).click();
+    await page.getByRole("button", { name: "$100", exact: true }).click();
+    await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+
+    const intro = page.locator(".donar-intro");
+    await expect(intro).toHaveText(`Procesado en EE. UU. por Friends of ${BRANDING_DISPLAY_NAME} (501c3).`);
+    await expect(intro.getByText(`Friends of ${BRANDING_DISPLAY_NAME}`)).toBeVisible();
+    await expect(intro.locator("a")).toHaveCount(0);
+    expect(swapped).toBeGreaterThan(0);
+  });
+}

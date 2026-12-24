@@ -1487,14 +1487,16 @@ export function DonarPage() {
                     {/* The legal name and its qualifier move to the next line as one unit
                         instead of breaking mid-name or stranding "(501c3)". */}
                     <span className="donar-intro-legal">
-                      <a
-                        className="donar-intro-organization-link"
-                        href={GIVEBUTTER_ABOUT_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {stripeIntroduction.legalOrganizationName}
-                      </a>{" "}
+                      {GIVEBUTTER_ABOUT_URL ? (
+                        <a
+                          className="donar-intro-organization-link"
+                          href={GIVEBUTTER_ABOUT_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {stripeIntroduction.legalOrganizationName}
+                        </a>
+                      ) : stripeIntroduction.legalOrganizationName}{" "}
                       {stripeIntroduction.legalOrganizationQualifier}
                     </span>
                   </>

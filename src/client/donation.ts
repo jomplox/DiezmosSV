@@ -130,7 +130,16 @@ export const GIVEBUTTER_CAMPAIGN =
   buildEnv.VITE_GIVEBUTTER_CAMPAIGN?.trim() || GIVEBUTTER_CAMPAIGN_FALLBACK;
 export const GIVEBUTTER_EMBED_BASE_URL =
   `https://givebutter.com/embed/c/${GIVEBUTTER_CAMPAIGN}`;
-export const GIVEBUTTER_ABOUT_URL = "https://givebutter.com/amigos-de-elim/about";
+// The campaign page the U.S. organization's name links to. The build supplies it;
+// anything but an https address leaves the name as plain text.
+export const GIVEBUTTER_ABOUT_URL = (() => {
+  const value = buildEnv.VITE_GIVEBUTTER_ABOUT_URL?.trim() ?? "";
+  try {
+    return new URL(value).protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
+})();
 export const GIVEBUTTER_RENDER_TIMEOUT_MS = 4_000;
 export const GIVEBUTTER_LOADING_MESSAGE = "Preparando su formulario seguro con Givebutter…";
 export const US_PROVIDER_PRECONNECT_ORIGINS = [
