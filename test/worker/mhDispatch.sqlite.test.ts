@@ -375,6 +375,14 @@ describe("what is sent to MH, and from which status", () => {
     expect(rig.transmitted.map(({ ambiente }) => ambiente)).toEqual(ambientes);
   });
 
+  it.each<Caller>(["queue, panel CDE", "scheduled job", "operator retry"])("%s in production sends ambiente 01", async (caller) => {
+    const rig = await buildRig(caller);
+    rig.moveToProduction();
+    await rig.run[caller]();
+    expect(rig.transmitted.map(({ ambiente }) => ambiente)).toEqual(["01"]);
+    expect(rig.document()).toMatchObject({ status: "ACCEPTED", fiscal_operation_claim_id: null });
+  });
+
   it.each(["FAILED", "SIGNED", "CONTINGENCY_PENDING"] as const)("operator retry sends a CDE found %s", async (status) => {
     const rig = await buildRig("operator retry", { status });
     await rig.run["operator retry"]();
@@ -392,6 +400,19 @@ describe("what is sent to MH, and from which status", () => {
     await rig.run[caller]();
     expect(rig.observe()).toMatchObject({ transmissions: 0, document: { status: now, claim: null } });
   });
+});
+
+describe("a CDE signed again just before the claim", () => {
+  it.each<Caller>(["queue, panel CDE", "queue, Wompi CDE", "scheduled job", "operator retry"])(
+    "%s does not send the signature it had read",
+    async (caller) => {
+      const rig = await buildRig(caller, { signed_jws: JWS });
+      rig.d1.pauseBefore(STATEMENTS.claim, () => rig.change({ signed_jws: "newer.payload.signature" }));
+      await rig.run[caller]();
+      expect(rig.transmitted).toEqual([]);
+      expect(rig.document()).toMatchObject({ signed_jws: "newer.payload.signature", fiscal_operation_claim_id: null });
+    }
+  );
 });
 
 describe("two of them on one CDE send it once", () => {

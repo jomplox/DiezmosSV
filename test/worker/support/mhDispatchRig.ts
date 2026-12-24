@@ -19,8 +19,10 @@ import { jsonResponse } from "./workerFetchHelpers";
 // queue (a CDE of the panel, a CDE of a Wompi payment, and both kinds of fiscal correction),
 // the scheduled job and the operator's retry. Only MH and the e-mail provider are stood in for.
 
-const MH_AUTH_URL = "https://apitest.dtes.mh.gob.sv/seguridad/auth";
-const MH_RECEPCION_URL = "https://apitest.dtes.mh.gob.sv/fesv/recepciondte";
+const MH_TEST = "https://apitest.dtes.mh.gob.sv";
+const MH_PRODUCTION = "https://api.dtes.mh.gob.sv";
+const MH_AUTH_PATH = "/seguridad/auth";
+const MH_RECEPCION_PATH = "/fesv/recepciondte";
 export const SELLO = "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE";
 const CERT_PASSWORD = "cert-password";
 const REQUEST_CLAIM = "fiscal_from_request";
@@ -99,8 +101,9 @@ export async function buildRig(caller: Caller, changes: Partial<DteDocumentRecor
   const mh = { signIn: signInAccepted as () => Promise<Response>, reception: receptionAccepted as () => Promise<Response> };
   const transmitted: Array<Record<string, unknown>> = [];
   vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: RequestInit) => {
-    if (String(url) === MH_AUTH_URL) return mh.signIn();
-    if (String(url) === MH_RECEPCION_URL) {
+    const host = runtime.APP_ENV === "production" ? MH_PRODUCTION : MH_TEST;
+    if (String(url) === host + MH_AUTH_PATH) return mh.signIn();
+    if (String(url) === host + MH_RECEPCION_PATH) {
       transmitted.push(JSON.parse(String(init?.body)));
       return mh.reception();
     }
@@ -115,8 +118,12 @@ export async function buildRig(caller: Caller, changes: Partial<DteDocumentRecor
     MH_CERT_PASSWORD: CERT_PASSWORD,
     MH_USER_TEST: "10000003520015",
     MH_PASSWORD_TEST: "test-password",
-    MH_AUTH_URL_TEST: MH_AUTH_URL,
-    MH_RECEPCION_URL_TEST: MH_RECEPCION_URL,
+    MH_AUTH_URL_TEST: MH_TEST + MH_AUTH_PATH,
+    MH_RECEPCION_URL_TEST: MH_TEST + MH_RECEPCION_PATH,
+    MH_USER_PROD: "10000003520015",
+    MH_PASSWORD_PROD: "production-password",
+    MH_AUTH_URL_PROD: MH_PRODUCTION + MH_AUTH_PATH,
+    MH_RECEPCION_URL_PROD: MH_PRODUCTION + MH_RECEPCION_PATH,
     EMAIL_FROM: "sender@example.org",
     EMAIL: { send: vi.fn(async () => ({ messageId: "provider-message" })) } as unknown as Env["EMAIL"]
   });
@@ -172,6 +179,14 @@ export async function buildRig(caller: Caller, changes: Partial<DteDocumentRecor
     transmitted,
     document: () => onlyDocument(database),
     change: (values: Record<string, unknown>) => updateRow(database, "dte_documents", onlyDocument(database).id, values),
+    /** The same CDE in the production deployment. */
+    moveToProduction: () => {
+      const { id, plain_json } = onlyDocument(database);
+      const plain = JSON.parse(plain_json);
+      plain.identificacion.ambiente = "01";
+      updateRow(database, "dte_documents", id, { environment: "01", plain_json: JSON.stringify(plain) });
+      runtime.APP_ENV = "production";
+    },
     recover: () => Object.assign(mh, { signIn: signInAccepted, reception: receptionAccepted }),
     letIn: (other: Caller) => letIn(database, other),
     observe: () => observe(database, transmitted.length, logged.mock.calls.map(([entry]) => entry))
