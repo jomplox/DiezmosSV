@@ -1,5 +1,4 @@
 import type Stripe from "stripe";
-import { stripeUsConfiguredLegalNameForDisplay } from "../../shared/stripeUsConfiguration";
 import {
   checkUsEin,
   checkUsLegalName,
@@ -292,12 +291,11 @@ export function resolveStripeConfiguration(
   if (!billingPortalConfigurationId.startsWith("bpc_")) {
     throw new StripeConfigurationError("invalid_billing_portal_configuration");
   }
-  requiredField(
+  const legalName = requiredField(
     checkUsLegalName(env.STRIPE_US_LEGAL_NAME, { controlCharacters: "accept" }),
     "missing_legal_name",
     "invalid_legal_name"
   );
-  const legalName = stripeUsConfiguredLegalNameForDisplay(env.STRIPE_US_LEGAL_NAME);
   const ein = requiredField(checkUsEin(env.STRIPE_US_EIN), "missing_ein", "invalid_ein");
   const organizationPhone = requiredField(checkUsPhone(env.STRIPE_US_PHONE), "missing_us_phone", "invalid_us_phone");
   const organizationWebsite = requiredField(

@@ -227,10 +227,10 @@ describe("credential secret patch", () => {
       legalName: " Example Nonprofit ",
       ein: "12-3456789",
       timeZone: "America/Chicago",
-      organizationPhone: "+1 (786) 505-8446",
-      organizationWebsite: "https://www.elim.click",
-      organizationMailingAddress: "2885 Sanford Ave SW, PMB 41357\nGrandville, MI 49418, USA",
-      signerName: "Mathieu Guély",
+      organizationPhone: "+1 (555) 010-0100",
+      organizationWebsite: "https://www.example.org",
+      organizationMailingAddress: "100 Example Ave SW, PMB 10000\nExample City, NY 10001, USA",
+      signerName: "María Ejemplo",
       signerTitle: "Treasurer",
       activeWebhookSecret: "whsec_must_be_ignored"
     } as never, env({ APP_ENV: "staging" }));
@@ -243,10 +243,10 @@ describe("credential secret patch", () => {
       STRIPE_US_LEGAL_NAME: { type: "secret_text", name: "STRIPE_US_LEGAL_NAME", text: "Example Nonprofit" },
       STRIPE_US_EIN: { type: "secret_text", name: "STRIPE_US_EIN", text: "12-3456789" },
       STRIPE_US_TIME_ZONE: { type: "secret_text", name: "STRIPE_US_TIME_ZONE", text: "America/Chicago" },
-      STRIPE_US_PHONE: { type: "secret_text", name: "STRIPE_US_PHONE", text: "+1 (786) 505-8446" },
-      STRIPE_US_WEBSITE: { type: "secret_text", name: "STRIPE_US_WEBSITE", text: "https://www.elim.click" },
-      STRIPE_US_MAILING_ADDRESS: { type: "secret_text", name: "STRIPE_US_MAILING_ADDRESS", text: "2885 Sanford Ave SW, PMB 41357\nGrandville, MI 49418, USA" },
-      STRIPE_US_SIGNER_NAME: { type: "secret_text", name: "STRIPE_US_SIGNER_NAME", text: "Mathieu Guély" },
+      STRIPE_US_PHONE: { type: "secret_text", name: "STRIPE_US_PHONE", text: "+1 (555) 010-0100" },
+      STRIPE_US_WEBSITE: { type: "secret_text", name: "STRIPE_US_WEBSITE", text: "https://www.example.org" },
+      STRIPE_US_MAILING_ADDRESS: { type: "secret_text", name: "STRIPE_US_MAILING_ADDRESS", text: "100 Example Ave SW, PMB 10000\nExample City, NY 10001, USA" },
+      STRIPE_US_SIGNER_NAME: { type: "secret_text", name: "STRIPE_US_SIGNER_NAME", text: "María Ejemplo" },
       STRIPE_US_SIGNER_TITLE: { type: "secret_text", name: "STRIPE_US_SIGNER_TITLE", text: "Treasurer" }
     });
     expect(patch).not.toHaveProperty("STRIPE_WEBHOOK_SECRET");
