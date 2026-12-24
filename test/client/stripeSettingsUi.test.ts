@@ -12,7 +12,6 @@ import { userFacingErrorMessage } from "../../src/client/displayText";
 import type { StripeSettingsState } from "../../src/client/types";
 
 const panelSource = readFileSync(resolve(import.meta.dirname, "../../src/client/credentialsPanel.tsx"), "utf8");
-const appSource = readFileSync(resolve(import.meta.dirname, "../../src/client/App.tsx"), "utf8");
 const credentialsServiceSource = readFileSync(
   resolve(import.meta.dirname, "../../src/worker/services/credentials.ts"),
   "utf8"
@@ -65,16 +64,6 @@ describe("Stripe owner settings UI", () => {
     expect(panelSource).not.toContain("stripeBnplEnabled");
   });
 
-  test("wires owner-only endpoints and clears replacements after successful saves", () => {
-    expect(appSource).toContain('"/api/settings/stripe"');
-    expect(appSource).toContain('"/api/settings/stripe/webhook-secret/stage"');
-    expect(appSource).toContain('"/api/settings/stripe/webhook-secret/promote"');
-    expect(appSource).toContain('"/api/settings/stripe/webhook-secret/cancel"');
-    expect(appSource).toContain("emptyStripeCredentialInput()");
-    expect(appSource).toContain("...organizationPatch");
-    expect(appSource).toContain("...emptyStripeWriteOnlyInput()");
-  });
-
   test("names the emptied field in Spanish instead of showing the raw rejection code", () => {
     const codes = Array.from(
       credentialsServiceSource.matchAll(/blankCode: "([a-z_]+)"/g),
@@ -100,65 +89,6 @@ describe("Stripe owner settings UI", () => {
 
   test("tells the owner that an unedited save has nothing to write", () => {
     expect(userFacingErrorMessage("no_stripe_credentials_supplied")).toBe("No hay cambios que guardar.");
-  });
-
-  test("sends a dirty organization patch and guards only fields confirmed by the mutation response", () => {
-    // patchCloudflareWorkerSecrets publica una versión nueva del Worker, así que el GET
-    // inmediato puede atenderlo un isolate con el env anterior. Rehidratar de esa lectura
-    // revierte el campo recién guardado y el siguiente guardado reescribe el valor viejo.
-    const save = appSource.slice(
-      appSource.indexOf("async function updateStripeCredentials("),
-      appSource.indexOf("async function stageStripeWebhookSecret(")
-    );
-
-    expect(save).toContain("if (!organizationBaseline)");
-    expect(save).toContain("stripeOrganizationDirtyPatch(organization, organizationBaseline)");
-    expect(save).toContain("const pendingWrite = stripeOrganizationPendingWrite(organizationPatch, result.updated, Date.now())");
-    expect(save).toContain("...organizationPatch");
-    expect(save).not.toContain("values: trimmedStripeOrganization(organization)");
-    expect(save).not.toContain("...stripeOrganizationCredentialInput(organization)");
-  });
-
-  test("funnels every Stripe settings GET through one latest-response gate and invalidates it after mutations", () => {
-    expect(appSource.match(/accountApi<\{ stripe: StripeSettingsState \}>\("\/api\/settings\/stripe"\)/g)).toHaveLength(1);
-    expect(appSource).toContain("const stripeSettingsRequest = stripeSettingsRequestsRef.current.start();");
-    expect(appSource).toContain("commit: stripeSettingsRequest.commit");
-    expect(appSource).toContain("return refresh.commit(() =>");
-    expect(appSource).toContain("stripeSettingsRequestsRef.current.invalidate();");
-  });
-
-  test("reconciles every accepted refresh and refetches after a pending guard expires", () => {
-    const apply = appSource.slice(
-      appSource.indexOf("function applyStripeSettingsRefresh("),
-      appSource.indexOf("function applyEmailSender(")
-    );
-    expect(apply).toContain("resolveStripeOrganizationHydration(settings.configuration, stripeOrganizationPendingWriteRef.current, Date.now())");
-    expect(apply).toContain("reconcileStripeOrganizationDraft(currentOrganization, baseline, resolved.configuration)");
-    expect(apply).toContain("stripeOrganizationBaselineRef.current = resolved.configuration;");
-
-    const expiry = appSource.slice(
-      appSource.indexOf("function scheduleStripeOrganizationPendingExpiry("),
-      appSource.indexOf("function applyStripeSettingsRefresh(")
-    );
-    expect(expiry).toContain("resolveStripeOrganizationHydration(latestServerConfiguration, pendingWrite, Date.now())");
-    expect(expiry).toContain("void fetchStripeSettings()");
-  });
-
-  test("keeps the prefilled organization values across form resets that do not refetch them", () => {
-    // Los dos reinicios que ocurren con el panel abierto — cambio de ambiente de
-    // emisión y guardado de secretos del MH — vaciarían los ocho campos y el
-    // siguiente guardado de Stripe los enviaría en blanco.
-    expect(appSource).toContain("...emptyCredentialInput(credentialEnvironment),");
-    expect(appSource).toContain("...emptyCredentialInput(current.environment),");
-    expect(appSource).not.toContain("setCredentialInput(emptyCredentialInput(credentialInput.environment))");
-    expect(appSource.match(/\.\.\.preservedStripeOrganizationInput\(current\)/g)).toHaveLength(2);
-    for (const field of [
-      "stripeLegalName", "stripeEin", "stripeTimeZone", "stripeOrganizationPhone",
-      "stripeOrganizationWebsite", "stripeOrganizationMailingAddress",
-      "stripeSignerName", "stripeSignerTitle"
-    ]) {
-      expect(appSource).toContain(`${field}: current.${field}`);
-    }
   });
 });
 
@@ -304,48 +234,6 @@ describe("Stripe organization propagation window", () => {
       signerName: " Pastor ",
       signerTitle: " Tesorero "
     })).toEqual(savedOrganization);
-  });
-
-  test("fixes every hydration path once instead of per caller", () => {
-    // El botón "Actualizar", el refresco automático y la carga inicial de la vista
-    // pasan todos por el mismo conciliador de una respuesta aceptada por generación.
-    const hydrate = appSource.slice(
-      appSource.indexOf("function applyStripeSettingsRefresh("),
-      appSource.indexOf("function applyEmailSender(")
-    );
-
-    expect(hydrate).toContain("resolveStripeOrganizationHydration(settings.configuration, stripeOrganizationPendingWriteRef.current, Date.now())");
-    expect(hydrate).toContain("stripeOrganizationPendingWriteRef.current = resolved.pendingWrite;");
-    expect(hydrate).toContain("reconcileStripeOrganizationDraft(currentOrganization, baseline, resolved.configuration)");
-    // stripeSettings conserva la lectura cruda del servidor para su consumidor actual.
-    expect(hydrate).toContain("setStripeSettings(settings);");
-
-    const save = appSource.slice(
-      appSource.indexOf("async function updateStripeCredentials("),
-      appSource.indexOf("async function stageStripeWebhookSecret(")
-    );
-    // El sello de tiempo se toma al guardar, no al resolver: es lo que acota la vigencia.
-    expect(save).toContain("stripeOrganizationPendingWrite(organizationPatch, result.updated, Date.now())");
-  });
-
-  test("does not leak one account's pending write into the next session", () => {
-    const reset = appSource.slice(
-      appSource.indexOf("function resetAccountState() {"),
-      appSource.indexOf("async function loadMoreDocuments(")
-    );
-
-    expect(reset).toContain("stripeOrganizationPendingWriteRef.current = null;");
-    expect(reset).toContain("stripeSettingsRequestsRef.current.invalidate();");
-    expect(reset).toContain("stripeOrganizationBaselineRef.current = null;");
-  });
-
-  test("invalidates Stripe refreshes and clears the pending expiry timer on unmount", () => {
-    const start = appSource.indexOf("useEffect(() => () => {");
-    const cleanup = appSource.slice(start, appSource.indexOf("}, []);", start));
-
-    expect(cleanup).toContain("stripeSettingsRequestsRef.current.invalidate();");
-    expect(cleanup).toContain("window.clearTimeout(stripeOrganizationPendingExpiryTimerRef.current);");
-    expect(cleanup).toContain("stripeOrganizationPendingExpiryTimerRef.current = null;");
   });
 
   test("reports webhook health in Spanish, in local time, one fact per line", () => {

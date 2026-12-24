@@ -1545,73 +1545,567 @@ test("keeps the accent colour value readable beside its swatch", async ({ page }
   expect(value!.x + value!.width).toBeLessThanOrEqual(row!.x + row!.width + 1);
 });
 
-test("does not show the prior account Stripe status while the next account loads", async ({ page }) => {
-  let stripeGetCount = 0;
-  let releaseSecondStripeGet = () => {};
-  const secondStripeGet = new Promise<void>((resolve) => {
-    releaseSecondStripeGet = resolve;
-  });
+const STRIPE_ORGANIZATION = {
+  legalName: "Friends of Example Church, Inc.",
+  ein: "12-3456789",
+  timeZone: "America/New_York",
+  organizationPhone: "+1 555 010 0100",
+  organizationWebsite: "https://example.org",
+  organizationMailingAddress: "100 Test Avenue\nNew York, NY 10001, USA",
+  signerName: "Test Signer",
+  signerTitle: "Treasurer"
+};
 
+function stripeSettings(mode = "Pruebas") {
+  return {
+    stripe: {
+      credentials: { label: "Stripe EE. UU.", ready: true, items: [] },
+      operational: { appEnv: "staging", mode, mockMode: false, localProxyConfigured: false },
+      configuration: STRIPE_ORGANIZATION,
+      webhookHealth: { state: "none", label: "Sin eventos recibidos" }
+    }
+  };
+}
+
+// A Worker that can store credentials, with a U.S. organization on record.
+async function answerWritableSettings(route: Route, url: URL): Promise<boolean> {
+  if (route.request().method() !== "GET") return false;
+  if (url.pathname === "/api/credentials") {
+    await fulfillJson(route, {
+      credentials: {
+        target: { appEnv: "staging", scriptName: "staging-worker", writerConfigured: true, writerMissing: [] },
+        groups: {},
+        certificateExpiresAt: null,
+        stripeOperational: { appEnv: "staging", mode: "Pruebas", mockMode: false, localProxyConfigured: false }
+      }
+    });
+    return true;
+  }
+  if (url.pathname === "/api/settings/stripe") {
+    await fulfillJson(route, stripeSettings());
+    return true;
+  }
+  return false;
+}
+
+async function openSettings(page: Page, section: RegExp): Promise<void> {
+  await page.getByRole("button", { name: section }).click();
+}
+
+function stripeModeText(page: Page) {
+  return page.locator(".stripe-status-grid > div").filter({ hasText: "Modo Stripe" }).locator("strong");
+}
+
+test("keeps what the owner typed in Configuración between sections and forgets it with the account", async ({ page }) => {
+  let secondAccount = false;
+  let releaseNext = () => {};
+  const nextAnswers = new Promise<void>((resolve) => { releaseNext = resolve; });
   await installOwnerAdmin(page, async (route, url) => {
-    const request = route.request();
-    if (url.pathname === "/api/auth/logout" && request.method() === "POST") {
-      await fulfillJson(route, {});
+    if (await answerAccountSwitch(route, url)) return true;
+    if (url.pathname === "/api/settings/stripe" && route.request().method() === "POST") {
+      await fulfillJson(route, { updated: ["STRIPE_US_PHONE"] });
       return true;
     }
-    if (url.pathname === "/api/auth/bootstrap-status" && request.method() === "GET") {
-      await fulfillJson(route, { bootstrapAvailable: false });
-      return true;
-    }
-    if (url.pathname === "/api/auth/login" && request.method() === "POST") {
+    if (secondAccount && (url.pathname === "/api/credentials" || url.pathname.startsWith("/api/settings/"))) await nextAnswers;
+    if (url.pathname === "/api/settings/wompi-notifications") {
       await fulfillJson(route, {
-        user: { ...OWNER, id: "next-ui-coverage-owner", email: "next-owner@example.org" },
-        token: "next-ui-coverage-token"
-      });
-      return true;
-    }
-    if (url.pathname === "/api/settings/stripe" && request.method() === "GET") {
-      stripeGetCount += 1;
-      if (stripeGetCount === 2) await secondStripeGet;
-      await fulfillJson(route, {
-        stripe: {
-          credentials: { label: "Stripe EE. UU.", ready: false, items: [] },
-          operational: {
-            appEnv: "staging",
-            mode: stripeGetCount === 1 ? "Pruebas" : "Producción",
-            mockMode: false,
-            localProxyConfigured: false
-          },
-          webhookHealth: { state: "none", label: "Sin eventos recibidos" }
+        wompiNotifications: {
+          emailsNotificacion: secondAccount ? "segunda@example.org" : "primera@example.org",
+          telefonosNotificacion: "",
+          notificarTransaccionCliente: false
         }
       });
       return true;
     }
-    return false;
+    return answerWritableSettings(route, url);
   });
-
+  const restrictedKey = page.getByLabel("Clave restringida");
+  const phone = page.getByLabel("Teléfono de la organización");
+  const wompiEmails = page.getByLabel("Correos para notificaciones exitosas de Wompi");
   try {
     await openView(page, "Configuración");
-    await page.getByRole("button", { name: /^Stripe EE\. UU\./ }).click();
-    const stripeMode = page.locator(".stripe-status-grid > div").filter({ hasText: "Modo Stripe" }).locator("strong");
-    await expect(stripeMode).toHaveText("Pruebas");
+    await openSettings(page, /^Wompi/);
+    await expect(wompiEmails).toHaveValue("primera@example.org");
+    await openSettings(page, /^Stripe EE\. UU\./);
+    await expect(stripeModeText(page)).toHaveText("Pruebas");
+    await phone.fill("+1 555 020 0200");
+    await page.getByRole("button", { name: "Guardar configuración de Stripe" }).click();
+    await expect(page.getByRole("status")).toContainText("Configuración de Stripe actualizada: 1");
+    await restrictedKey.fill("rk_test_draft_fixture");
 
-    await page.getByTitle("Cerrar sesión").click();
-    await expect(page.getByRole("button", { name: "Continuar" })).toBeVisible();
-    await page.getByLabel("Correo").fill("next-owner@example.org");
-    await page.getByLabel("Contraseña").fill("next-owner-password");
-    await page.getByRole("button", { name: "Continuar" }).click();
-    await expect(page.getByRole("heading", { name: "Documentos", exact: true })).toBeVisible();
-
+    await openView(page, "Analítica");
     await openView(page, "Configuración");
-    await expect.poll(() => stripeGetCount).toBe(2);
-    await page.getByRole("button", { name: /^Stripe EE\. UU\./ }).click();
-    await expect(stripeMode).toHaveText("Sin cargar");
+    await openSettings(page, /^Stripe EE\. UU\./);
+    await expect(restrictedKey).toHaveValue("rk_test_draft_fixture");
+    await expect(phone).toHaveValue("+1 555 020 0200");
 
-    releaseSecondStripeGet();
-    await expect(stripeMode).toHaveText("Producción");
+    secondAccount = true;
+    await switchAccount(page);
+    await openView(page, "Configuración");
+    await openSettings(page, /^Wompi/);
+    await expect(wompiEmails).toHaveValue("");
+    await openSettings(page, /^Stripe EE\. UU\./);
+    await expect(stripeModeText(page)).toHaveText("Sin cargar");
+    await expect(restrictedKey).toHaveValue("");
+    await expect(phone).toHaveValue("");
+
+    releaseNext();
+    await expect(stripeModeText(page)).toHaveText("Pruebas");
+    await expect(phone).toHaveValue(STRIPE_ORGANIZATION.organizationPhone);
   } finally {
-    releaseSecondStripeGet();
+    releaseNext();
   }
+});
+
+test("loads Configuración while Documentos fails, and reports its own failures", async ({ page }) => {
+  let documentsFail = false;
+  let alertStatus = 200;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/documents" && documentsFail) {
+      await fulfillJson(route, { error: "Documentos no disponible" }, 503);
+      return true;
+    }
+    if (url.pathname !== "/api/settings/alert-email" || alertStatus === 200) return false;
+    await fulfillJson(route, { error: "Configuración no disponible" }, alertStatus);
+    return true;
+  });
+  documentsFail = true;
+  await openView(page, "Configuración");
+  await openSettings(page, /^Correo/);
+  await expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("MISION EXAMPLEORGANIZATION");
+
+  alertStatus = 500;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+  await expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("MISION EXAMPLEORGANIZATION");
+
+  alertStatus = 401;
+  await page.getByTitle("Actualizar", { exact: true }).click();
+  await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+});
+
+test("drops a settings load that arrives after a newer one", async ({ page }) => {
+  let reads = 0;
+  let releaseOlder = () => {};
+  const older = new Promise<void>((resolve) => { releaseOlder = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/alert-email") return false;
+    reads += 1;
+    if (reads === 2) await older;
+    await fulfillJson(route, { alertEmail: "guardado@example.org" });
+    return true;
+  });
+  const alertEmails = page.getByLabel("Correos para avisos operativos");
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Correo/);
+    await expect(alertEmails).toHaveValue("guardado@example.org");
+    await page.getByTitle("Actualizar", { exact: true }).click();
+    await expect.poll(() => reads).toBe(2);
+    await openView(page, "Analítica");
+    const reloaded = page.waitForResponse((response) => response.url().endsWith("/api/settings/alert-email"));
+    await openView(page, "Configuración");
+    await (await reloaded).finished();
+    await openSettings(page, /^Correo/);
+    await settleFrames(page);
+    await alertEmails.fill("sin-guardar@example.org");
+
+    const late = page.waitForResponse((response) => response.url().endsWith("/api/settings/alert-email"));
+    releaseOlder();
+    await (await late).finished();
+    await settleFrames(page);
+    await expect(alertEmails).toHaveValue("sin-guardar@example.org");
+  } finally {
+    releaseOlder();
+  }
+});
+
+test("fills Configuración from the load that did answer when a later one fails", async ({ page }) => {
+  let reads = 0;
+  let releaseFirst = () => {};
+  const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/alert-email") return false;
+    reads += 1;
+    if (reads === 1) {
+      await first;
+      await fulfillJson(route, { alertEmail: "guardado@example.org" });
+    } else {
+      await fulfillJson(route, { error: "Configuración no disponible" }, 503);
+    }
+    return true;
+  });
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Correo/);
+    await expect.poll(() => reads).toBe(1);
+    await page.getByTitle("Actualizar", { exact: true }).click();
+    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    releaseFirst();
+    await expect(page.getByLabel("Correos para avisos operativos")).toHaveValue("guardado@example.org");
+    await expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("MISION EXAMPLEORGANIZATION");
+  } finally {
+    releaseFirst();
+  }
+});
+
+test("does not report a failed Configuración load once the operator has left the section", async ({ page }) => {
+  let asked = false;
+  let releaseFailure = () => {};
+  const failure = new Promise<void>((resolve) => { releaseFailure = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/alert-email") return false;
+    asked = true;
+    await failure;
+    await fulfillJson(route, { error: "Fallo tardío" }, 503);
+    return true;
+  });
+  try {
+    await openView(page, "Configuración");
+    await expect.poll(() => asked).toBe(true);
+    await openView(page, "Analítica");
+    const late = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/settings/alert-email");
+    releaseFailure();
+    await (await late).finished();
+    await settleFrames(page);
+    expect(await page.getByText("Fallo tardío").count()).toBe(0);
+  } finally {
+    releaseFailure();
+  }
+});
+
+test("does not tell the next account how the previous one's Stripe save ended", async ({ page }) => {
+  let saved = false;
+  let held = 0;
+  let releaseStatus = () => {};
+  const status = new Promise<void>((resolve) => { releaseStatus = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (await answerAccountSwitch(route, url)) return true;
+    if (url.pathname === "/api/settings/stripe") {
+      if (route.request().method() === "POST") {
+        saved = true;
+        await fulfillJson(route, { updated: ["STRIPE_RESTRICTED_KEY"] });
+        return true;
+      }
+      if (saved && held === 0) {
+        held += 1;
+        await status;
+        await fulfillJson(route, { error: "Estado no disponible" }, 503);
+        return true;
+      }
+    }
+    return answerWritableSettings(route, url);
+  });
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Stripe EE\. UU\./);
+    await expect(stripeModeText(page)).toHaveText("Pruebas");
+    await page.getByLabel("Clave restringida").fill("rk_test_previous_fixture");
+    await page.getByRole("button", { name: "Guardar configuración de Stripe" }).click();
+    await expect.poll(() => held).toBe(1);
+    await switchAccount(page);
+    const late = page.waitForResponse((response) => response.url().endsWith("/api/settings/stripe") && response.status() === 503);
+    releaseStatus();
+    await (await late).finished();
+    await settleFrames(page);
+    // Read once: a waiting assertion would outlast the notice and pass anyway.
+    expect(await page.getByText(/no se pudo actualizar el estado mostrado/).count()).toBe(0);
+  } finally {
+    releaseStatus();
+  }
+});
+
+const LOGO_FILE = { name: "logo.png", mimeType: "image/png", buffer: Buffer.from("logo fixture") };
+
+for (const { change, path, act } of [
+  {
+    change: "the administration logo",
+    path: "/api/settings/branding/logo",
+    act: (page: Page) => page.locator(".branding-logo-block input[type=file]").first().setInputFiles(LOGO_FILE)
+  },
+  {
+    change: "the donor logo",
+    path: "/api/settings/branding/donor-logo",
+    act: (page: Page) => page.locator(".branding-logo-block input[type=file]").last().setInputFiles(LOGO_FILE)
+  },
+  {
+    change: "the organization's name",
+    path: "/api/settings/branding",
+    act: (page: Page) => page.getByRole("button", { name: "Guardar cambios" }).click()
+  }
+]) {
+  test(`shows a refusal of ${change} beside it, and returns to sign-in when the session expired`, async ({ page }) => {
+    let status = 500;
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname !== path) return false;
+      await fulfillJson(route, { error: "Fallo de prueba" }, status);
+      return true;
+    });
+    await openView(page, "Configuración");
+    await openSettings(page, /^Marca/);
+    await act(page);
+    await expect(page.locator(".branding-panel .field-error")).toHaveText("Fallo de prueba");
+
+    status = 401;
+    await act(page);
+    await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+  });
+}
+
+test("saves the sender, and reads it again after new credentials or a new organization name", async ({ page }) => {
+  const sent: Array<{ path: string; body: Record<string, unknown> }> = [];
+  let sender = { senderName: "Nombre inicial", senderAddress: "envios@example.org", replyToAddress: "" };
+  await installOwnerAdmin(page, async (route, url) => {
+    const request = route.request();
+    if (request.method() !== "GET") {
+      const body = request.postDataJSON() as Record<string, unknown>;
+      sent.push({ path: url.pathname, body });
+      if (url.pathname === "/api/settings/email-sender") {
+        sender = { ...sender, senderName: String(body.senderName), replyToAddress: String(body.replyToAddress) };
+        await fulfillJson(route, { emailSender: sender });
+        return true;
+      }
+      if (url.pathname === "/api/credentials") {
+        sender = { ...sender, senderAddress: String(body.emailFrom) };
+        await fulfillJson(route, { updated: ["EMAIL_FROM"], deleted: [] });
+        return true;
+      }
+      if (url.pathname === "/api/settings/branding") {
+        sender = { ...sender, senderName: String(body.displayName) };
+        await fulfillJson(route, body);
+        return true;
+      }
+    }
+    if (url.pathname === "/api/settings/email-sender") {
+      await fulfillJson(route, { emailSender: sender });
+      return true;
+    }
+    return answerWritableSettings(route, url);
+  });
+  const senderName = page.getByLabel("Nombre visible del remitente");
+  const legalName = page.getByLabel("Nombre legal");
+  await openView(page, "Configuración");
+  await openSettings(page, /^Stripe EE\. UU\./);
+  await expect(legalName).toHaveValue(STRIPE_ORGANIZATION.legalName);
+  await legalName.fill("Nombre legal sin guardar");
+
+  await openSettings(page, /^Correo/);
+  await senderName.fill("Tesorería");
+  await page.getByLabel("Correo para recibir respuestas (Reply-To)").fill("respuestas@example.org");
+  await page.getByRole("button", { name: "Guardar remitente" }).click();
+  await expect(page.getByRole("status")).toContainText("Configuración del remitente actualizada");
+  expect(sent.at(-1)).toEqual({
+    path: "/api/settings/email-sender",
+    body: { senderName: "Tesorería", replyToAddress: "respuestas@example.org" }
+  });
+
+  const emailFrom = page.locator("label", { hasText: "Usado como remitente tanto en Cloudflare Email" }).getByRole("textbox");
+  await emailFrom.fill("nuevo@example.org");
+  await page.getByRole("button", { name: "Guardar secretos" }).click();
+  await expect(page.getByText("Dirección activa: nuevo@example.org")).toBeVisible();
+  await expect(emailFrom).toHaveValue("");
+  expect(sent.at(-1)).toMatchObject({ path: "/api/credentials", body: { emailFrom: "nuevo@example.org" } });
+
+  await openSettings(page, /^Marca/);
+  await page.getByLabel("Nombre de la organización", { exact: true }).fill("Organización renombrada");
+  await page.getByRole("button", { name: "Guardar cambios" }).click();
+  await openSettings(page, /^Correo/);
+  await expect(senderName).toHaveValue("Organización renombrada");
+
+  // Saving the other secrets empties their fields, never the organization being edited.
+  await openSettings(page, /^Stripe EE\. UU\./);
+  await expect(legalName).toHaveValue("Nombre legal sin guardar");
+});
+
+test("drops a Stripe status asked for before a save", async ({ page }) => {
+  let reads = 0;
+  let releaseOlder = () => {};
+  const older = new Promise<void>((resolve) => { releaseOlder = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/stripe") return answerWritableSettings(route, url);
+    if (route.request().method() === "POST") {
+      await fulfillJson(route, { updated: ["STRIPE_RESTRICTED_KEY"] });
+      return true;
+    }
+    reads += 1;
+    const read = reads;
+    if (read === 2) await older;
+    await fulfillJson(route, stripeSettings(["", "Inicial", "Atrasado", "Vigente"][read]));
+    return true;
+  });
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Stripe EE\. UU\./);
+    await expect(stripeModeText(page)).toHaveText("Inicial");
+    await page.getByTitle("Actualizar", { exact: true }).click();
+    await expect.poll(() => reads).toBe(2);
+    await page.getByLabel("Clave restringida").fill("rk_test_order_fixture");
+    await page.getByRole("button", { name: "Guardar configuración de Stripe" }).click();
+    await expect(stripeModeText(page)).toHaveText("Vigente");
+    const late = page.waitForResponse((response) => response.url().endsWith("/api/settings/stripe"));
+    releaseOlder();
+    await (await late).finished();
+    await settleFrames(page);
+    await expect(stripeModeText(page)).toHaveText("Vigente");
+  } finally {
+    releaseOlder();
+  }
+});
+
+test("keeps a saved Stripe field until the new Worker version answers, then trusts the server", async ({ page }) => {
+  let reads = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/stripe") {
+      if (route.request().method() === "POST") {
+        await fulfillJson(route, { updated: ["STRIPE_US_PHONE"] });
+        return true;
+      }
+      reads += 1;
+    }
+    return answerWritableSettings(route, url);
+  });
+  const phone = page.getByLabel("Teléfono de la organización");
+  await openView(page, "Configuración");
+  await openSettings(page, /^Stripe EE\. UU\./);
+  await expect(phone).toHaveValue(STRIPE_ORGANIZATION.organizationPhone);
+  await phone.fill("+1 555 020 0200");
+  await page.getByRole("button", { name: "Guardar configuración de Stripe" }).click();
+  await expect.poll(() => reads).toBe(2);
+  await settleFrames(page);
+  await expect(phone).toHaveValue("+1 555 020 0200");
+
+  await page.clock.setSystemTime(new Date("2026-08-09T16:00:00.000Z"));
+  await page.clock.fastForward(121_000);
+  await expect.poll(() => reads).toBe(3);
+  await expect(phone).toHaveValue(STRIPE_ORGANIZATION.organizationPhone);
+});
+
+test("shows the saved U.S. organization when the deployment turns out to issue only in production", async ({ page }) => {
+  let settingsOpen = false;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/emission-environment") return answerWritableSettings(route, url);
+    if (!settingsOpen) await fulfillJson(route, { error: "unavailable" }, 503);
+    else {
+      await fulfillJson(route, {
+        emissionEnvironment: { environment: "01", source: "deployment_default", appEnv: "production", locked: true, allowedEnvironments: ["01"] }
+      });
+    }
+    return true;
+  });
+  settingsOpen = true;
+  await openView(page, "Configuración");
+  await expect(page.locator(".credential-env").getByRole("button", { name: "Producción 01" })).toHaveClass(/active/);
+  await openSettings(page, /^Stripe EE\. UU\./);
+  await expect(page.getByLabel("Nombre legal")).toHaveValue(STRIPE_ORGANIZATION.legalName);
+  await expect(page.getByLabel("Teléfono de la organización")).toHaveValue(STRIPE_ORGANIZATION.organizationPhone);
+});
+
+test("settles an uncertain Stripe receipt without showing whose it is", async ({ page }) => {
+  const sent: Array<{ path: string; body: unknown }> = [];
+  await installOwnerAdmin(page, async (route, url) => {
+    if (!url.pathname.startsWith("/api/settings/stripe/acknowledgments")) return false;
+    if (route.request().method() === "POST") {
+      sent.push({ path: url.pathname, body: route.request().postDataJSON() });
+      await fulfillJson(route, { ok: true });
+      return true;
+    }
+    await fulfillJson(route, {
+      acknowledgments: sent.length > 0 ? [] : [{
+        id: "ack_fixture",
+        revision: 1,
+        kind: "ORIGINAL",
+        status: "REVIEW",
+        failureCode: "delivery_unknown",
+        netAmountCents: 5_000,
+        donorName: "Donante Ejemplo",
+        donorEmail: "donante@example.org"
+      }]
+    });
+    return true;
+  });
+  await openView(page, "Configuración");
+  await openSettings(page, /^Stripe EE\. UU\./);
+  await expect(page.getByText("Revisión 1 · Constancia original")).toBeVisible();
+  await expect(page.getByText("Requiere conciliación")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirmar que no se envió" })).toBeVisible();
+  await expect(page.getByText(/Donante Ejemplo|donante@example\.org/)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Confirmar que se envió" }).click();
+  await expect(page.getByRole("status")).toContainText("Constancia confirmada como enviada");
+  await expect(page.getByText("No hay constancias pendientes de conciliación.")).toBeVisible();
+  expect(sent).toEqual([{
+    path: "/api/settings/stripe/acknowledgments/ack_fixture/reconcile",
+    body: { resolution: "CONFIRMED_SENT" }
+  }]);
+});
+
+test("saves the alert addresses, the Wompi notices, the writer token and the active environment", async ({ page }) => {
+  const sent: Record<string, unknown> = {};
+  const target = { appEnv: "staging", scriptName: "staging-worker" };
+  const credentialStatus = (writerConfigured: boolean) => ({
+    target: { ...target, writerConfigured, writerMissing: writerConfigured ? [] : ["CLOUDFLARE_API_TOKEN"] },
+    groups: {},
+    certificateExpiresAt: null
+  });
+  const emission = (environment: string) => ({
+    emissionEnvironment: { environment, source: "setting", appEnv: "staging", locked: false, allowedEnvironments: ["00", "01"] }
+  });
+  await installOwnerAdmin(page, async (route, url) => {
+    const request = route.request();
+    if (request.method() === "GET") {
+      if (url.pathname === "/api/credentials") {
+        await fulfillJson(route, { credentials: credentialStatus(false) });
+        return true;
+      }
+      if (url.pathname === "/api/settings/emission-environment") {
+        await fulfillJson(route, emission("00"));
+        return true;
+      }
+      return false;
+    }
+    const body = request.postDataJSON() as Record<string, unknown>;
+    sent[url.pathname] = body;
+    if (url.pathname === "/api/settings/alert-email") await fulfillJson(route, { alertEmail: body.alertEmail });
+    else if (url.pathname === "/api/settings/wompi-notifications") {
+      await fulfillJson(route, { wompiNotifications: { ...body, telefonosNotificacion: "+503 7000 0000" } });
+    }
+    else if (url.pathname === "/api/settings/emission-environment") await fulfillJson(route, emission(String(body.environment)));
+    else if (url.pathname === "/api/credentials/writer-token") await fulfillJson(route, { updated: [], credentials: credentialStatus(true) });
+    else return false;
+    return true;
+  });
+  const status = page.getByRole("status");
+  await openView(page, "Configuración");
+
+  await openSettings(page, /^Correo/);
+  await page.getByLabel("Correos para avisos operativos").fill(" avisos@example.org ");
+  await page.getByRole("button", { name: "Guardar correos de alertas" }).click();
+  await expect(status).toContainText("Correos de alertas actualizados");
+  expect(sent["/api/settings/alert-email"]).toEqual({ alertEmail: "avisos@example.org" });
+  await expect(page.getByRole("button", { name: "Guardar correos de alertas" })).toBeEnabled();
+
+  await openSettings(page, /^Wompi/);
+  await page.getByLabel("Celulares para SMS exitosos de Wompi").fill("70000000");
+  await page.getByRole("button", { name: "Guardar notificaciones de Wompi" }).click();
+  await expect(status).toContainText("Notificaciones de Wompi actualizadas");
+  expect(sent["/api/settings/wompi-notifications"]).toEqual({
+    emailsNotificacion: "",
+    telefonosNotificacion: "70000000",
+    notificarTransaccionCliente: false
+  });
+  await expect(page.getByLabel("Celulares para SMS exitosos de Wompi")).toHaveValue("+503 7000 0000");
+
+  await page.getByLabel("Token API de Cloudflare").fill("writer_token_fixture");
+  await page.getByRole("button", { name: "Activar edición" }).click();
+  await expect(page.getByText("Guardado seguro de credenciales habilitado")).toBeVisible();
+  expect(sent["/api/credentials/writer-token"]).toEqual({ token: "writer_token_fixture" });
+
+  await openSettings(page, /^Ambiente/);
+  await page.locator(".credential-runtime-selector").getByRole("button", { name: "Producción 01" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Confirmar/ }).click();
+  await expect(status).toContainText("Ambiente de emisión cambiado a");
+  await expect(page.getByTitle("Ambiente de emisión activo")).toContainText("Producción");
+  expect(sent["/api/settings/emission-environment"]).toEqual({ environment: "01" });
 });
 
 test("preloads and edits owner-visible U.S. organization settings while Stripe credentials stay write-only", async ({ page }) => {
@@ -1929,66 +2423,71 @@ test("clears the staged webhook secret after POST success even when status refre
   );
 });
 
-test("commits webhook promotion before refresh and locks rotation until status reconciliation", async ({ page }) => {
-  let promotionSucceeded = false;
-  const stripeGroup = {
-    label: "Stripe EE. UU.",
-    ready: true,
-    items: [{ name: "STRIPE_WEBHOOK_SECRET_NEXT", label: "Secreto siguiente", configured: true, protected: true }]
-  };
-  await installOwnerAdmin(page, async (route, url) => {
-    const request = route.request();
-    if (url.pathname === "/api/credentials" && request.method() === "GET") {
-      if (promotionSucceeded) {
-        await fulfillJson(route, { error: "refresh_failed" }, 503);
-      } else {
-        await fulfillJson(route, {
-          credentials: {
-            target: { appEnv: "staging", scriptName: "staging-worker", writerConfigured: true, writerMissing: [] },
-            groups: { stripe: stripeGroup },
-            certificateExpiresAt: null,
-            stripeOperational: { appEnv: "staging", mode: "Pruebas", mockMode: false, localProxyConfigured: false }
-          }
-        });
+for (const { verb, button, notice } of [
+  { verb: "promote", button: "Promover secreto preparado", notice: "Secreto promovido, pero el estado mostrado requiere conciliación." },
+  { verb: "cancel", button: "Cancelar secreto preparado", notice: "Secreto cancelado, pero el estado mostrado requiere conciliación." }
+]) {
+  test(`commits a webhook secret ${verb} before refresh and locks rotation until status reconciliation`, async ({ page }) => {
+    let rotated = false;
+    const stripeGroup = {
+      label: "Stripe EE. UU.",
+      ready: true,
+      items: [{ name: "STRIPE_WEBHOOK_SECRET_NEXT", label: "Secreto siguiente", configured: true, protected: true }]
+    };
+    await installOwnerAdmin(page, async (route, url) => {
+      const request = route.request();
+      if (url.pathname === "/api/credentials" && request.method() === "GET") {
+        if (rotated) {
+          await fulfillJson(route, { error: "refresh_failed" }, 503);
+        } else {
+          await fulfillJson(route, {
+            credentials: {
+              target: { appEnv: "staging", scriptName: "staging-worker", writerConfigured: true, writerMissing: [] },
+              groups: { stripe: stripeGroup },
+              certificateExpiresAt: null,
+              stripeOperational: { appEnv: "staging", mode: "Pruebas", mockMode: false, localProxyConfigured: false }
+            }
+          });
+        }
+        return true;
       }
-      return true;
-    }
-    if (url.pathname === "/api/settings/stripe" && request.method() === "GET") {
-      if (promotionSucceeded) {
-        await fulfillJson(route, { error: "refresh_failed" }, 503);
-      } else {
-        await fulfillJson(route, {
-          stripe: {
-            credentials: stripeGroup,
-            operational: { appEnv: "staging", mode: "Pruebas", mockMode: false, localProxyConfigured: false },
-            webhookHealth: { state: "none", label: "Sin eventos recibidos" }
-          }
-        });
+      if (url.pathname === "/api/settings/stripe" && request.method() === "GET") {
+        if (rotated) {
+          await fulfillJson(route, { error: "refresh_failed" }, 503);
+        } else {
+          await fulfillJson(route, {
+            stripe: {
+              credentials: stripeGroup,
+              operational: { appEnv: "staging", mode: "Pruebas", mockMode: false, localProxyConfigured: false },
+              webhookHealth: { state: "none", label: "Sin eventos recibidos" }
+            }
+          });
+        }
+        return true;
       }
-      return true;
-    }
-    if (url.pathname === "/api/settings/stripe/webhook-secret/promote" && request.method() === "POST") {
-      promotionSucceeded = true;
-      await fulfillJson(route, { ok: true, updated: ["STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET_NEXT"], audit: "ok" });
-      return true;
-    }
-    return false;
+      if (url.pathname === `/api/settings/stripe/webhook-secret/${verb}` && request.method() === "POST") {
+        rotated = true;
+        await fulfillJson(route, { ok: true, updated: ["STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET_NEXT"], audit: "ok" });
+        return true;
+      }
+      return false;
+    });
+
+    await openView(page, "Configuración");
+    await page.getByRole("button", { name: /^Stripe EE\. UU\./ }).click();
+    const promote = page.getByRole("button", { name: "Promover secreto preparado" });
+    const cancel = page.getByRole("button", { name: "Cancelar secreto preparado" });
+    await page.getByRole("button", { name: button }).click();
+
+    await expect.poll(() => rotated).toBe(true);
+    await expect(page.getByRole("status")).toContainText(
+      notice
+    );
+    await expect(promote).toBeDisabled();
+    await expect(cancel).toBeDisabled();
+    await expect(page.getByText("Rotación guardada; actualice el estado antes de otra acción.")).toBeVisible();
   });
-
-  await openView(page, "Configuración");
-  await page.getByRole("button", { name: /^Stripe EE\. UU\./ }).click();
-  const promote = page.getByRole("button", { name: "Promover secreto preparado" });
-  const cancel = page.getByRole("button", { name: "Cancelar secreto preparado" });
-  await promote.click();
-
-  await expect.poll(() => promotionSucceeded).toBe(true);
-  await expect(page.getByRole("status")).toContainText(
-    "Secreto promovido, pero el estado mostrado requiere conciliación."
-  );
-  await expect(promote).toBeDisabled();
-  await expect(cancel).toBeDisabled();
-  await expect(page.getByText("Rotación guardada; actualice el estado antes de otra acción.")).toBeVisible();
-});
+}
 
 // ----- Findings from the production walk of 2026-12-03 -----
 
