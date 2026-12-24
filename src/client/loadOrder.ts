@@ -4,6 +4,7 @@
 export function createLoadOrder() {
   let started = 0;
   let landed = 0;
+  const edits = new Map<string, number>();
 
   return {
     start() {
@@ -16,8 +17,14 @@ export function createLoadOrder() {
           landed = version;
           return true;
         },
+        // The newest load fills every field. An older one, answering late, leaves alone what the
+        // operator has edited since it was asked for.
+        fills: (field: string): boolean => version === started || (edits.get(field) ?? 0) < version,
         reportsFailure: () => version === started
       };
+    },
+    edited(field: string) {
+      edits.set(field, started);
     },
     // After the operator leaves the section, no failure of the loads so far is reported.
     leave() {

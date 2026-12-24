@@ -133,7 +133,7 @@ export function CredentialsSection({
   }
 
   async function load() {
-    const { land, reportsFailure } = loadOrder.current.start();
+    const { land, fills, reportsFailure } = loadOrder.current.start();
     try {
       const [credentialResult, stripeRefresh, acknowledgmentResult, environmentResult, emailTemplateResult, emailSenderResult, wompiNotificationResult, alertEmailResult] = await Promise.all([
         request.json<{ credentials: CredentialStatus }>("/api/credentials"),
@@ -155,10 +155,27 @@ export function CredentialsSection({
       setStripeAcknowledgmentReconciliation(acknowledgmentResult.acknowledgments);
       onEmissionEnvironment(environmentResult.emissionEnvironment);
       setEmailTemplates(emailTemplateResult.emailTemplates);
-      setEmailTemplateDraft(cloneEmailTemplates(emailTemplateResult.emailTemplates.templates));
-      applyEmailSender(emailSenderResult.emailSender);
-      setWompiNotificationsDraft(wompiNotificationResult.wompiNotifications);
-      setAlertEmailDraft(alertEmailResult.alertEmail);
+      setEmailTemplateDraft((current) => Object.fromEntries(
+        Object.entries(emailTemplateResult.emailTemplates.templates).map(([type, saved]) => [
+          type,
+          {
+            subject: fills(`${type}.subject`) ? saved.subject : current[type].subject,
+            body: fills(`${type}.body`) ? saved.body : current[type].body
+          }
+        ])
+      ));
+      setEmailSender(emailSenderResult.emailSender);
+      if (fills("senderName")) setEmailSenderDraft(emailSenderResult.emailSender.senderName);
+      if (fills("replyToAddress")) setEmailReplyToDraft(emailSenderResult.emailSender.replyToAddress);
+      const savedWompi = wompiNotificationResult.wompiNotifications;
+      setWompiNotificationsDraft((current) => ({
+        emailsNotificacion: fills("emailsNotificacion") ? savedWompi.emailsNotificacion : current.emailsNotificacion,
+        telefonosNotificacion: fills("telefonosNotificacion") ? savedWompi.telefonosNotificacion : current.telefonosNotificacion,
+        notificarTransaccionCliente: fills("notificarTransaccionCliente")
+          ? savedWompi.notificarTransaccionCliente
+          : current.notificarTransaccionCliente
+      }));
+      if (fills("alertEmail")) setAlertEmailDraft(alertEmailResult.alertEmail);
     } catch (error) {
       if (reportsFailure()) onError(error);
     }
@@ -534,6 +551,7 @@ export function CredentialsSection({
       onStripeWebhookCancel={cancelStripeWebhookSecret}
       onStripeAcknowledgmentReconcile={reconcileStripeAcknowledgment}
       onEmailTemplateChange={(type, patch) => {
+        for (const field of Object.keys(patch)) loadOrder.current.edited(`${type}.${field}`);
         setEmailTemplateDraft((current) => ({
           ...current,
           [type]: {
@@ -544,13 +562,27 @@ export function CredentialsSection({
         }));
       }}
       onEmailTemplateSubmit={updateEmailTemplates}
-      onEmailSenderChange={setEmailSenderDraft}
-      onEmailReplyToChange={setEmailReplyToDraft}
+      onEmailSenderChange={(value) => {
+        loadOrder.current.edited("senderName");
+        setEmailSenderDraft(value);
+      }}
+      onEmailReplyToChange={(value) => {
+        loadOrder.current.edited("replyToAddress");
+        setEmailReplyToDraft(value);
+      }}
       onEmailSenderSubmit={updateEmailSender}
-      onWompiNotificationsChange={setWompiNotificationsDraft}
+      onWompiNotificationsChange={(next) => {
+        for (const field of Object.keys(next) as Array<keyof WompiNotificationSettings>) {
+          if (next[field] !== wompiNotificationsDraft[field]) loadOrder.current.edited(field);
+        }
+        setWompiNotificationsDraft(next);
+      }}
       onWompiNotificationsSubmit={updateWompiNotifications}
       onEmissionEnvironmentChange={updateEmissionEnvironment}
-      onAlertEmailChange={setAlertEmailDraft}
+      onAlertEmailChange={(value) => {
+        loadOrder.current.edited("alertEmail");
+        setAlertEmailDraft(value);
+      }}
       onAlertEmailSubmit={updateAlertEmail}
       onBrandingSave={(next) => void saveBranding(next)}
       onBootstrapWriter={bootstrapCredentialWriter}

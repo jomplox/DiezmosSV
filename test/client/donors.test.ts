@@ -61,6 +61,21 @@ describe("donor explorer query", () => {
     expect(result.error).toContain(expectedMessage);
   });
 
+  it.each([
+    { field: "name", longest: "ñ".repeat(24), tooLong: `${"ñ".repeat(24)}a` },
+    { field: "email", longest: `${"a".repeat(36)}@example.org`, tooLong: `${"a".repeat(37)}@example.org` },
+    { field: "documentValue", longest: `${"1".repeat(24)}-${"1".repeat(24)}`, tooLong: "1".repeat(49) }
+  ])("refuses the $field filter that the Worker would refuse, with its message", ({ field, longest, tooLong }) => {
+    const build = (value: string) =>
+      buildDonorExplorerQuery({ filters: filters({ [field]: value }), environment: "00", limit: 25, offset: 0 });
+
+    expect(build(` ${longest} `)).toMatchObject({ params: expect.any(URLSearchParams), error: null });
+    expect(build(tooLong)).toEqual({
+      params: null,
+      error: "Los filtros de documento, nombre y correo admiten hasta 48 caracteres. Las letras con tilde y la ñ cuentan como dos."
+    });
+  });
+
   it("builds a full-result CSV query from the visible filters without page controls", () => {
     const result = buildDonorExportQuery({
       filters: filters({

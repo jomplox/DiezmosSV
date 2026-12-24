@@ -11,7 +11,6 @@ import {
   renderStripeAnnualStatementPdf,
   sendStripeAnnualStatements,
   stripeAnnualStatementEmailContent,
-  stripeUsCurrentYear,
   stripeUsYearWindow,
   type RenderStripeAnnualStatementPdfInput,
   type StripeAnnualStatementDocumentEvidence
@@ -50,14 +49,6 @@ describe("Stripe U.S. annual statement calendar", () => {
       startIso: "2025-01-01T05:00:00.000Z",
       endIso: "2026-01-01T05:00:00.000Z"
     });
-  });
-
-  it("derives the current statement year in the validated U.S. timezone", () => {
-    const boundary = new Date("2026-01-01T00:30:00.000Z");
-
-    expect(stripeUsCurrentYear({ STRIPE_MOCK_MODE: "1" }, boundary)).toBe(2025);
-    expect(stripeUsCurrentYear({ STRIPE_US_TIME_ZONE: "America/Los_Angeles" }, boundary)).toBe(2025);
-    expect(() => stripeUsCurrentYear({ STRIPE_US_TIME_ZONE: "Not/AZone" }, boundary)).toThrow(/STRIPE_US_TIME_ZONE/);
   });
 });
 

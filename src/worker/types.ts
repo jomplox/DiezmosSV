@@ -2,6 +2,7 @@ import type {
   FiscalCorrectionStatus,
   FiscalReceptorCorrection
 } from "../shared/fiscalCorrection";
+import type { MockStripeAccount } from "./services/stripeClient";
 
 export type { FiscalCorrectionStatus } from "../shared/fiscalCorrection";
 
@@ -56,6 +57,8 @@ export type Env = Pick<CloudflareBindings, "DB" | "ASSETS" | "ARCHIVE"> &
     STRIPE_US_SIGNER_NAME?: string;
     STRIPE_US_SIGNER_TITLE?: string;
     STRIPE_MOCK_MODE?: string;
+    // Only tests pass one, and only mock mode reads it.
+    STRIPE_MOCK_ACCOUNT?: MockStripeAccount;
     MH_CERT_XML?: string;
     MH_CERT_XML_PART_1?: string;
     MH_CERT_XML_PART_2?: string;
