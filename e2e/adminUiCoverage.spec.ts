@@ -526,11 +526,15 @@ test("opens Analítica on the active environment", async ({ page }) => {
 test("drops an Analítica answer that arrives after the period changed", async ({ page }) => {
   let releaseFirst = () => {};
   const firstAnswer = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let firstAsked = false;
   let answered = 0;
   await installOwnerAdmin(page, async (route, url) => {
     if (url.pathname !== "/api/analytics") return false;
     const first = url.searchParams.get("from") === "2026-06-01";
-    if (first) await firstAnswer;
+    if (first) {
+      firstAsked = true;
+      await firstAnswer;
+    }
     const data = analyticsWithData();
     await fulfillJson(route, { analytics: { ...data, summary: { ...data.summary, count: first ? 111 : 222 } } });
     answered += 1;
@@ -539,6 +543,7 @@ test("drops an Analítica answer that arrives after the period changed", async (
   const gifts = page.locator(".analytics-kpis > div", { has: page.getByText("Donaciones", { exact: true }) });
   try {
     await openView(page, "Analítica");
+    await expect.poll(() => firstAsked).toBe(true);
     await page.getByLabel("Período").selectOption("anio");
     await expect(gifts.locator("dd").first()).toHaveText("222");
     const late = page.waitForResponse((response) => response.url().includes("from=2026-06-01"));
