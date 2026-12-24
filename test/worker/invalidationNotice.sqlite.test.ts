@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import worker from "../../src/worker/index";
 import type { DteDocumentRecord } from "../../src/worker/types";
 import { makeDocument, makeIntent } from "./fixtures";
@@ -216,7 +216,7 @@ describe("the notice of an accepted invalidation", () => {
     rig.provider.failOnce(notSent());
     await rig.invalidate();
 
-    vi.setSystemTime(Date.now() + MINUTE);
+    rig.wait(MINUTE);
     await Promise.all([rig.runScheduledJob(), rig.runScheduledJob()]);
 
     expect(rig.toDonor()).toHaveLength(2);
@@ -322,7 +322,8 @@ describe("the alert that a notice waits for a person", () => {
     rig.provider.fail(notSent());
     rig.alertProvider.fail(outage);
     await rig.invalidate();
-    for (let run = 0; run < 26 * 4; run += 1) await rig.later(15 * MINUTE);
+    await rig.later(24 * HOUR);
+    for (let run = 0; run < 8; run += 1) await rig.later(15 * MINUTE);
 
     const toDonor = rig.toDonor().length;
     expect(rig.alerts()).toEqual([]);
@@ -336,6 +337,40 @@ describe("the alert that a notice waits for a person", () => {
     expect(rig.alerts()).toEqual([expect.stringContaining("24 horas")]);
     expect(rig.toDonor()).toHaveLength(toDonor);
     expect(rig.audits().filter(({ action }) => action === "EMAIL_INVALIDATION_FAILED")).toHaveLength(2);
+  });
+
+  it.each([
+    ["is refused", notSent()],
+    ["gets no clear answer", lostAnswer()],
+    ["is accepted", undefined]
+  ])("arrives once when it %s and one write of that result is lost", async (_case, failure) => {
+    const rig = buildRig();
+    rig.provider.failOnce(lostAnswer());
+    rig.alertProvider.failOnce(failure);
+    rig.d1.failOn(RECORD_ALERT);
+    await rig.invalidate();
+
+    for (let hour = 0; hour < 3; hour += 1) await rig.later(61 * MINUTE);
+
+    expect(rig.alerts()).toEqual([expect.stringContaining("no se pudo confirmar")]);
+  });
+
+  it.each([
+    ["every hour while the provider refuses it", notSent(), [1, 2, 3, 4, 5, 6]],
+    ["every hour for a day, then daily, while it may have arrived", lostAnswer(), [1, 2, 3, 4, 4, 5]]
+  ])("is tried again %s", async (_case, failure, expected) => {
+    const rig = buildRig();
+    rig.provider.failOnce(lostAnswer());
+    rig.alertProvider.fail(failure);
+    await rig.invalidate();
+
+    const attempts = [rig.alertAttempts()];
+    for (const wait of [HOUR, HOUR, 23 * HOUR, 2 * HOUR, 23 * HOUR]) {
+      await rig.later(wait + MINUTE);
+      attempts.push(rig.alertAttempts());
+    }
+
+    expect(attempts).toEqual(expected);
   });
 
   it("is a sign in Fallos when no address is set for alerts, until the notice is on record as sent", async () => {
@@ -493,7 +528,7 @@ describe("one run of the scheduled job", () => {
           donor_email: `donor${index}@example.org`
         }));
       }
-      vi.setSystemTime(Date.now() + 1000);
+      rig.wait(1000);
       await rig.invalidate(id);
     }
   };
@@ -515,15 +550,16 @@ describe("one run of the scheduled job", () => {
   });
 
   it.each([
+    ["was sent", () => undefined],
     ["is refused every time", (rig: Rig) => rig.alertProvider.fail(notSent())],
-    ["went out and could not be recorded", (rig: Rig) => rig.d1.failOn(RECORD_ALERT, { times: 24 })],
+    ["went out and could not be recorded", (rig: Rig) => rig.d1.failOn(RECORD_ALERT, { times: Infinity })],
     ["has no address to go to", (rig: Rig) => rig.alertsGoTo("")]
   ])("reaches a new notice behind many that wait for a person and whose alert %s", async (_case, alerts) => {
     const rig = buildRig();
     rig.provider.fail(new Error("socket hang up"));
     alerts(rig);
     await owe(rig, 24);
-    vi.setSystemTime(Date.now() + 2 * HOUR);
+    rig.wait(2 * HOUR);
     rig.provider.fail(notSent());
     await owe(rig, 25, 25);
     rig.provider.fail(undefined);
@@ -605,6 +641,13 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
     } as unknown as SendEmail
   });
 
+  // A test that timed out keeps running. The clock is shared, so it must not move the next one's.
+  let over = false;
+  onTestFinished(() => { over = true; });
+  const wait = (milliseconds: number) => {
+    if (over) throw new Error("This test is over");
+    vi.setSystemTime(Date.now() + milliseconds);
+  };
   const runScheduledJob = () =>
     worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, runtime);
 
@@ -639,9 +682,10 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
       );
       return { status: response.status, body: await response.json() as Record<string, unknown> };
     },
+    wait,
     /** Moves the clock on and runs the scheduled job. */
     later: async (milliseconds: number) => {
-      vi.setSystemTime(Date.now() + milliseconds);
+      wait(milliseconds);
       await runScheduledJob();
     },
     document: () => storedRow<DteDocumentRecord>(database, "dte_documents", "doc_1"),
