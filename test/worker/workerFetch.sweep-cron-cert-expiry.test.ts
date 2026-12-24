@@ -3,12 +3,11 @@ import wompiSample from "../../examples/wompi-webhook.sample.json";
 import { buildCdeDocument } from "../../src/worker/domain/dteBuilder";
 import worker from "../../src/worker/index";
 import { IssuancePipeline } from "../../src/worker/services/pipeline";
-import type { IssuanceMessage, WompiWebhook } from "../../src/worker/types";
-import {
-  env,
-  FakeArchiveBucket,
-  InMemoryD1
-} from "./support/inMemoryD1";
+import type { DteDocumentRecord, IssuanceMessage, WompiWebhook } from "../../src/worker/types";
+import { env, FakeArchiveBucket } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertDocument, insertRow, nextSequence, openSession, setNextSequence, storedRows, updateRow } from "./support/rows";
+import { meeting, SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { makeDocument as testDocument, makeIntent } from "./fixtures";
 import { emisorConfig } from "./support/dteFixtures";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -32,7 +31,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   function stalledWompiEvent(overrides: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
     return {
       id: "wompi_stalled",
-      transaction_id: "TX-STALLED-1",
+      transaction_id: `TX-${overrides.id ?? "wompi_stalled"}`,
       environment: "00",
       result: "ExitosaAprobada",
       amount_cents: 2500,
@@ -47,10 +46,10 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   }
 
   it("persists four pre-CDE failures before dead-lettering the reserved identifiers", async () => {
-    const db = new InMemoryD1();
-    db.nextSequence = 31;
+    const db = migratedDatabase();
+    setNextSequence(db, 31);
     const eventId = "wompi_bad_country";
-    db.donationIntents.push({ ...makeIntent({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_bad_country",
       amount_cents: 1000,
       wompi_id_enlace: 555003,
@@ -58,19 +57,19 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       direccion_departamento: "00",
       direccion_municipio: "00",
       direccion_distrito: "00"
-    }) });
+    }));
     const webhook = {
       ...wompiSample,
       IdTransaccion: "wompi_bad_country_tx",
       IdExterno: "di_bad_country",
       EnlacePago: { ...wompiSample.EnlacePago, Id: 555003, IdentificadorEnlaceComercio: "di_bad_country" }
     };
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: eventId,
       transaction_id: webhook.IdTransaccion,
       raw_body: JSON.stringify(webhook)
     }));
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "true",
       EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig())
     });
@@ -94,7 +93,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
     );
     await worker.queue(deadLetter, runtime);
 
-    const event = db.wompiEvents.find((row) => row.id === eventId);
+    const event = storedRows(db, "wompi_events").find((row) => row.id === eventId);
     expect(event).toMatchObject({
       issuance_status: "DEAD_LETTERED",
       issuance_attempt_count: 4,
@@ -102,16 +101,16 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       issuance_error_message: expect.stringContaining("CAT-020 País")
     });
     expect(event?.control_sequence).toBeNull();
-    expect(db.nextSequence).toBe(31);
-    expect(db.audits.filter((row) => row.action === "WOMPI_ISSUANCE_FAILED" && row.entity_id === eventId)).toHaveLength(4);
+    expect(nextSequence(db)).toBe(31);
+    expect(storedRows(db, "audit_logs").filter((row) => row.action === "WOMPI_ISSUANCE_FAILED" && row.entity_id === eventId)).toHaveLength(4);
     expect(ack).toHaveBeenCalledTimes(1);
   });
 
   it("never persists or exposes arbitrary secret-bearing queue errors", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
     const eventId = "wompi_unsafe_failure";
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: eventId,
       transaction_id: "wompi_unsafe_failure_tx"
     }));
@@ -126,16 +125,16 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       "diezmossv-staging-example-issuance"
     );
 
-    await worker.queue(batch, env(db));
+    await worker.queue(batch, env(sqliteD1(db)));
 
     expect(retry).toHaveBeenCalledTimes(1);
-    const event = db.wompiEvents.find((row) => row.id === eventId);
+    const event = storedRows(db, "wompi_events").find((row) => row.id === eventId);
     expect(event).toMatchObject({
       issuance_status: "FAILED",
       issuance_error_code: "ISSUANCE_ERROR",
       issuance_error_message: "Fallo de emisión sin detalle"
     });
-    const audit = db.audits.find(
+    const audit = storedRows(db, "audit_logs").find(
       (row) => row.action === "WOMPI_ISSUANCE_FAILED" && row.entity_id === eventId
     );
     expect(audit).toMatchObject({
@@ -147,7 +146,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       new Request("https://example.org/api/wompi-events/issuance-failures", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(200);
     const responseText = await response.text();
@@ -160,8 +159,8 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   });
 
   it("resumes a stored nonterminal Wompi document without changing its identifiers or JSON", async () => {
-    const db = new InMemoryD1();
-    db.nextSequence = 32;
+    const db = migratedDatabase();
+    setNextSequence(db, 32);
     const eventId = "wompi_resume_stored";
     const codigoGeneracion = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
     const numeroControl = "DTE-15-M001P004-000000000000031";
@@ -178,7 +177,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       issuedAt: new Date("2026-07-13T10:00:00-06:00")
     });
     const plainJson = JSON.stringify(plainDocument);
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: eventId,
       transaction_id: webhook.IdTransaccion,
       raw_body: JSON.stringify(webhook),
@@ -188,7 +187,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       reserved_numero_control: numeroControl,
       reserved_codigo_generacion: codigoGeneracion
     }));
-    db.documents.push(testDocument({
+    insertDocument(db, testDocument({
       id: "dte_resume_stored",
       wompi_event_id: eventId,
       codigo_generacion: codigoGeneracion,
@@ -202,7 +201,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       accepted_at: null
     }));
 
-    const record = await new IssuancePipeline(env(db, {
+    const record = await new IssuancePipeline(env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "true",
       EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig())
     })).processWompiEvent(eventId);
@@ -214,23 +213,23 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       codigo_generacion: codigoGeneracion,
       plain_json: plainJson
     });
-    expect(db.documents).toHaveLength(1);
-    expect(db.nextSequence).toBe(32);
-    expect(db.wompiEvents.find((row) => row.id === eventId)).toMatchObject({
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(1);
+    expect(nextSequence(db)).toBe(32);
+    expect(storedRows(db, "wompi_events").find((row) => row.id === eventId)).toMatchObject({
       created_document_id: "dte_resume_stored",
       issuance_status: "DOCUMENT_CREATED"
     });
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "DTE_ACCEPTED", entity_id: "dte_resume_stored" })
     );
-    expect(db.audits).not.toContainEqual(
+    expect(storedRows(db, "audit_logs")).not.toContainEqual(
       expect.objectContaining({ action: "ADVANCED_CDE_ACCEPTED", entity_id: "dte_resume_stored" })
     );
   });
 
   it("audits and acks dead-lettered issuance messages", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(wompiEventForReservation({
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: "wompi_dead",
       transaction_id: "wompi_dead_tx",
       issuance_status: "PROCESSING",
@@ -238,19 +237,19 @@ describe("issuance dead-letter and stalled-event sweep", () => {
     }));
     const { batch, ack, retry } = deadLetterBatch({ wompiEventId: "wompi_dead" }, "diezmossv-staging-example-issuance-dlq");
 
-    await worker.queue(batch, env(db));
+    await worker.queue(batch, env(sqliteD1(db)));
 
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ISSUANCE_DEAD_LETTERED", entity_type: "wompi_event", entity_id: "wompi_dead" })
     );
   });
 
   it("ignores a delayed DLQ from an older attempt without overwriting the current retry", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const eventId = "wompi_stale_dlq";
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: eventId,
       transaction_id: "wompi_stale_dlq_tx",
       issuance_status: "RETRY_QUEUED",
@@ -265,27 +264,27 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       "diezmossv-staging-example-issuance-dlq"
     );
 
-    await worker.queue(batch, env(db));
+    await worker.queue(batch, env(sqliteD1(db)));
 
     expect(ack).toHaveBeenCalledTimes(1);
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({
       issuance_status: "RETRY_QUEUED",
       issuance_attempt_id: "attempt-current",
       issuance_error_code: "CDE_SCHEMA",
       issuance_error_message: "La validación del esquema CDE falló",
       issuance_dead_lettered_at: null
     });
-    expect(db.audits).not.toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).not.toContainEqual(expect.objectContaining({
       action: "ISSUANCE_DEAD_LETTERED",
       entity_id: eventId
     }));
   });
 
   it("records bounded fallback evidence when the current attempt hard-terminates without an error", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
     const eventId = "wompi_hard_termination";
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: eventId,
       transaction_id: "wompi_hard_termination_tx",
       issuance_status: "PROCESSING",
@@ -299,10 +298,10 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       "diezmossv-staging-example-issuance-dlq"
     );
 
-    await worker.queue(batch, env(db));
+    await worker.queue(batch, env(sqliteD1(db)));
 
     expect(ack).toHaveBeenCalledTimes(1);
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({
       issuance_status: "DEAD_LETTERED",
       issuance_attempt_id: "attempt-current",
       issuance_error_code: "ISSUANCE_RETRIES_EXHAUSTED",
@@ -312,7 +311,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       new Request("https://example.org/api/wompi-events/issuance-failures", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     const body = await response.json() as { failures: Array<Record<string, unknown>> };
     expect(body.failures).toContainEqual(expect.objectContaining({
@@ -323,9 +322,9 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   });
 
   it("claims tokenless legacy deliveries into one deterministic legacy attempt", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const eventId = "wompi_legacy_message";
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: eventId,
       transaction_id: "wompi_legacy_message_tx",
       issuance_status: null,
@@ -339,10 +338,10 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       "diezmossv-staging-example-issuance"
     );
 
-    await worker.queue(batch, env(db));
+    await worker.queue(batch, env(sqliteD1(db)));
 
     expect(retry).toHaveBeenCalledTimes(1);
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({
       issuance_status: "FAILED",
       issuance_attempt_id: `legacy:${eventId}`,
       issuance_error_code: "ISSUANCE_ERROR"
@@ -350,9 +349,9 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   });
 
   it("acks a failure from an attempt that became stale while processing", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const eventId = "wompi_stale_failure";
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: eventId,
       transaction_id: "wompi_stale_failure_tx",
       issuance_status: "RETRY_QUEUED",
@@ -361,8 +360,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       issuance_error_message: "Error anterior"
     }));
     vi.spyOn(IssuancePipeline.prototype, "processWompiEvent").mockImplementation(async () => {
-      db.wompiEvents[0].issuance_status = "RETRY_QUEUED";
-      db.wompiEvents[0].issuance_attempt_id = "attempt-new";
+      updateRow(db, "wompi_events", eventId, { issuance_status: "RETRY_QUEUED", issuance_attempt_id: "attempt-new" });
       throw new Error("late old failure");
     });
     vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -371,33 +369,33 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       "diezmossv-staging-example-issuance"
     );
 
-    await worker.queue(batch, env(db));
+    await worker.queue(batch, env(sqliteD1(db)));
 
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({
       issuance_status: "RETRY_QUEUED",
       issuance_attempt_id: "attempt-new",
       issuance_error_message: "Error anterior"
     });
-    expect(db.audits).not.toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).not.toContainEqual(expect.objectContaining({
       action: "WOMPI_ISSUANCE_FAILED",
       entity_id: eventId
     }));
   });
 
   it("emits dead-letter audit and alert only for the winning current transition", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const eventId = "wompi_current_dlq_once";
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: eventId,
       transaction_id: "wompi_current_dlq_once_tx",
       issuance_status: "PROCESSING",
       issuance_attempt_id: "attempt-current"
     }));
     const sentAlerts: Array<{ to: string; subject: string }> = [];
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       EMAIL: {
@@ -417,19 +415,19 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       expect(ack).toHaveBeenCalledTimes(1);
     }
 
-    expect(db.audits.filter(
+    expect(storedRows(db, "audit_logs").filter(
       (row) => row.action === "ISSUANCE_DEAD_LETTERED" && row.entity_id === eventId
     )).toHaveLength(1);
-    expect(db.audits.filter(
+    expect(storedRows(db, "audit_logs").filter(
       (row) => row.action === "ALERT_SENT:ISSUANCE_DEAD_LETTERED" && row.entity_id === eventId
     )).toHaveLength(1);
     expect(sentAlerts).toHaveLength(1);
   });
 
   it("sends an operational alert for a dead-lettered issuance message", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    db.wompiEvents.push(wompiEventForReservation({
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: "wompi_dead_alert",
       transaction_id: "wompi_dead_alert_tx",
       issuance_status: "PROCESSING",
@@ -440,7 +438,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
 
     await worker.queue(
       batch,
-      env(db, {
+      env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "alerts@example.org",
         EMAIL: {
@@ -454,17 +452,17 @@ describe("issuance dead-letter and stalled-event sweep", () => {
 
     expect(sentAlerts).toHaveLength(1);
     expect(sentAlerts[0].to).toBe("owner@example.org");
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_SENT:ISSUANCE_DEAD_LETTERED", entity_type: "wompi_event", entity_id: "wompi_dead_alert" })
     );
   });
 
   it("re-enqueues an approved wompi event stuck without a document for over an hour", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: IssuanceMessage[] = [];
-    db.wompiEvents.push(stalledWompiEvent());
+    insertRow(db, "wompi_events", stalledWompiEvent());
 
-    await worker.scheduled({} as ScheduledEvent, env(db, {
+    await worker.scheduled({} as ScheduledEvent, env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>
     }));
 
@@ -472,19 +470,19 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       wompiEventId: "wompi_stalled",
       issuanceAttemptId: expect.any(String)
     }]);
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "WOMPI_EVENT_REQUEUED", entity_id: "wompi_stalled" })
     );
   });
 
   it("does not touch recent or already-processed events", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: IssuanceMessage[] = [];
-    db.wompiEvents.push(stalledWompiEvent({ id: "wompi_fresh", received_at: new Date().toISOString() }));
-    db.wompiEvents.push(stalledWompiEvent({ id: "wompi_done", created_document_id: "dte_1" }));
-    db.wompiEvents.push(stalledWompiEvent({ id: "wompi_declined", result: "Rechazada" }));
+    insertRow(db, "wompi_events", stalledWompiEvent({ id: "wompi_fresh", received_at: new Date().toISOString() }));
+    insertRow(db, "wompi_events", stalledWompiEvent({ id: "wompi_done", created_document_id: "dte_1" }));
+    insertRow(db, "wompi_events", stalledWompiEvent({ id: "wompi_declined", result: "Rechazada" }));
 
-    await worker.scheduled({} as ScheduledEvent, env(db, {
+    await worker.scheduled({} as ScheduledEvent, env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>
     }));
 
@@ -492,29 +490,29 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   });
 
   it("recovers stale queued or processing retries using the last-attempt cutoff", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: IssuanceMessage[] = [];
-    db.wompiEvents.push(stalledWompiEvent({
+    insertRow(db, "wompi_events", stalledWompiEvent({
       id: "wompi_retry_stale",
       processed_at: null,
       issuance_status: "RETRY_QUEUED",
       issuance_attempt_id: "attempt-retry-stale",
       issuance_last_attempt_at: "2026-01-01T00:04:00.000Z"
     }));
-    db.wompiEvents.push(stalledWompiEvent({
+    insertRow(db, "wompi_events", stalledWompiEvent({
       id: "wompi_processing_stale",
       issuance_status: "PROCESSING",
       issuance_attempt_id: "attempt-processing-stale",
       issuance_last_attempt_at: "2026-01-01T00:04:00.000Z"
     }));
-    db.wompiEvents.push(stalledWompiEvent({
+    insertRow(db, "wompi_events", stalledWompiEvent({
       id: "wompi_retry_fresh",
       issuance_status: "RETRY_QUEUED",
       issuance_attempt_id: "attempt-retry-fresh",
       issuance_last_attempt_at: new Date().toISOString()
     }));
 
-    await worker.scheduled({} as ScheduledEvent, env(db, {
+    await worker.scheduled({} as ScheduledEvent, env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>
     }));
 
@@ -527,10 +525,10 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   });
 
   it("ignores historical requeue audits from before the current retry epoch", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: IssuanceMessage[] = [];
     const eventId = "wompi_retry_new_epoch";
-    db.wompiEvents.push(stalledWompiEvent({
+    insertRow(db, "wompi_events", stalledWompiEvent({
       id: eventId,
       processed_at: null,
       issuance_status: "RETRY_QUEUED",
@@ -538,7 +536,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       issuance_last_attempt_at: "2026-06-01T00:00:00.000Z"
     }));
     for (let index = 0; index < 3; index += 1) {
-      db.audits.push({
+      insertRow(db, "audit_logs", {
         id: `audit_historical_${index}`,
         actor_type: "SYSTEM",
         actor_id: null,
@@ -551,7 +549,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       });
     }
 
-    await worker.scheduled({} as ScheduledEvent, env(db, {
+    await worker.scheduled({} as ScheduledEvent, env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>
     }));
 
@@ -559,16 +557,16 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       wompiEventId: eventId,
       issuanceAttemptId: expect.any(String)
     }]);
-    expect(db.audits.filter(
+    expect(storedRows(db, "audit_logs").filter(
       (audit) => audit.action === "WOMPI_EVENT_REQUEUED" && audit.entity_id === eventId
     )).toHaveLength(4);
   });
 
   it("caps three requeues from the current retry epoch and raises the stalled alert", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: IssuanceMessage[] = [];
     const eventId = "wompi_retry_current_epoch";
-    db.wompiEvents.push(stalledWompiEvent({
+    insertRow(db, "wompi_events", stalledWompiEvent({
       id: eventId,
       processed_at: null,
       issuance_status: "PROCESSING",
@@ -576,7 +574,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       issuance_last_attempt_at: "2026-06-01T00:00:00.000Z"
     }));
     for (let index = 0; index < 3; index += 1) {
-      db.audits.push({
+      insertRow(db, "audit_logs", {
         id: `audit_current_${index}`,
         actor_type: "SYSTEM",
         actor_id: null,
@@ -591,12 +589,12 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       });
     }
 
-    await worker.scheduled({} as ScheduledEvent, env(db, {
+    await worker.scheduled({} as ScheduledEvent, env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>
     }));
 
     expect(queued).toHaveLength(0);
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "WOMPI_EVENT_STALLED",
       entity_id: eventId
     }));
@@ -605,16 +603,11 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   it("starts a fresh capped stalled episode after an operator retry", async () => {
     vi.useFakeTimers();
     try {
-      const db = new InMemoryD1();
-      db.sessionUser = {
-        id: "user_operator",
-        email: "operator@example.org",
-        name: "Operator",
-        role: "OPERATOR"
-      };
-      db.settings.push({ key: "alert_email", value: "owner@example.org" });
+      const db = migratedDatabase();
+      openSession(db, "OPERATOR");
+      insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
       const eventId = "wompi_two_stalled_episodes";
-      db.wompiEvents.push(stalledWompiEvent({
+      insertRow(db, "wompi_events", stalledWompiEvent({
         id: eventId,
         issuance_status: "PROCESSING",
         issuance_attempt_id: "attempt-original",
@@ -622,7 +615,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       }));
       const queued: IssuanceMessage[] = [];
       const sentAlerts: Array<{ to: string; subject: string }> = [];
-      const scheduledEnv = env(db, {
+      const scheduledEnv = env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "alerts@example.org",
         ISSUANCE_QUEUE: {
@@ -637,7 +630,6 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       });
       const runSweepAt = async (iso: string) => {
         vi.setSystemTime(new Date(iso));
-        db.auditCreatedAt = iso;
         await worker.scheduled({} as ScheduledEvent, scheduledEnv);
       };
 
@@ -648,18 +640,17 @@ describe("issuance dead-letter and stalled-event sweep", () => {
 
       expect(queued).toHaveLength(3);
       expect(sentAlerts).toHaveLength(1);
-      expect(db.audits.filter(
+      expect(storedRows(db, "audit_logs").filter(
         (audit) => audit.action === "WOMPI_EVENT_STALLED" && audit.entity_id === eventId
       )).toHaveLength(1);
 
-      Object.assign(db.wompiEvents[0], {
+      updateRow(db, "wompi_events", eventId, {
         issuance_status: "FAILED",
         issuance_error_code: "ISSUANCE_ERROR",
         issuance_error_message: "Fallo transitorio",
         processed_at: null
       });
       vi.setSystemTime(new Date("2026-06-01T10:00:00.000Z"));
-      db.auditCreatedAt = "2026-06-01T10:00:00.000Z";
       const retry = await worker.fetch(
         new Request(`https://example.org/api/wompi-events/${eventId}/retry`, {
           method: "POST",
@@ -669,7 +660,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       );
 
       expect(retry.status).toBe(202);
-      expect(db.wompiEvents[0]).toMatchObject({
+      expect(storedRows(db, "wompi_events")[0]).toMatchObject({
         stalled_requeue_epoch_at: "2026-06-01T10:00:00.000Z",
         issuance_last_attempt_at: "2026-06-01T10:00:00.000Z"
       });
@@ -680,15 +671,15 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       await runSweepAt("2026-06-01T18:00:00.000Z");
 
       expect(queued).toHaveLength(7);
-      expect(db.audits.filter(
+      expect(storedRows(db, "audit_logs").filter(
         (audit) => audit.action === "WOMPI_EVENT_REQUEUED" && audit.entity_id === eventId
       )).toHaveLength(6);
-      expect(db.audits.filter(
+      expect(storedRows(db, "audit_logs").filter(
         (audit) => audit.action === "WOMPI_EVENT_STALLED" && audit.entity_id === eventId
       )).toHaveLength(2);
       expect(sentAlerts).toHaveLength(2);
       expect(sentAlerts.every((alert) => alert.to === "owner@example.org")).toBe(true);
-      expect(db.audits.filter(
+      expect(storedRows(db, "audit_logs").filter(
         (audit) => audit.action === "ALERT_SENT:WOMPI_EVENT_STALLED" && audit.entity_id === eventId
       )).toHaveLength(2);
     } finally {
@@ -700,16 +691,11 @@ describe("issuance dead-letter and stalled-event sweep", () => {
     vi.useFakeTimers();
     try {
       const boundary = "2026-07-14T10:00:00.000Z";
-      const db = new InMemoryD1();
-      db.sessionUser = {
-        id: "user_operator",
-        email: "operator@example.org",
-        name: "Operator",
-        role: "OPERATOR"
-      };
-      db.settings.push({ key: "alert_email", value: "owner@example.org" });
+      const db = migratedDatabase();
+      openSession(db, "OPERATOR");
+      insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
       const eventId = "wompi_equal_timestamp_episode";
-      db.wompiEvents.push(stalledWompiEvent({
+      insertRow(db, "wompi_events", stalledWompiEvent({
         id: eventId,
         issuance_status: "FAILED",
         issuance_attempt_id: "attempt-old-episode",
@@ -719,7 +705,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
         stalled_requeue_epoch_at: boundary
       }));
       for (let index = 1; index <= 3; index += 1) {
-        db.audits.push({
+        insertRow(db, "audit_logs", {
           id: `audit_old_requeue_${index}`,
           actor_type: "SYSTEM",
           actor_id: null,
@@ -731,7 +717,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
           created_at: boundary
         });
       }
-      db.audits.push({
+      insertRow(db, "audit_logs", {
         id: "audit_old_stalled",
         actor_type: "SYSTEM",
         actor_id: null,
@@ -744,7 +730,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       });
       const queued: IssuanceMessage[] = [];
       const sentAlerts: unknown[] = [];
-      const scheduledEnv = env(db, {
+      const scheduledEnv = env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "alerts@example.org",
         ISSUANCE_QUEUE: {
@@ -759,7 +745,6 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       });
 
       vi.setSystemTime(new Date(boundary));
-      db.auditCreatedAt = boundary;
       const retry = await worker.fetch(
         new Request(`https://example.org/api/wompi-events/${eventId}/retry`, {
           method: "POST",
@@ -769,10 +754,10 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       );
       expect(retry.status).toBe(202);
       const episodeId = "2026-07-14T10:00:00.001Z";
-      expect(db.wompiEvents[0].stalled_requeue_epoch_at).toBe(episodeId);
+      expect(storedRows(db, "wompi_events")[0].stalled_requeue_epoch_at).toBe(episodeId);
 
       for (let index = 1; index <= 3; index += 1) {
-        db.audits.push({
+        insertRow(db, "audit_logs", {
           id: `audit_current_requeue_${index}`,
           actor_type: "SYSTEM",
           actor_id: null,
@@ -785,15 +770,14 @@ describe("issuance dead-letter and stalled-event sweep", () => {
         });
       }
       vi.setSystemTime(new Date("2026-07-14T12:00:00.000Z"));
-      db.auditCreatedAt = "2026-07-14T12:00:00.000Z";
       await worker.scheduled({} as ScheduledEvent, scheduledEnv);
       await worker.scheduled({} as ScheduledEvent, scheduledEnv);
 
       expect(queued).toHaveLength(1);
-      expect(db.audits.filter(
+      expect(storedRows(db, "audit_logs").filter(
         (audit) => audit.action === "WOMPI_EVENT_STALLED" && audit.entity_id === eventId
       )).toHaveLength(2);
-      expect(db.audits).toContainEqual(expect.objectContaining({
+      expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
         action: "WOMPI_EVENT_STALLED",
         entity_id: eventId,
         metadata_json: JSON.stringify({ stalledRequeueEpochAt: episodeId })
@@ -810,10 +794,10 @@ describe("issuance dead-letter and stalled-event sweep", () => {
       vi.setSystemTime(new Date("2026-07-14T12:00:00.000Z"));
       const episodeId = "2026-07-14T10:00:00.000Z";
       const eventId = "wompi_overlapping_cap_sweeps";
-      const db = new InMemoryD1();
-      db.auditCreatedAt = "2026-07-14T12:00:00.000Z";
-      db.settings.push({ key: "alert_email", value: "owner@example.org" });
-      db.wompiEvents.push(stalledWompiEvent({
+      const db = migratedDatabase();
+      const d1 = new SqliteD1(db);
+      insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+      insertRow(db, "wompi_events", stalledWompiEvent({
         id: eventId,
         issuance_status: "PROCESSING",
         issuance_attempt_id: "attempt-at-cap",
@@ -821,7 +805,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
         stalled_requeue_epoch_at: episodeId
       }));
       for (let index = 1; index <= 3; index += 1) {
-        db.audits.push({
+        insertRow(db, "audit_logs", {
           id: `audit_cap_requeue_${index}`,
           actor_type: "SYSTEM",
           actor_id: null,
@@ -833,23 +817,9 @@ describe("issuance dead-letter and stalled-event sweep", () => {
           created_at: `2026-07-14T10:00:00.00${index}Z`
         });
       }
-      let arrivals = 0;
-      let release!: () => void;
-      const bothObserved = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      db.beforeAuditCount = async (action, entityId) => {
-        if (action !== "WOMPI_EVENT_REQUEUED" || entityId !== eventId) {
-          return;
-        }
-        arrivals += 1;
-        if (arrivals === 2) {
-          release();
-        }
-        await bothObserved;
-      };
+      d1.pauseBefore(({ args }) => args.includes("WOMPI_EVENT_STALLED"), meeting(2), { times: 2 });
       const sentAlerts: unknown[] = [];
-      const scheduledEnv = env(db, {
+      const scheduledEnv = env(d1.database, {
         MOCK_EXTERNAL_SERVICES: "false",
         EMAIL_FROM: "alerts@example.org",
         ISSUANCE_QUEUE: {
@@ -870,8 +840,7 @@ describe("issuance dead-letter and stalled-event sweep", () => {
         new IssuancePipeline(scheduledEnv).sweepStalledWompiEvents()
       ]);
 
-      expect(arrivals).toBe(2);
-      expect(db.audits.filter(
+      expect(storedRows(db, "audit_logs").filter(
         (audit) => audit.action === "WOMPI_EVENT_STALLED" && audit.entity_id === eventId
       )).toHaveLength(1);
       expect(sentAlerts).toHaveLength(1);
@@ -881,13 +850,13 @@ describe("issuance dead-letter and stalled-event sweep", () => {
   });
 
   it("gives up after three requeues and flags the event exactly once", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: IssuanceMessage[] = [];
-    db.wompiEvents.push(stalledWompiEvent());
+    insertRow(db, "wompi_events", stalledWompiEvent());
     for (let i = 0; i < 3; i++) {
-      db.audits.push({ id: `audit_rq_${i}`, actor_type: "SYSTEM", actor_id: null, action: "WOMPI_EVENT_REQUEUED", entity_type: "wompi_event", entity_id: "wompi_stalled", summary: "", metadata_json: JSON.stringify({ stalledRequeueEpochAt: "2026-01-01T00:00:00.000Z" }), created_at: "2026-01-01T00:00:00.000Z" });
+      insertRow(db, "audit_logs", { id: `audit_rq_${i}`, actor_type: "SYSTEM", actor_id: null, action: "WOMPI_EVENT_REQUEUED", entity_type: "wompi_event", entity_id: "wompi_stalled", summary: "", metadata_json: JSON.stringify({ stalledRequeueEpochAt: "2026-01-01T00:00:00.000Z" }), created_at: "2026-01-01T00:00:00.000Z" });
     }
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>
     });
 
@@ -895,19 +864,19 @@ describe("issuance dead-letter and stalled-event sweep", () => {
     await worker.scheduled({} as ScheduledEvent, scheduledEnv);
 
     expect(queued).toHaveLength(0);
-    const stalledAudits = db.audits.filter((audit) => audit.action === "WOMPI_EVENT_STALLED" && audit.entity_id === "wompi_stalled");
+    const stalledAudits = storedRows(db, "audit_logs").filter((audit) => audit.action === "WOMPI_EVENT_STALLED" && audit.entity_id === "wompi_stalled");
     expect(stalledAudits).toHaveLength(1);
   });
 
   it("sends a single operational alert even across repeated 15-minute cron runs", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    db.wompiEvents.push(stalledWompiEvent());
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    insertRow(db, "wompi_events", stalledWompiEvent());
     for (let i = 0; i < 3; i++) {
-      db.audits.push({ id: `audit_rq_${i}`, actor_type: "SYSTEM", actor_id: null, action: "WOMPI_EVENT_REQUEUED", entity_type: "wompi_event", entity_id: "wompi_stalled", summary: "", metadata_json: JSON.stringify({ stalledRequeueEpochAt: "2026-01-01T00:00:00.000Z" }), created_at: "2026-01-01T00:00:00.000Z" });
+      insertRow(db, "audit_logs", { id: `audit_rq_${i}`, actor_type: "SYSTEM", actor_id: null, action: "WOMPI_EVENT_REQUEUED", entity_type: "wompi_event", entity_id: "wompi_stalled", summary: "", metadata_json: JSON.stringify({ stalledRequeueEpochAt: "2026-01-01T00:00:00.000Z" }), created_at: "2026-01-01T00:00:00.000Z" });
     }
     const sentAlerts: Array<{ to: string; subject: string }> = [];
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queuedNoop(message) } as unknown as Queue<IssuanceMessage>,
@@ -926,23 +895,23 @@ describe("issuance dead-letter and stalled-event sweep", () => {
 
     expect(sentAlerts).toHaveLength(1);
     expect(sentAlerts[0].to).toBe("owner@example.org");
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_SENT:WOMPI_EVENT_STALLED", entity_type: "wompi_event", entity_id: "wompi_stalled" })
     );
   });
 
   it("retries the operational alert on a later tick after the first send attempt fails", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    db.wompiEvents.push(stalledWompiEvent({
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    insertRow(db, "wompi_events", stalledWompiEvent({
       stalled_requeue_epoch_at: "2026-01-01T00:00:00.000Z"
     }));
     for (let i = 0; i < 3; i++) {
-      db.audits.push({ id: `audit_rq_${i}`, actor_type: "SYSTEM", actor_id: null, action: "WOMPI_EVENT_REQUEUED", entity_type: "wompi_event", entity_id: "wompi_stalled", summary: "", metadata_json: JSON.stringify({ stalledRequeueEpochAt: "2026-01-01T00:00:00.000Z" }), created_at: "2026-01-01T00:00:00.000Z" });
+      insertRow(db, "audit_logs", { id: `audit_rq_${i}`, actor_type: "SYSTEM", actor_id: null, action: "WOMPI_EVENT_REQUEUED", entity_type: "wompi_event", entity_id: "wompi_stalled", summary: "", metadata_json: JSON.stringify({ stalledRequeueEpochAt: "2026-01-01T00:00:00.000Z" }), created_at: "2026-01-01T00:00:00.000Z" });
     }
     const sentAlerts: Array<{ to: string; subject: string }> = [];
     let attempt = 0;
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queuedNoop(message) } as unknown as Queue<IssuanceMessage>,
@@ -964,17 +933,17 @@ describe("issuance dead-letter and stalled-event sweep", () => {
     // remains safe to retry on a later tick.
     await worker.scheduled({} as ScheduledEvent, scheduledEnv);
     expect(sentAlerts).toHaveLength(0);
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_FAILED:WOMPI_EVENT_STALLED", entity_type: "wompi_event", entity_id: "wompi_stalled" })
     );
-    expect(db.audits.filter((audit) => audit.action === "WOMPI_EVENT_STALLED")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "WOMPI_EVENT_STALLED")).toHaveLength(1);
 
     // Tick 2: email provider succeeds — the alert must be retried (not permanently
     // suppressed by the WOMPI_EVENT_STALLED audit from tick 1) and now sends.
     await worker.scheduled({} as ScheduledEvent, scheduledEnv);
     expect(sentAlerts).toHaveLength(1);
     expect(sentAlerts[0].to).toBe("owner@example.org");
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_SENT:WOMPI_EVENT_STALLED", entity_type: "wompi_event", entity_id: "wompi_stalled" })
     );
 
@@ -990,11 +959,11 @@ function queuedNoop(_message: IssuanceMessage): void {
 
 describe("scheduled cron dispatch", () => {
   it("routes the monthly retention cron to the retention export, not the 15-minute sweeps", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(stalledWompiEventFixture());
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", stalledWompiEventFixture());
     const queued: IssuanceMessage[] = [];
     const archive = new FakeArchiveBucket();
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>,
       ARCHIVE: archive as unknown as R2Bucket
     });
@@ -1003,17 +972,17 @@ describe("scheduled cron dispatch", () => {
 
     // Retention export ran (audited), and the 15-minute sweep logic (which
     // would have requeued the stalled Wompi event) did not run.
-    expect(db.audits.some((audit) => String(audit.action).startsWith("RETENTION_EXPORT_"))).toBe(true);
+    expect(storedRows(db, "audit_logs").some((audit) => String(audit.action).startsWith("RETENTION_EXPORT_"))).toBe(true);
     expect(queued).toHaveLength(0);
-    expect(db.audits.some((audit) => audit.action === "WOMPI_EVENT_REQUEUED")).toBe(false);
+    expect(storedRows(db, "audit_logs").some((audit) => audit.action === "WOMPI_EVENT_REQUEUED")).toBe(false);
   });
 
   it("routes the 15-minute cron to the existing sweeps, not the retention export", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(stalledWompiEventFixture());
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", stalledWompiEventFixture());
     const queued: IssuanceMessage[] = [];
     const archive = new FakeArchiveBucket();
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>,
       ARCHIVE: archive as unknown as R2Bucket
     });
@@ -1025,20 +994,20 @@ describe("scheduled cron dispatch", () => {
       issuanceAttemptId: expect.any(String)
     }]);
     expect(archive.putCalls).toHaveLength(0);
-    expect(db.audits.some((audit) => String(audit.action).startsWith("RETENTION_EXPORT_"))).toBe(false);
+    expect(storedRows(db, "audit_logs").some((audit) => String(audit.action).startsWith("RETENTION_EXPORT_"))).toBe(false);
   });
 
   it("isolates a retention export failure so it never throws out of scheduled()", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const archive = new FakeArchiveBucket();
     vi.spyOn(archive, "put").mockRejectedValue(new Error("R2 unavailable"));
-    const scheduledEnv = env(db, { ARCHIVE: archive as unknown as R2Bucket });
+    const scheduledEnv = env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket });
 
     await expect(
       worker.scheduled({ cron: "0 9 1 * *", scheduledTime: new Date("2026-07-01T09:00:00.000Z").getTime() } as ScheduledEvent, scheduledEnv)
     ).resolves.toBeUndefined();
 
-    expect(db.audits).toContainEqual(expect.objectContaining({ action: "RETENTION_EXPORT_FAILED" }));
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({ action: "RETENTION_EXPORT_FAILED" }));
   });
 });
 
@@ -1048,14 +1017,14 @@ describe("certificate expiry alerts (15-minute cron)", () => {
   });
 
   it("formats the expiry date in Spanish and counts days remaining in the alert copy", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const now = new Date("2026-07-01T09:15:00.000Z");
     // The countdown now reads the scheduled tick's time (passed to worker.scheduled
     // below), so the fixture is deterministic without pinning the wall clock.
     const expiresAt = new Date(now.getTime() + 10 * 24 * 60 * 60 * 1000); // 2026-07-11
     const sentAlerts: Array<{ to: string; subject: string; text: string }> = [];
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       MH_CERT_XML: certXmlWithExpiry(expiresAt),
@@ -1078,14 +1047,14 @@ describe("certificate expiry alerts (15-minute cron)", () => {
   });
 
   it("words an already-expired certificate as 'venció hace N días' instead of a negative countdown", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const now = new Date("2026-07-01T09:15:00.000Z");
     // The countdown now reads the scheduled tick's time (passed to worker.scheduled
     // below), so the fixture is deterministic without pinning the wall clock.
     const expiresAt = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000); // already expired 5 days ago
     const sentAlerts: Array<{ to: string; subject: string; text: string }> = [];
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       MH_CERT_XML: certXmlWithExpiry(expiresAt),
@@ -1107,14 +1076,14 @@ describe("certificate expiry alerts (15-minute cron)", () => {
   });
 
   it("sends a CERT_EXPIRING alert once per threshold crossed and never duplicates on repeated ticks", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const now = new Date("2026-07-01T09:15:00.000Z");
     // The countdown now reads the scheduled tick's time (passed to worker.scheduled
     // below), so the fixture is deterministic without pinning the wall clock.
     const expiresAt = new Date(now.getTime() + 10 * 24 * 60 * 60 * 1000); // 10 days out: crosses 30 and 14 thresholds, not 3
     const sentAlerts: Array<{ to: string; subject: string }> = [];
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       MH_CERT_XML: certXmlWithExpiry(expiresAt),
@@ -1132,24 +1101,24 @@ describe("certificate expiry alerts (15-minute cron)", () => {
     expect(sentAlerts).toHaveLength(2);
     expect(sentAlerts.every((alert) => alert.to === "owner@example.org")).toBe(true);
     const expiryIso = expiresAt.toISOString();
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_SENT:CERT_EXPIRING", entity_type: "credentials", entity_id: `${expiryIso}:30` })
     );
-    expect(db.audits).toContainEqual(
+    expect(storedRows(db, "audit_logs")).toContainEqual(
       expect.objectContaining({ action: "ALERT_SENT:CERT_EXPIRING", entity_type: "credentials", entity_id: `${expiryIso}:14` })
     );
-    expect(db.audits.filter((audit) => audit.action === "ALERT_SENT:CERT_EXPIRING")).toHaveLength(2);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "ALERT_SENT:CERT_EXPIRING")).toHaveLength(2);
   });
 
   it("does not alert when more than 30 days remain before expiry", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const now = new Date("2026-07-01T09:15:00.000Z");
     // The countdown now reads the scheduled tick's time (passed to worker.scheduled
     // below), so the fixture is deterministic without pinning the wall clock.
     const expiresAt = new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000);
     const sentAlerts: unknown[] = [];
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       MH_CERT_XML: certXmlWithExpiry(expiresAt),
@@ -1159,17 +1128,17 @@ describe("certificate expiry alerts (15-minute cron)", () => {
     await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: now.getTime() } as ScheduledEvent, scheduledEnv);
 
     expect(sentAlerts).toHaveLength(0);
-    expect(db.audits.some((audit) => audit.action === "ALERT_SENT:CERT_EXPIRING")).toBe(false);
+    expect(storedRows(db, "audit_logs").some((audit) => audit.action === "ALERT_SENT:CERT_EXPIRING")).toBe(false);
   });
 
   it("re-arms alerts for a renewed certificate because the dedupe key includes the expiry date", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
     const now = new Date("2026-07-01T09:15:00.000Z");
     // The countdown now reads the scheduled tick's time (passed to worker.scheduled
     // below), so the fixture is deterministic without pinning the wall clock.
     const oldExpiresAt = new Date(now.getTime() + 10 * 24 * 60 * 60 * 1000);
-    db.audits.push({
+    insertRow(db, "audit_logs", {
       id: "audit_prior_alert",
       actor_type: "SYSTEM",
       actor_id: null,
@@ -1182,7 +1151,7 @@ describe("certificate expiry alerts (15-minute cron)", () => {
     });
     const renewedExpiresAt = new Date(now.getTime() + 400 * 24 * 60 * 60 * 1000);
     const sentAlerts: unknown[] = [];
-    const scheduledEnv = env(db, {
+    const scheduledEnv = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "alerts@example.org",
       MH_CERT_XML: certXmlWithExpiry(renewedExpiresAt),
@@ -1195,19 +1164,19 @@ describe("certificate expiry alerts (15-minute cron)", () => {
     // assertion is that the stale dedupe audit for the old expiry date does
     // not suppress a future alert against the new expiry date.
     expect(sentAlerts).toHaveLength(0);
-    expect(db.audits.filter((audit) => audit.action === "ALERT_SENT:CERT_EXPIRING")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "ALERT_SENT:CERT_EXPIRING")).toHaveLength(1);
   });
 
   it("never throws when the certificate secret is absent, and sends no alert", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "alert_email", value: "owner@example.org" });
-    const scheduledEnv = env(db, { MOCK_EXTERNAL_SERVICES: "false", EMAIL_FROM: "alerts@example.org" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "alert_email", value: "owner@example.org" });
+    const scheduledEnv = env(sqliteD1(db), { MOCK_EXTERNAL_SERVICES: "false", EMAIL_FROM: "alerts@example.org" });
 
     await expect(
       worker.scheduled({ cron: "*/15 * * * *", scheduledTime: new Date("2026-07-01T09:15:00.000Z").getTime() } as ScheduledEvent, scheduledEnv)
     ).resolves.toBeUndefined();
 
-    expect(db.audits.some((audit) => audit.action === "ALERT_SENT:CERT_EXPIRING")).toBe(false);
+    expect(storedRows(db, "audit_logs").some((audit) => audit.action === "ALERT_SENT:CERT_EXPIRING")).toBe(false);
   });
 });
 
