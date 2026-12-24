@@ -1,11 +1,14 @@
 import { certificateExpiry } from "../domain/signer";
 import {
-  STRIPE_US_LEGAL_NAME_MAX_LENGTH,
-  STRIPE_US_MAILING_ADDRESS_LINE_MAX_LENGTH,
-  STRIPE_US_SIGNER_NAME_MAX_LENGTH,
-  STRIPE_US_SIGNER_TITLE_MAX_LENGTH,
-  STRIPE_US_WEBSITE_MAX_LENGTH
-} from "../../shared/stripeUsConfiguration";
+  checkUsEin,
+  checkUsLegalName,
+  checkUsMailingAddress,
+  checkUsPhone,
+  checkUsSignerName,
+  checkUsSignerTitle,
+  checkUsWebsite,
+  type UsOrganizationCheck
+} from "../domain/usOrganizationRules";
 import { getMhCertificateXml } from "../config";
 import type { Env } from "../types";
 import { deploymentEnvironmentPolicy } from "./environmentPolicy";
@@ -257,30 +260,16 @@ export function buildStripeCredentialSecretPatch(
   if (billingPortalConfigurationId && !hasPrefixedValue(billingPortalConfigurationId, "bpc_")) {
     throw new StripeCredentialValidationError("invalid_billing_portal_configuration");
   }
-  if (legalName && (legalName.length > STRIPE_US_LEGAL_NAME_MAX_LENGTH || /[\u0000-\u001f\u007f-\u009f]/u.test(legalName))) {
-    throw new StripeCredentialValidationError("invalid_legal_name");
-  }
-  if (ein && (!/^\d{2}-\d{7}$/.test(ein) || ein === "00-0000000")) {
-    throw new StripeCredentialValidationError("invalid_ein");
-  }
+  rejectInvalid(checkUsLegalName(legalName, { controlCharacters: "reject" }), "invalid_legal_name");
+  rejectInvalid(checkUsEin(ein), "invalid_ein");
   if (timeZone && !isIanaTimeZone(timeZone)) {
     throw new StripeCredentialValidationError("invalid_time_zone");
   }
-  if (organizationPhone && (organizationPhone.length < 7 || organizationPhone.length > 40 || hasControlCharacters(organizationPhone))) {
-    throw new StripeCredentialValidationError("invalid_us_phone");
-  }
-  if (organizationWebsite && !isSecureWebsite(organizationWebsite)) {
-    throw new StripeCredentialValidationError("invalid_us_website");
-  }
-  if (organizationMailingAddress && !isMailingAddress(organizationMailingAddress)) {
-    throw new StripeCredentialValidationError("invalid_us_mailing_address");
-  }
-  if (signerName && (signerName.length > STRIPE_US_SIGNER_NAME_MAX_LENGTH || hasControlCharacters(signerName))) {
-    throw new StripeCredentialValidationError("invalid_us_signer_name");
-  }
-  if (signerTitle && (signerTitle.length > STRIPE_US_SIGNER_TITLE_MAX_LENGTH || hasControlCharacters(signerTitle))) {
-    throw new StripeCredentialValidationError("invalid_us_signer_title");
-  }
+  rejectInvalid(checkUsPhone(organizationPhone), "invalid_us_phone");
+  rejectInvalid(checkUsWebsite(organizationWebsite), "invalid_us_website");
+  rejectInvalid(checkUsMailingAddress(organizationMailingAddress), "invalid_us_mailing_address");
+  rejectInvalid(checkUsSignerName(signerName), "invalid_us_signer_name");
+  rejectInvalid(checkUsSignerTitle(signerTitle), "invalid_us_signer_title");
 
   // Las credenciales de escritura nunca se precargan en el panel: en blanco
   // significa "no tocar" y cualquier valor enviado es una rotación real.
@@ -340,25 +329,12 @@ function putOrganizationValue(
   patch[name] = secret(name, value);
 }
 
-function hasControlCharacters(value: string): boolean {
-  return /[\u0000-\u001f\u007f-\u009f]/u.test(value);
-}
-
-function isSecureWebsite(value: string): boolean {
-  if (value.length > STRIPE_US_WEBSITE_MAX_LENGTH || hasControlCharacters(value)) return false;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" && !parsed.username && !parsed.password;
-  } catch {
-    return false;
+// Un valor ausente no es un error al guardar: putOrganizationValue decide si es
+// un "no tocar" o un intento de vaciar un campo configurado.
+function rejectInvalid(result: UsOrganizationCheck<unknown>, code: string): void {
+  if (!result.ok && result.reason === "invalid") {
+    throw new StripeCredentialValidationError(code);
   }
-}
-
-function isMailingAddress(value: string): boolean {
-  if (value.length > 600 || hasControlCharacters(value.replace(/\r?\n/gu, ""))) return false;
-  const lines = value.split(/\r?\n/gu).map((line) => line.trim()).filter(Boolean);
-  return lines.length >= 2 && lines.length <= 4
-    && lines.every((line) => line.length <= STRIPE_US_MAILING_ADDRESS_LINE_MAX_LENGTH);
 }
 
 export function buildStripeWebhookStagePatch(value: string): SecretPatch {
