@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { DocumentTable } from "../../src/client/documentsView";
+import type { DteDocument } from "../../src/client/types";
 
 const appSource =
   readFileSync(resolve(import.meta.dirname, "../../src/client/App.tsx"), "utf8") +
@@ -42,6 +46,22 @@ describe("ambiguous fiscal outcome visibility", () => {
     expect(appSource).toMatch(
       /onlyFailed\s*\?\s*documents\.length \+ preCdeFailureCount\s*:\s*\(counts\.FAILED/
     );
+  });
+
+  it.each([
+    ["its dispatch left no result", { fiscal_operation_claim_id: "fiscal_1" }, "Resultado por conciliar"],
+    ["a correction owns it", { fiscal_operation_claim_id: "fiscal_correction_1" }, "Corrección por conciliar"],
+    ["nothing holds it", { fiscal_operation_claim_id: null, fiscal_operation_kind: null }, null]
+  ] as const)("says in Fallos why a SIGNED CDE is listed when %s", (_why, claim, label) => {
+    const document = {
+      id: "doc_1", status: "SIGNED", codigo_generacion: "CODE", amount_cents: 100, created_at: "2026-06-01T12:00:00.000Z",
+      fiscal_operation_kind: "TRANSMISSION", ...claim
+    } as DteDocument;
+    const table = (showCorrectionAttention: boolean) =>
+      renderToStaticMarkup(createElement(DocumentTable, { documents: [document], showCorrectionAttention, onSelect: () => undefined }));
+
+    expect(table(true).match(/[^>]* por conciliar/g)).toEqual(label ? [label] : null);
+    expect(table(false)).not.toContain("por conciliar");
   });
 
   it("documents the three exact reconciliation outcomes and D1-compatible atomic execution", () => {

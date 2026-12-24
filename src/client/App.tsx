@@ -3635,6 +3635,16 @@ export function isCorrectionReconciliationDocument(
   );
 }
 
+// Only an old claim brings a SIGNED CDE to Fallos: MH may have it, and no result was stored.
+export function isTransmissionReconciliationDocument(
+  document: Pick<DteDocument, "status" | "fiscal_operation_claim_id" | "fiscal_operation_kind">
+): boolean {
+  return document.status === "SIGNED"
+    && Boolean(document.fiscal_operation_claim_id)
+    && document.fiscal_operation_kind === "TRANSMISSION"
+    && !isCorrectionReconciliationDocument(document);
+}
+
 function fiscalCorrectionTargetKey(target: FiscalCorrectionTarget): string {
   return `${target.kind}:${target.id}`;
 }

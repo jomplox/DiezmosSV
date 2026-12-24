@@ -21,6 +21,14 @@ export interface DteDocumentHost {
 }
 
 const POST_ACCEPT_FINALIZATION_STALE_MS = 15 * 60 * 1000;
+// A dispatch holds its claim for about three minutes at most (two sign-ins and a transmission,
+// 60 s each), and a correction's claim is recovered after 15. After an hour nothing is coming.
+export const OLD_TRANSMISSION_CLAIM_MS = 60 * 60 * 1000;
+// Binds the time before which a claim is old: oldTransmissionClaimCutoff().
+const OLD_TRANSMISSION_CLAIM = `dte_documents.fiscal_operation_claim_id IS NOT NULL
+          AND dte_documents.fiscal_operation_kind = 'TRANSMISSION'
+          AND dte_documents.fiscal_operation_claimed_at < ?`;
+const oldTransmissionClaimCutoff = () => new Date(Date.now() - OLD_TRANSMISSION_CLAIM_MS).toISOString();
 const POST_ACCEPT_FINALIZATION_CLAIMABLE_PREDICATE = `(
   post_accept_finalization_claim_id IS NULL
   OR (
@@ -356,7 +364,9 @@ export async function listDteDocuments(
                    'fiscal_correction_' || fiscal_corrections.id
           )
         )
+        OR (${OLD_TRANSMISSION_CLAIM})
       )`);
+    bindings.push(oldTransmissionClaimCutoff());
   } else if (params.status === "TRANSMISSION_PENDING") {
     // Estado VIRTUAL "En trámite": transmisión diferida = SIGNED + marcador. No es
     // un valor real de dte_documents.status (el CHECK no se pudo ampliar en D1);
@@ -890,6 +900,24 @@ export async function listDeferredTransmissionDocuments(
   return db
     .prepare("SELECT * FROM dte_documents WHERE status = ? AND transmission_deferred_at IS NOT NULL AND fiscal_operation_claim_id IS NULL ORDER BY created_at ASC LIMIT ?")
     .bind("SIGNED", Math.min(Math.max(Math.trunc(limit), 1), 500))
+    .all<DteDocumentRecord>()
+    .then((result) => result.results ?? []);
+}
+
+// CDEs whose dispatch to MH ended without a stored result: MH may have them, so the claim is
+// kept and nothing sends them again until a person settles it.
+export async function listOldTransmissionClaims(
+  db: D1Database,
+  environment: Ambiente,
+  limit = 100
+): Promise<DteDocumentRecord[]> {
+  return db
+    .prepare(
+      `SELECT * FROM dte_documents
+        WHERE ${OLD_TRANSMISSION_CLAIM} AND environment = ?
+        ORDER BY fiscal_operation_claimed_at ASC, id ASC LIMIT ?`
+    )
+    .bind(oldTransmissionClaimCutoff(), environment, limit)
     .all<DteDocumentRecord>()
     .then((result) => result.results ?? []);
 }

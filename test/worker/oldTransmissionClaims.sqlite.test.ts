@@ -48,10 +48,14 @@ describe("a CDE left claimed without a result", () => {
     expect(alerts(rig)).toEqual([]);
     expect(await fallos(rig)).toEqual([]);
 
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     age(rig, HOUR + 1);
     await tick(rig);
     expect(alerts(rig)).toEqual([{ to: OWNER, subject: `CDE sin resultado de Hacienda: ${numero_control}` }]);
     expect(alertText(rig)).toContain(codigo_generacion);
+    expect(vi.mocked(console.error)).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "operational_alert", alert_kind: "mh_result_pending" })
+    );
     expect(await fallos(rig)).toEqual(["doc_1"]);
 
     // It only tells a person: the claim is neither released nor used.

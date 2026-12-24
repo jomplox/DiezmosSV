@@ -4649,7 +4649,8 @@ function seedFailedCorrectionOwnedDocument(
     input.documentStatus === "PENDING" ? null : `signed-${suffix}`,
     `2026-07-18T12:${suffix}:00.000Z`,
     `fiscal_correction_${correctionId}`,
-    `2026-07-18T12:${suffix}:01.000Z`,
+    // A correction still at work took its claim just now; after an hour it would need attention too.
+    input.correctionStatus === "PROCESSING" ? new Date().toISOString() : `2026-07-18T12:${suffix}:01.000Z`,
     `2026-07-18T12:${suffix}:00.000Z`,
     `2026-07-18T12:${suffix}:01.000Z`
   );

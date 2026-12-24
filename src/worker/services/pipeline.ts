@@ -10,6 +10,7 @@ import {
   Repository,
   type FiscalCorrectionDocumentEvidence
 } from "../storage/repository";
+import { OLD_TRANSMISSION_CLAIM_MS } from "../storage/repository/dteDocuments";
 import type { DonationIntentRecord, DteDocumentRecord, Env, FiscalCorrectionRecord, WompiWebhook } from "../types";
 import { nowIso } from "../utils/dates";
 import { newId } from "../utils/ids";
@@ -34,6 +35,7 @@ import {
   sameFiscalContent
 } from "./fiscalCorrection";
 import type { FiscalReceptorCorrection } from "../../shared/fiscalCorrection";
+import { formatElSalvadorDateTime } from "../../shared/legalWindows";
 
 type IntentCorrelation =
   | { kind: "legacy" }
@@ -80,6 +82,7 @@ const MAX_WOMPI_EVENT_REQUEUES = 3;
 // Un CDE diferido que sigue sin transmitirse una hora después de emitido dispara
 // una alerta operativa MH_UNAVAILABLE (una sola vez por episodio diferido y canal).
 const DEFERRED_ALERT_AGE_MS = 60 * 60 * 1000;
+const OLD_CLAIM_ALERT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 const TERMINAL_FISCAL_CORRECTION_STATUSES = new Set([
   "ACCEPTED",
@@ -1482,6 +1485,25 @@ export class IssuancePipeline {
       entityId: overdue[0].id,
       incidentId: `${overdue[0].id}:${overdue[0].transmission_deferred_at ?? overdue[0].created_at}`
     });
+  }
+
+  // Tells a person about each CDE whose dispatch to MH left no stored result, once a day while
+  // it stands. It never releases the claim nor sends the CDE again: MH may already have it.
+  async alertOnOldTransmissionClaims(): Promise<void> {
+    const { allowedAmbiente } = deploymentEnvironmentPolicy(this.env);
+    if (!allowedAmbiente) return;
+    for (const record of await this.repo.listOldTransmissionClaims(allowedAmbiente)) {
+      const claimedAt = String(record.fiscal_operation_claimed_at);
+      const daysOld = Math.floor((Date.now() - Date.parse(claimedAt) - OLD_TRANSMISSION_CLAIM_MS) / OLD_CLAIM_ALERT_INTERVAL_MS);
+      await sendOperationalAlert(this.env, this.repo, {
+        kind: "MH_RESULT_PENDING",
+        title: `CDE sin resultado de Hacienda: ${record.numero_control}`,
+        detail: `El CDE ${record.numero_control} (código de generación ${record.codigo_generacion}) se empezó a enviar a Hacienda el ${formatElSalvadorDateTime(claimedAt)}, hora de El Salvador, y no tiene un resultado registrado. Hacienda pudo haberlo recibido, por eso el sistema no lo enviará de nuevo. El CDE aparece en Fallos. No lo reintente ni lo invalide: anote el código de generación y contacte a la persona que despliega la aplicación para conciliarlo con Hacienda.`,
+        entityType: "dte_document",
+        entityId: record.id,
+        incidentId: `${record.fiscal_operation_claim_id}:${daysOld}`
+      });
+    }
   }
 
   // Difiere la transmisión de un CDE ya firmado (forma normal). El donante recibe de

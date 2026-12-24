@@ -779,6 +779,11 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
     logWorkerError(env, "stalled_wompi_event_sweep_failed", error);
   }
   try {
+    await pipeline.alertOnOldTransmissionClaims();
+  } catch (error) {
+    logWorkerError(env, "old_transmission_claim_sweep_failed", error);
+  }
+  try {
     await pipeline.recoverStalledFiscalCorrections();
   } catch (error) {
     logWorkerError(env, "fiscal_correction_recovery_failed", error);
