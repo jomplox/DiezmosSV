@@ -23,7 +23,8 @@ describe("CDE rápido control numbers", () => {
   it.each([
     ["a bad DUI", { donorDocument: "1" }],
     ["a zero amount", { amount: "0" }],
-    ["an invalid amount", { amount: "abc" }]
+    ["an invalid amount", { amount: "abc" }],
+    ["an amount that rounds to zero", { amount: "0.004" }]
   ])("uses no control number when the request has %s", async (_case, invalid) => {
     const database = migratedDatabase();
     try {
