@@ -2,11 +2,14 @@ import type { Env } from "../types";
 import type { Repository } from "../storage/repository";
 import { brandingOrigin, loadEmailBranding } from "./branding";
 import { operationalAlertHtml } from "./emailHtml";
-import { classifyEmailDispatchError, EmailService } from "./email";
+import { classifyEmailDispatchError, EmailDispatchError, EmailService } from "./email";
 import { logOperationalAlert } from "./observability";
 import { isValidEmail } from "../../shared/email";
 
 export const ALERT_EMAIL_SETTING_KEY = "alert_email";
+// The mail binding takes no signal, and a send that never answers would hold every later sweep of
+// the scheduled job. Above the 15 seconds that the HTTP provider gets, so that one ends by itself.
+const ALERT_SEND_TIMEOUT_MS = 20_000;
 
 export interface OperationalAlert {
   kind: string;
@@ -125,7 +128,7 @@ async function dispatchTarget(
 
   let providerDispatchStarted = false;
   try {
-    await dispatch(async () => {
+    await dispatchWithinLimit(dispatch, async () => {
       const marked = await repo.markOperationalAlertDispatchStarted(
         claim.id,
         claim.claimToken
@@ -153,6 +156,35 @@ async function dispatchTarget(
       // dispatch marker prevents a duplicate alert if finalization also failed.
     }
     return { channel, executed: true, status: "FAILED" };
+  }
+}
+
+// Counts from the moment the dispatch is marked, so an alert that is given up on always has an
+// unknown outcome: the provider may have it, and it is not sent again.
+async function dispatchWithinLimit(
+  dispatch: (beforeProviderDispatch: () => Promise<void>) => Promise<void>,
+  beforeProviderDispatch: () => Promise<void>
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let giveUp: () => void;
+  const limit = new Promise<never>((_resolve, reject) => {
+    giveUp = () => reject(new EmailDispatchError(
+      "El proveedor de correo no respondió a tiempo.",
+      "EMAIL_SEND_TIMEOUT",
+      "UNKNOWN",
+      false
+    ));
+  });
+  try {
+    await Promise.race([
+      dispatch(async () => {
+        await beforeProviderDispatch();
+        timer = setTimeout(giveUp, ALERT_SEND_TIMEOUT_MS);
+      }),
+      limit
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
