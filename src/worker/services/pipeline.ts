@@ -56,6 +56,8 @@ class PostAcceptFinalizationOwnershipError extends Error {
   }
 }
 
+class TransitorioSupersededError extends Error {}
+
 const WOMPI_INTENT_QUARANTINED_MESSAGE =
   "El evento Wompi está en cuarentena porque no coincide con una intención lista.";
 const WOMPI_INVALID_DONOR_DUI_MESSAGE =
@@ -1492,7 +1494,7 @@ export class IssuancePipeline {
   // Difiere la transmisión de un CDE ya firmado (forma normal). El donante recibe de
   // inmediato el comprobante TRANSITORIO — pdf.ts imprime "TRANSITORIO" como sello
   // cuando sello_recibido es null — y el cron reintenta la transmisión.
-  private async deferTransmission(documentId: string, claimId: string, reason: string): Promise<DteDocumentRecord> {
+  async deferTransmission(documentId: string, claimId: string, reason: string): Promise<DteDocumentRecord> {
     const deferred = await this.repo.markDocumentTransmissionDeferred(documentId, claimId, reason);
     const updated = await this.repo.getDteDocument(documentId);
     if (!updated) {
@@ -1777,12 +1779,24 @@ export class IssuancePipeline {
           if (!marked) {
             throw new Error("La reserva de correo perdió propiedad antes del envío");
           }
+          if (emailType === "dteReceiptTransitorio") {
+            // The scheduled job may have finished the CDE while this e-mail was being
+            // prepared; "en trámite" must not reach the donor after the final receipt.
+            const current = await this.repo.getDteDocument(record.id);
+            if (current?.status !== "SIGNED" || !current.transmission_deferred_at) {
+              throw new TransitorioSupersededError();
+            }
+          }
           providerDispatchStarted = true;
         }
       );
     } catch (error) {
       if (error instanceof PostAcceptFinalizationOwnershipError) {
         throw error;
+      }
+      if (error instanceof TransitorioSupersededError) {
+        await this.repo.discardUnsentEmailDelivery(deliveryClaim.id, deliveryClaim.claimToken);
+        return true;
       }
       const failure = classifyEmailDispatchError(error, providerDispatchStarted);
       await this.repo.finalizeEmailDeliveryClaim(deliveryClaim.id, deliveryClaim.claimToken, {

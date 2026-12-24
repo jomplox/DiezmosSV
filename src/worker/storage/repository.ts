@@ -147,6 +147,7 @@ import {
   claimManualEmailDelivery as claimManualEmailDeliveryRepository,
   claimOperationalAlertDelivery as claimOperationalAlertDeliveryRepository,
   finalizeEmailDeliveryClaim as finalizeEmailDeliveryClaimRepository,
+  discardUnsentEmailDelivery as discardUnsentEmailDeliveryRepository,
   finalizeOperationalAlertDelivery as finalizeOperationalAlertDeliveryRepository,
   getLatestReceiptEmailDelivery as getLatestReceiptEmailDeliveryRepository,
   markEmailDeliveryDispatchStarted as markEmailDeliveryDispatchStartedRepository,
@@ -1674,6 +1675,10 @@ export class Repository {
 
   async markEmailDeliveryDispatchStarted(id: string, claimToken: string): Promise<boolean> {
     return markEmailDeliveryDispatchStartedRepository(this.db, id, claimToken);
+  }
+
+  async discardUnsentEmailDelivery(id: string, claimToken: string): Promise<void> {
+    return discardUnsentEmailDeliveryRepository(this.db, id, claimToken);
   }
 
   // Finalize the exact PENDING row won above. This deliberately updates instead of
