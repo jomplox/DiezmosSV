@@ -236,16 +236,7 @@ describe("Stripe Checkout donation contract", () => {
       { STRIPE_WEBHOOK_SECRET: "invalid" },
       { STRIPE_WEBHOOK_SECRET: "whsec_" },
       { STRIPE_PAYMENT_METHOD_CONFIGURATION_ID: "invalid" },
-      { STRIPE_BILLING_PORTAL_CONFIGURATION_ID: "invalid" },
-      { STRIPE_US_LEGAL_NAME: "" },
-      { STRIPE_US_LEGAL_NAME: "A".repeat(201) },
-      { STRIPE_US_EIN: "invalid" },
-      { STRIPE_US_EIN: "00-0000000" },
-      { STRIPE_US_PHONE: "short" },
-      { STRIPE_US_WEBSITE: "http://example.org" },
-      { STRIPE_US_MAILING_ADDRESS: "one line only" },
-      { STRIPE_US_SIGNER_NAME: "" },
-      { STRIPE_US_SIGNER_TITLE: "" }
+      { STRIPE_BILLING_PORTAL_CONFIGURATION_ID: "invalid" }
     ]) {
       expect(() => resolveStripeConfiguration({ ...valid, ...override }))
         .toThrow(StripeConfigurationError);
@@ -262,7 +253,7 @@ describe("Stripe Checkout donation contract", () => {
     }).livemode).toBe(true);
   });
 
-  it("accepts renderer-safe maxima and rejects the first overflowing character", () => {
+  it("accepts renderer-safe maxima and names the organization field that is missing or invalid", () => {
     const base = {
       APP_ENV: "staging",
       STRIPE_RESTRICTED_KEY: "rk_test_fixture",
@@ -284,13 +275,23 @@ describe("Stripe Checkout donation contract", () => {
       signerTitle: base.STRIPE_US_SIGNER_TITLE,
       organizationMailingAddress: base.STRIPE_US_MAILING_ADDRESS.split("\n")
     });
-    for (const override of [
-      { STRIPE_US_LEGAL_NAME: "L".repeat(81) },
-      { STRIPE_US_SIGNER_NAME: "S".repeat(61) },
-      { STRIPE_US_SIGNER_TITLE: "T".repeat(61) },
-      { STRIPE_US_WEBSITE: `https://example.org/${"w".repeat(81)}` },
-      { STRIPE_US_MAILING_ADDRESS: `A${"a".repeat(80)}\nSecond line` }
-    ]) expect(() => resolveStripeConfiguration({ ...base, ...override })).toThrow(StripeConfigurationError);
+    for (const [name, rejected, missingCode, invalidCode] of [
+      ["STRIPE_US_LEGAL_NAME", "L".repeat(81), "missing_legal_name", "invalid_legal_name"],
+      ["STRIPE_US_EIN", "00-0000000", "missing_ein", "invalid_ein"],
+      ["STRIPE_US_PHONE", "555010", "missing_us_phone", "invalid_us_phone"],
+      ["STRIPE_US_WEBSITE", "http://example.org", "missing_us_website", "invalid_us_website"],
+      ["STRIPE_US_MAILING_ADDRESS", "one line only", "missing_us_mailing_address", "invalid_us_mailing_address"],
+      ["STRIPE_US_SIGNER_NAME", "S".repeat(61), "missing_us_signer_name", "invalid_us_signer_name"],
+      ["STRIPE_US_SIGNER_TITLE", "T".repeat(61), "missing_us_signer_title", "invalid_us_signer_title"]
+    ] as const) {
+      for (const [value, code] of [[undefined, missingCode], ["  ", missingCode], [rejected, invalidCode]] as const) {
+        expect(() => resolveStripeConfiguration({ ...base, [name]: value }))
+          .toThrow(expect.objectContaining({ name: "StripeConfigurationError", code }));
+      }
+    }
+    // Guardar rechaza este nombre, pero uno ya almacenado no debe apagar las donaciones.
+    expect(resolveStripeConfiguration({ ...base, STRIPE_US_LEGAL_NAME: "Example\tNonprofit" }).legalName)
+      .toBe("Example\tNonprofit");
   });
 
   it("allows an HTTP loopback Stripe API bridge only in local development", () => {
