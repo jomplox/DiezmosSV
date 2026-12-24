@@ -904,21 +904,50 @@ export async function listDeferredTransmissionDocuments(
     .then((result) => result.results ?? []);
 }
 
-// CDEs whose dispatch to MH ended without a stored result: MH may have them, so the claim is
-// kept and nothing sends them again until a person settles it.
+export type OldTransmissionClaim = DteDocumentRecord & {
+  /** The fiscal correction that holds the claim, if one does. */
+  correction_id: string | null;
+  /** When that correction began to send the CDE to MH; null if it never did. */
+  correction_dispatch_started_at: string | null;
+};
+
+// CDEs held by a claim for so long that a person must settle it: MH may have them, except those
+// of a correction that never began to send. The least recently alerted come first, so that each
+// gets its turn when there are more than `limit`. The `+` keeps SQLite on the claims index: by
+// ambiente it would read every CDE.
 export async function listOldTransmissionClaims(
   db: D1Database,
   environment: Ambiente,
   limit = 100
-): Promise<DteDocumentRecord[]> {
+): Promise<OldTransmissionClaim[]> {
   return db
     .prepare(
-      `SELECT * FROM dte_documents
-        WHERE ${OLD_TRANSMISSION_CLAIM} AND environment = ?
-        ORDER BY fiscal_operation_claimed_at ASC, id ASC LIMIT ?`
+      `SELECT dte_documents.*,
+              correction.id AS correction_id,
+              correction.mh_dispatch_started_at AS correction_dispatch_started_at
+         FROM dte_documents
+         LEFT JOIN fiscal_corrections AS correction
+           ON (
+                correction.target_kind = 'DTE_DOCUMENT'
+                AND correction.document_id = dte_documents.id
+                AND correction.fiscal_claim_id = dte_documents.fiscal_operation_claim_id
+              )
+           OR (
+                correction.target_kind = 'WOMPI_EVENT'
+                AND correction.wompi_event_id = dte_documents.wompi_event_id
+                AND 'fiscal_correction_' || correction.id = dte_documents.fiscal_operation_claim_id
+              )
+        WHERE ${OLD_TRANSMISSION_CLAIM} AND +dte_documents.environment = ?
+        ORDER BY (
+                   SELECT MAX(created_at) FROM audit_logs
+                    WHERE action IN ('ALERT_SENT:MH_RESULT_PENDING', 'ALERT_FAILED:MH_RESULT_PENDING')
+                      AND entity_id = dte_documents.id
+                 ) ASC,
+                 dte_documents.fiscal_operation_claimed_at ASC, dte_documents.id ASC
+        LIMIT ?`
     )
     .bind(oldTransmissionClaimCutoff(), environment, limit)
-    .all<DteDocumentRecord>()
+    .all<OldTransmissionClaim>()
     .then((result) => result.results ?? []);
 }
 

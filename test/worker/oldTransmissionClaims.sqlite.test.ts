@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatElSalvadorDateTime } from "../../src/shared/legalWindows";
 import worker from "../../src/worker/index";
 import type { DteDocumentRecord, Env } from "../../src/worker/types";
+import { makeIntent } from "./fixtures";
 import { buildRig, STATEMENTS, type Caller, type Rig } from "./support/mhDispatchRig";
 import { insertRow, storedRows } from "./support/rows";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -104,6 +106,101 @@ describe("a CDE left claimed without a result", () => {
   });
 });
 
+describe("the alert says only what is known of the claim", () => {
+  it("nothing was sent: a Wompi correction whose mark could not be stored", async () => {
+    await expectUnsentAlert(await stuckRig("Wompi correction", (rig) => rig.d1.failOn(STATEMENTS.markCorrectionDispatch)));
+  });
+
+  it("nothing was sent: a CDE correction that still waits in the queue", async () => {
+    const rig = await buildRig("CDE correction");
+    insertRow(rig.database, "app_settings", { key: "alert_email", value: OWNER });
+    await expectUnsentAlert(rig);
+  });
+
+  it.each(["CDE correction", "Wompi correction"] as const)("a %s was sent: it dates the dispatch, not the claim", async (caller) => {
+    const rig = await stuckRig(caller, connectionDrops);
+    const [{ mh_dispatch_started_at: sentAt }] = storedRows(rig.database, "fiscal_corrections");
+    age(rig, 3 * DAY);
+    await tick(rig);
+    expect(alerts(rig)[0].subject).toMatch(/^CDE sin resultado de Hacienda: /);
+    expect(alertText(rig)).toContain(`se empezó a enviar a Hacienda el ${formatElSalvadorDateTime(sentAt)}`);
+  });
+
+  async function expectUnsentAlert(rig: Rig) {
+    expect(rig.document().fiscal_operation_claim_id).toBeTruthy();
+    age(rig, HOUR + 1);
+    await tick(rig);
+    expect(rig.transmitted).toEqual([]);
+    expect(alerts(rig)).toEqual([{ to: OWNER, subject: `Corrección de CDE sin enviar a Hacienda: ${rig.document().numero_control}` }]);
+    expect(alertText(rig)).toContain("todavía no se ha enviado a Hacienda");
+    expect(alertText(rig)).not.toMatch(/se empezó a enviar|pudo haberlo recibido/);
+  }
+});
+
+describe("the alert comes last in the scheduled job", () => {
+  it.each<[string, (rig: Rig) => void]>([
+    ["never gets an answer from the mail provider", (rig) => mailProvider(rig).mockImplementation(
+      (message) => isClaimAlert(message as { subject: string }) ? new Promise(() => undefined) : Promise.resolve({ messageId: "provider-message" })
+    )],
+    ["cannot read the claims", (rig) => rig.d1.failOn("fiscal_operation_claimed_at < ?")]
+  ])("so one that %s stops no other work", async (_name, arrange) => {
+    const rig = await stuckRig("operator retry", connectionDrops);
+    age(rig, HOUR + 1);
+    insertRow(rig.database, "donation_intents", makeIntent({ id: "intent_expiring", expires_at: "2020-01-01T00:00:00.000Z" }));
+    // The certificate check is the job's last other piece of work, and says so by e-mail.
+    rig.runtime.MH_CERT_XML = String(rig.runtime.MH_CERT_XML).replace("<activo>", `<validity><notAfter>${new Date(Date.now() + 5 * DAY * 60_000).toISOString()}</notAfter></validity><activo>`);
+    arrange(rig);
+
+    void tick(rig);
+    await vi.waitFor(() => {
+      expect(storedRows(rig.database, "donation_intents")).toMatchObject([{ status: "EXPIRED" }]);
+      expect(storedRows(rig.database, "audit_logs").map(({ action }) => action)).toContain("ALERT_SENT:CERT_EXPIRING");
+    });
+  });
+});
+
+describe("more old claims than one run can name", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("gives each its turn, the newest included, every day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-01T12:00:00.000Z") });
+    const rig = await stuckRig("operator retry", connectionDrops);
+    age(rig, 5 * DAY);
+    const first = rig.document();
+    for (let number = 2; number <= 130; number += 1) {
+      insertRow(rig.database, "dte_documents", {
+        ...first,
+        id: `doc_${number}`,
+        codigo_generacion: `CODE-${number}`,
+        numero_control: `CONTROL-${number}`,
+        fiscal_operation_claim_id: `fiscal_${number}`,
+        fiscal_operation_claimed_at: new Date(Date.now() - (5 * DAY - number * 50) * 60_000).toISOString()
+      });
+    }
+
+    for (let day = 1; day <= 3; day += 1) {
+      for (let run = 1; run <= 2; run += 1) {
+        await tick(rig);
+        vi.advanceTimersByTime(15 * 60_000);
+      }
+      const times = new Map<string, number>();
+      for (const { subject } of alerts(rig)) times.set(subject, (times.get(subject) ?? 0) + 1);
+      expect([...times.values()]).toEqual(Array(130).fill(day));
+      vi.advanceTimersByTime(23.5 * 60 * 60_000);
+    }
+  });
+
+  it("finds them through the claims index", async () => {
+    const rig = await stuckRig("operator retry", connectionDrops);
+    await tick(rig);
+    const { sql, args } = rig.d1.statements.find((statement) => statement.sql.includes("fiscal_operation_claimed_at < ?"))!;
+    const plan = rig.database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args as never[]).map(({ detail }) => String(detail));
+    expect(plan).toContainEqual(expect.stringMatching(/^SEARCH dte_documents USING INDEX idx_dte_documents_fiscal_claims\b/));
+    expect(plan).toContainEqual(expect.stringMatching(/^SEARCH audit_logs USING COVERING INDEX idx_audit_logs_action_entity\b/));
+    expect(plan.filter((step) => step.startsWith("SCAN"))).toEqual([]);
+  });
+});
+
 it.each<[string, Partial<DteDocumentRecord>]>([
   ["an invalidation's claim", { status: "ACCEPTED", fiscal_operation_kind: "INVALIDATION" }],
   ["a CDE of the other ambiente", { environment: "01" }]
@@ -130,10 +227,14 @@ const age = (rig: Rig, minutes: number) =>
 
 const tick = (rig: Rig) => rig.run["scheduled job"]();
 
+const mailProvider = (rig: Rig) => vi.mocked((rig.runtime.EMAIL as NonNullable<Env["EMAIL"]>).send);
+
+const isClaimAlert = ({ subject }: { subject: string }) => /^(CDE sin resultado|Corrección de CDE sin enviar)/.test(subject);
+
 const mailed = (rig: Rig) =>
-  vi.mocked((rig.runtime.EMAIL as NonNullable<Env["EMAIL"]>).send).mock.calls
+  mailProvider(rig).mock.calls
     .map(([message]) => message as unknown as { to: string; subject: string; text: string })
-    .filter(({ subject }) => subject.startsWith("CDE sin resultado"));
+    .filter(isClaimAlert);
 
 const alerts = (rig: Rig) => mailed(rig).map(({ to, subject }) => ({ to, subject }));
 const alertText = (rig: Rig) => mailed(rig)[0].text;

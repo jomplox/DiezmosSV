@@ -265,7 +265,8 @@ import {
   updateDocumentDonorEmail as updateDocumentDonorEmailRepository,
   updateDocumentSigned as updateDocumentSignedRepository,
   type DteDocumentHost,
-  type DteDocumentListPage
+  type DteDocumentListPage,
+  type OldTransmissionClaim
 } from "./repository/dteDocuments";
 
 import {
@@ -1479,7 +1480,7 @@ export class Repository {
     return listDeferredTransmissionDocumentsRepository(this.db, limit);
   }
 
-  async listOldTransmissionClaims(environment: Ambiente): Promise<DteDocumentRecord[]> {
+  async listOldTransmissionClaims(environment: Ambiente): Promise<OldTransmissionClaim[]> {
     return listOldTransmissionClaimsRepository(this.db, environment);
   }
 

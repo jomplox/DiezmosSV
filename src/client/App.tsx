@@ -2951,8 +2951,9 @@ export function isRetryableDocument(document: Pick<DteDocument, "status" | "tran
 export function isCorrectionReconciliationDocument(
   document: Pick<DteDocument, "status" | "fiscal_operation_claim_id">
 ): boolean {
-  const isCorrectionOwned =
-    document.fiscal_operation_claim_id?.startsWith("fiscal_correction_") === true;
+  // The correction of a payment, or of a rejected CDE. Neither says whether it was sent to MH.
+  const isCorrectionOwned = ["fiscal_correction_", "fiscal_claim_"]
+    .some((prefix) => document.fiscal_operation_claim_id?.startsWith(prefix));
   return isCorrectionOwned && (
     document.status === "PENDING"
     || document.status === "SIGNED"
@@ -2960,7 +2961,8 @@ export function isCorrectionReconciliationDocument(
   );
 }
 
-// Only an old claim brings a SIGNED CDE to Fallos: MH may have it, and no result was stored.
+// Only an old claim brings a SIGNED CDE to Fallos. This one is of an ordinary dispatch, taken just
+// before the CDE is sent: MH may have it, and no result was stored.
 export function isTransmissionReconciliationDocument(
   document: Pick<DteDocument, "status" | "fiscal_operation_claim_id" | "fiscal_operation_kind">
 ): boolean {

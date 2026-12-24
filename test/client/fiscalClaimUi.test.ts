@@ -50,7 +50,8 @@ describe("ambiguous fiscal outcome visibility", () => {
 
   it.each([
     ["its dispatch left no result", { fiscal_operation_claim_id: "fiscal_1" }, "Resultado por conciliar"],
-    ["a correction owns it", { fiscal_operation_claim_id: "fiscal_correction_1" }, "Corrección por conciliar"],
+    ["the correction of a payment owns it", { fiscal_operation_claim_id: "fiscal_correction_1" }, "Corrección por conciliar"],
+    ["the correction of a rejected CDE owns it", { fiscal_operation_claim_id: "fiscal_claim_1" }, "Corrección por conciliar"],
     ["nothing holds it", { fiscal_operation_claim_id: null, fiscal_operation_kind: null }, null]
   ] as const)("says in Fallos why a SIGNED CDE is listed when %s", (_why, claim, label) => {
     const document = {

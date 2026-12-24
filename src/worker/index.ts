@@ -779,11 +779,6 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
     logWorkerError(env, "stalled_wompi_event_sweep_failed", error);
   }
   try {
-    await pipeline.alertOnOldTransmissionClaims();
-  } catch (error) {
-    logWorkerError(env, "transmission_claim_alert_sweep_failed", error);
-  }
-  try {
     await pipeline.recoverStalledFiscalCorrections();
   } catch (error) {
     logWorkerError(env, "fiscal_correction_recovery_failed", error);
@@ -827,6 +822,12 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
     await checkCertificateExpiry(env, new Repository(env.DB), event.scheduledTime ?? Date.now());
   } catch (error) {
     logWorkerError(env, "certificate_expiry_check_failed", error);
+  }
+  // Last: it sends one e-mail per CDE, and a mail provider that never answers holds up what follows.
+  try {
+    await pipeline.alertOnOldTransmissionClaims();
+  } catch (error) {
+    logWorkerError(env, "transmission_claim_alert_sweep_failed", error);
   }
 }
 
