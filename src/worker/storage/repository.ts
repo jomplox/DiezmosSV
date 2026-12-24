@@ -152,6 +152,7 @@ import {
   discardUnsentEmailDelivery as discardUnsentEmailDeliveryRepository,
   finalizeOperationalAlertDelivery as finalizeOperationalAlertDeliveryRepository,
   getLatestReceiptEmailDelivery as getLatestReceiptEmailDeliveryRepository,
+  listOwedInvalidationNotices as listOwedInvalidationNoticesRepository,
   markEmailDeliveryDispatchStarted as markEmailDeliveryDispatchStartedRepository,
   markOperationalAlertDispatchStarted as markOperationalAlertDispatchStartedRepository,
   recordEmailDelivery as recordEmailDeliveryRepository,
@@ -1452,7 +1453,7 @@ export class Repository {
     acceptedAt: string | null;
     actorId: string;
     raw: unknown;
-  }): Promise<boolean> {
+  }): ReturnType<typeof completeDocumentInvalidationRepository> {
     return completeDocumentInvalidationRepository(this.db, input);
   }
 
@@ -1669,6 +1670,10 @@ export class Repository {
     resendRequestId: string;
   }): Promise<ManualEmailDeliveryClaim> {
     return claimManualEmailDeliveryRepository(this.db, input);
+  }
+
+  async listOwedInvalidationNotices(): ReturnType<typeof listOwedInvalidationNoticesRepository> {
+    return listOwedInvalidationNoticesRepository(this.db);
   }
 
   async markEmailDeliveryDispatchStarted(id: string, claimToken: string): Promise<boolean> {

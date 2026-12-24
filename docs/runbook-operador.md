@@ -302,7 +302,9 @@ o una operación que se deja sin efecto). Reglas importantes:
 - Hay una **ventana legal**: hasta el **décimo día hábil del mes siguiente** al sello. El
   panel muestra el tiempo restante y bloquea el botón cuando la ventana cierra.
 - Cuando Hacienda acepta la invalidación, **el donante recibe automáticamente un aviso por
-  correo**.
+  correo**. Si el correo no sale, el sistema lo reintenta durante 24 horas: no lo envíe por
+  su cuenta. Si el resultado queda en duda o el plazo se agota, llega la alerta **Aviso de
+  invalidación pendiente de revisión**, y solo entonces le toca a una persona.
 
 Para invalidar: seleccione el CDE, pulse **Invalidar** y, en la ventana **Confirmar
 invalidación**, elija el **Tipo de invalidación**:
@@ -328,6 +330,7 @@ recibirá automáticamente avisos cuando algo necesite atención:
 | **Mensaje de emisión agotó reintentos** | El caso agotó sus intentos automáticos. Si corresponde a un evento o pago de Wompi sin documento, abra **Fallos → CDE NO CREADO**, revise el error exacto guardado (sin datos sensibles) y pulse **Reintentar creación**. Si corresponde a un CDE avanzado o ya existente, abra ese CDE fallido en **Fallos** y revise el error del documento. En ambos casos, si el mismo error de validación se repite, contacte a soporte en vez de seguir reintentando. |
 | **Evento Wompi sin procesar** | Un pago de Wompi quedó estancado; el sistema intenta recuperarlo, pero conviene revisarlo. |
 | **Certificado del firmador por vencer** | El certificado de firma de Hacienda está por vencer (avisos a 30, 14 y 3 días). Coordine su renovación con soporte técnico. |
+| **Aviso de invalidación pendiente de revisión** | Hacienda aceptó la invalidación, pero el aviso al donante no pudo enviarse o no se sabe si llegó. El correo dice qué hacer. |
 
 Para configurar o cambiar esa dirección (rol Propietario): vaya a **Configuración → Correo**,
 escriba el correo en **Correo para avisos operativos** y pulse **Guardar correo de alertas**.

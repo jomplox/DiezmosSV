@@ -3153,7 +3153,7 @@ describe("fiscal repository SQL on SQLite", () => {
       acceptedAt: "2026-07-01T15:00:00.000Z",
       actorId: "user_operator",
       raw: { estado: "PROCESADO" }
-    })).toBe(true);
+    })).toEqual({ notice: null });
 
     expect(database.prepare(
       `SELECT status, fiscal_operation_claim_id, fiscal_operation_kind,

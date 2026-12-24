@@ -69,6 +69,6 @@ Never clear a definitive result merely to retry. Implement a reviewed incident b
 - Require that exact event to belong to the document, have `event_type = 'INVALIDACION'`, and still be `SIGNED`.
 - For acceptance, atomically set that event to `ACCEPTED` with its MH evidence, set the document to `INVALIDATED`, clear all four claim columns, and insert `DTE_INVALIDATED` audit evidence.
 - For explicit rejection, atomically set that event to `REJECTED` with its MH evidence, keep the document `ACCEPTED`, clear all four claim columns, and insert `DTE_INVALIDATION_REJECTED` audit evidence.
-- After accepted invalidation, send the invalidation notice exactly once through a reviewed incident action and record its delivery/audit evidence. A rejected invalidation sends no invalidation notice.
+- After accepted invalidation, send the invalidation notice exactly once through a reviewed incident action and record its delivery/audit evidence. The scheduled job never sends this one: it only settles notices the Worker itself saved, with a claim token, when MH answered it directly. Record the delivery as a `SENT` `email_deliveries` row with `email_type = 'dteInvalidation'` and no claim token. A rejected invalidation sends no invalidation notice.
 
 For every definitive path, verify the exact document/event terminal state, claim fields, audit, intent (when applicable), and email evidence before restoring normal operations. Never use a latest-event query, partial direct edit, or bulk claim clear.

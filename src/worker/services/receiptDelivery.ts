@@ -20,6 +20,7 @@ export type ReceiptDelivery =
 
 /**
  * Sends a CDE's receipt under a delivery claim the caller has won, and settles that claim.
+ * `notice` sends that notice about the CDE in place of its receipt.
  *
  * `beforeDispatch` is the caller's last word before the provider. What it throws reaches the
  * caller as thrown and leaves the claim pending and unmarked, so a later run can take it over.
@@ -30,24 +31,26 @@ export type ReceiptDelivery =
 export async function deliverReceipt(
   env: Env,
   repo: Repository,
-  { document, toEmail, claim, beforeDispatch }: {
+  { document, toEmail, claim, notice, beforeDispatch }: {
     document: DteDocumentRecord;
     toEmail: string;
     claim: { id: string; claimToken: string; idempotencyKey: string };
+    notice?: "dteInvalidation";
     beforeDispatch?: () => Promise<void>;
   }
 ): Promise<ReceiptDelivery> {
-  const emailType = receiptEmailType(document);
+  const emailType = notice ?? receiptEmailType(document);
   let stage: "preparing" | "checking" | "superseded" | "dispatched" = "preparing";
   let response: EmailDeliveryResult;
   try {
-    const templates = campaignEmailTemplates(
-      env,
-      (await repo.getCompletedIntentForDocument(document.id))?.gift_purpose,
-      parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
-    );
+    let templates = parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
+    if (!notice) {
+      const intent = await repo.getCompletedIntentForDocument(document.id);
+      templates = campaignEmailTemplates(env, intent?.gift_purpose, templates);
+    }
     const branding = await loadEmailBranding(repo, env);
-    response = await new EmailService(env, templates, branding).sendReceipt(
+    const email = new EmailService(env, templates, branding);
+    response = await email[notice ? "sendInvalidationNotice" : "sendReceipt"](
       document,
       toEmail,
       claim.idempotencyKey,

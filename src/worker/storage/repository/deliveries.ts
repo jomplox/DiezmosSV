@@ -44,7 +44,7 @@ export type OperationalAlertDeliveryClaim =
       outcomeClass: EmailDeliveryOutcomeClass | null;
     };
 
-async function emailDeliveryIdempotencyKey(
+export async function emailDeliveryIdempotencyKey(
   documentId: string,
   emailType: string,
   documentStatusAtSend: string
@@ -532,6 +532,51 @@ export async function claimManualEmailDelivery(
     attemptNo,
     outcomeClass: existing.outcome_class
   };
+}
+
+/**
+ * Invalidation notices the scheduled job must settle, oldest first: never started, proven not
+ * sent, or started with no result recorded. A notice without a claim token is older than the
+ * job and is not its business; one that is on record as sent, by anyone, is done.
+ */
+export async function listOwedInvalidationNotices(
+  db: D1Database
+): Promise<Array<{
+  id: string;
+  document_id: string;
+  status: "PENDING" | "FAILED";
+  claim_token: string;
+  provider_dispatch_started_at: string | null;
+  created_at: string;
+}>> {
+  const rows = await db
+    .prepare(
+      `SELECT id, document_id, status, claim_token, provider_dispatch_started_at, created_at
+         FROM email_deliveries AS owed
+        WHERE email_type = 'dteInvalidation'
+          AND claim_token IS NOT NULL
+          AND (
+            (status = 'PENDING' AND claim_attempted_at < ?)
+            OR (status = 'FAILED' AND retry_safe = 1)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM email_deliveries AS sent
+             WHERE sent.document_id = owed.document_id
+               AND sent.email_type = 'dteInvalidation' AND sent.status = 'SENT'
+          )
+        ORDER BY created_at, id
+        LIMIT 25`
+    )
+    .bind(new Date(Date.now() - EMAIL_DELIVERY_CLAIM_LEASE_MS).toISOString())
+    .all<{
+      id: string;
+      document_id: string;
+      status: "PENDING" | "FAILED";
+      claim_token: string;
+      provider_dispatch_started_at: string | null;
+      created_at: string;
+    }>();
+  return rows.results ?? [];
 }
 
 export async function markEmailDeliveryDispatchStarted(
