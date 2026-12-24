@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { indexDteDocument } from "../../../src/worker/storage/repository/dteDocuments";
 import type { DteDocumentRecord } from "../../../src/worker/types";
+import { sqliteD1 } from "./sqliteD1";
 
 // For a test that states exact rows: ids it asserts on, or a state the Worker leaves behind
 // only after a crash, or that an older version wrote. `seed.ts` covers the ordinary ones.
@@ -39,6 +41,14 @@ export function insertDocument(database: DatabaseSync, document: DteDocumentReco
     });
   }
   return insertRow(database, "dte_documents", document);
+}
+
+/** Adds every stored CDE to the search index, as the Worker does when it stores one. */
+export async function indexDocuments(database: DatabaseSync): Promise<void> {
+  const d1 = sqliteD1(database);
+  for (const document of storedRows<DteDocumentRecord>(database, "dte_documents")) {
+    await indexDteDocument(d1, document);
+  }
 }
 
 /**

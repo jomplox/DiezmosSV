@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { sendAnnualCertificates } from "../../src/worker/services/certificate";
 import { Repository } from "../../src/worker/storage/repository";
 import { emisorConfig } from "./support/dteFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { SqliteD1 } from "./support/sqliteD1";
 
@@ -208,8 +208,7 @@ function buildHarness(database: DatabaseSync) {
   const d1 = new SqliteD1(database);
   const repository = new Repository(d1.database);
   const emailSend = vi.fn(async (_message: unknown) => ({ messageId: "accepted-by-provider" }));
-  const workerEnv = env(new InMemoryD1(), {
-    DB: d1.database,
+  const workerEnv = env(d1.database, {
     MOCK_EXTERNAL_SERVICES: "false",
     EMAIL_FROM: "sender@example.org",
     EMAIL: { send: emailSend } as unknown as SendEmail,
