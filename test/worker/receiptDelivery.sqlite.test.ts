@@ -438,6 +438,47 @@ describe("a resend overtaken by the scheduled job", () => {
     expect(rig.deliveries()[1]).toMatchObject({ email_type: "dteReceipt", status: "SENT", resend_request_id: TEST_RESEND_REQUEST_ID });
   });
 
+  // Another press is refused too, and once the job is done it would send a second copy.
+  it("invites no other press while the job is still sending the final receipt", async () => {
+    const rig = buildRig("resend", "transitorio");
+    rig.mh.up = true;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let job!: Promise<unknown>;
+    rig.d1.pauseBefore(MARK_DELIVERY_DISPATCH, () => new Promise<void>((sending) => {
+      rig.provider.onSend = () => { sending(); return released; };
+      job = Promise.resolve(rig.runScheduledJob());
+    }));
+
+    const message = "El comprobante aceptado aún está completando su registro y envío definitivo.";
+    const refused = await rig.send();
+    const again = await rig.send();
+    release();
+    await job;
+
+    expect(refused).toEqual({ status: 409, body: { error: "receipt_superseded", message } });
+    expect(again).toEqual({ status: 409, body: { error: "document_finalization_pending", message } });
+    expect(rig.document().post_accept_finalized_at).not.toBeNull();
+    expect(rig.messages.map(({ subject }) => subject)).toEqual([FINAL_SUBJECT]);
+    expect(rig.deliveries()).toEqual([expect.objectContaining({ email_type: "dteReceipt", status: "SENT" })]);
+  });
+
+  it("says the fiscal result is pending when a correction of the CDE is being sent", async () => {
+    const rig = buildRig("resend", "transitorio");
+    // What a correction leaves on a CDE that MH rejected, while it asks MH again.
+    rig.d1.pauseBefore(MARK_DELIVERY_DISPATCH, () => updateRow(rig.database, "dte_documents", "doc_1", {
+      transmission_deferred_at: null, fiscal_operation_claim_id: "fiscal_1",
+      fiscal_operation_claimed_at: new Date().toISOString(), fiscal_operation_kind: "TRANSMISSION"
+    }));
+
+    const message = "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto.";
+    expect(await rig.send()).toEqual({ status: 409, body: { error: "receipt_superseded", message } });
+    expect(await rig.send()).toEqual({ status: 409, body: { error: "fiscal_outcome_pending_reconciliation", message } });
+
+    expect(rig.messages).toEqual([]);
+    expect(rig.deliveries()).toEqual([]);
+  });
+
   // The final receipt says it carries MH's seal, so only an accepted CDE may invite another press.
   it.each([
     ["MH rejects the CDE", "REJECTED", "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió."],
@@ -504,6 +545,10 @@ function buildRig(caller: Caller, kind: Kind, overrides: Partial<DteDocumentReco
 
   const messages: Message[] = [];
   let failure: unknown;
+  const provider = {
+    onSend: undefined as (() => unknown) | undefined,
+    fail: (error: unknown) => { failure = error; }
+  };
   const d1 = new SqliteD1(database);
   const runtime = env(d1.database, {
     MOCK_EXTERNAL_SERVICES: "false",
@@ -516,6 +561,7 @@ function buildRig(caller: Caller, kind: Kind, overrides: Partial<DteDocumentReco
     EMAIL: {
       send: async (message: unknown) => {
         messages.push(message as Message);
+        await provider.onSend?.();
         if (failure && (message as Message).to === DONOR) throw failure;
         return { messageId: `provider-message-${messages.length}` };
       }
@@ -550,7 +596,7 @@ function buildRig(caller: Caller, kind: Kind, overrides: Partial<DteDocumentReco
     d1,
     mh,
     messages,
-    provider: { fail: (error: unknown) => { failure = error; } },
+    provider,
     runScheduledJob,
     /** Has `caller` send the receipt. The Worker's own entries answer nobody, hence status 0. */
     send: async (body?: { email?: string }): Promise<{ status: number; body: unknown }> => {
