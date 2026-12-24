@@ -1317,27 +1317,62 @@ for (const { name, from, act, before } of [
 }
 
 test("offers the next page of a new list while a page of the previous one is still on its way", async ({ page }) => {
-  let release = () => {};
-  const late = new Promise<void>((resolve) => { release = resolve; });
+  const held: Record<string, () => void> = {};
   await installOwnerAdmin(page, async (route, url) => {
     if (url.pathname !== "/api/documents") return false;
     const cursor = url.searchParams.get("cursor");
-    if (cursor === "documents") await late;
+    if (cursor) await new Promise<void>((resolve) => { held[cursor] = resolve; });
     const failures = url.searchParams.has("attention");
     await fulfillJson(route, cursor
       ? { documents: [listedDocument(failures ? 3 : 2)], hasMore: false, nextCursor: null, limit: 50 }
       : { documents: [listedDocument(1)], hasMore: true, nextCursor: failures ? "failures" : "documents", limit: 50 });
     return true;
   });
+  const more = page.getByRole("button", { name: "Cargar más", exact: true });
+  const loading = page.getByRole("button", { name: "Cargando", exact: true });
   try {
-    const more = page.getByRole("button", { name: "Cargar más", exact: true });
     await more.click();
-    await expect(page.getByRole("button", { name: "Cargando", exact: true })).toBeDisabled();
+    await expect(loading).toBeDisabled();
     await openView(page, "Fallos");
     await more.click();
+    await expect.poll(() => Object.keys(held)).toEqual(["documents", "failures"]);
+
+    // The old page's answer does not free the button of the page still on its way.
+    const late = page.waitForResponse((response) => response.url().includes("cursor=documents"));
+    held.documents();
+    await (await late).finished();
+    await page.waitForTimeout(200);
+    await expect(loading).toBeDisabled();
+    held.failures();
     await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(2);
   } finally {
-    release();
+    Object.values(held).forEach((release) => release());
+  }
+});
+
+test("does not add a late page while the list the operator asked for is still loading", async ({ page }) => {
+  const held: Record<string, () => void> = {};
+  const wait = (name: string) => new Promise<void>((resolve) => { held[name] = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/documents") return false;
+    const cursor = url.searchParams.get("cursor");
+    if (cursor) await wait("page");
+    else if (url.searchParams.has("attention")) await wait("list");
+    await fulfillJson(route, { documents: [listedDocument(cursor ? 2 : 1)], hasMore: !cursor, nextCursor: cursor ? null : "older", limit: 50 });
+    return true;
+  });
+  try {
+    await page.getByRole("button", { name: "Cargar más", exact: true }).click();
+    await expect.poll(() => Object.keys(held)).toEqual(["page"]);
+    await openView(page, "Fallos");
+    await expect.poll(() => Object.keys(held)).toEqual(["page", "list"]);
+    const late = page.waitForResponse((response) => response.url().includes("cursor="));
+    held.page();
+    await (await late).finished();
+    await page.waitForTimeout(200);
+    await expect(page.getByRole("table").locator("tbody tr")).toHaveCount(1);
+  } finally {
+    Object.values(held).forEach((release) => release());
   }
 });
 
@@ -1368,6 +1403,44 @@ test("keeps the newer list when an older load of it answers last", async ({ page
     release();
   }
 });
+
+for (const [status, message, stays] of [
+  ["QUEUED", "Corrección en cola", false],
+  ["REJECTED", "Hacienda rechazó la corrección. Revise el detalle.", true],
+  ["FAILED", "La corrección falló. Revise el detalle.", true],
+  ["REVIEW_REQUIRED", "La corrección requiere revisión antes de continuar.", true]
+] as const) {
+  test(`${stays ? "keeps" : "lets go of"} the notice of a correction that is ${status}`, async ({ page }) => {
+    let correctable = true;
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname === "/api/documents") {
+        await fulfillJson(route, { documents: [listedDocument(1, { status: "REJECTED" })], hasMore: false, nextCursor: null, limit: 50 });
+      } else if (url.pathname.endsWith("/correction-data")) {
+        await fulfillJson(route, {
+          receptor: {
+            tipoDocumento: "13", numDocumento: "10000002-7", nrc: null, nombre: "Ana Ficticia", codActividad: null, descActividad: null,
+            correo: "ana@example.org", telefono: "70001111", codDomiciliado: 1, codPais: "SV",
+            departamento: "06", municipio: "22", distrito: "01", complemento: "Colonia Centro"
+          },
+          targetStatus: "REJECTED", failureReason: "Dato no válido", correctable, guidance: null, activeCorrection: null
+        });
+      } else if (/\/(correct-and-retry|reissue)$/.test(url.pathname)) {
+        await fulfillJson(route, { status });
+      } else return false;
+      return true;
+    });
+    const notice = page.locator(".toast");
+    for (const submit of ["Guardar y reintentar", "Reemitir sin cambios"]) {
+      correctable = submit === "Guardar y reintentar";
+      await page.getByRole("button", { name: "Corregir y reintentar" }).click();
+      if (correctable) await page.getByRole("dialog").getByLabel("Nombre o razón social").fill("Ana Ficticia Ejemplo");
+      await page.getByRole("button", { name: submit }).click();
+      await expect(notice).toHaveText(message);
+      await expect(notice.locator("svg")).toHaveCount(stays ? 1 : 0);
+      await notice.click();
+    }
+  });
+}
 
 test("loads the list on screen again when an action ends after the operator opened another", async ({ page }) => {
   let release = () => {};
@@ -1536,13 +1609,14 @@ for (const role of ["OPERATOR", "VIEWER"]) {
       ...listedDocument(1), ...row.document, id: `dte_${index}`, codigo_generacion: `state-${index}`,
       numero_control: `DTE-15-M001P004-${String(index).padStart(15, "0")}`
     }));
+    let receiptEmailDelivery: Record<string, unknown> | null = null;
     await installOwnerAdmin(page, async (route, url) => {
       if (url.pathname === "/api/documents") {
         await fulfillJson(route, { documents, hasMore: false, nextCursor: null, limit: 50 });
         return true;
       }
       if (/^\/api\/documents\/dte_\d+$/.test(url.pathname)) {
-        await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery: null, fiscalReconciliation: null, audit: [] });
+        await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery, fiscalReconciliation: null, audit: [] });
         return true;
       }
       return false;
@@ -1576,6 +1650,12 @@ for (const role of ["OPERATOR", "VIEWER"]) {
         expect(await offered("Corregir y reintentar"), state).toBe(mayAct);
       }
     }
+
+    receiptEmailDelivery = { status: "FAILED", outcomeClass: "NOT_SENT", failureCode: null, retrySafe: true, requiresReview: false, attemptNo: 1, occurredAt: "2026-08-01T15:00:00.000Z" };
+    await rows.nth(DOCUMENT_ACTION_STATES.findIndex((row) => row.document.status === "ACCEPTED" && row.resend === "allowed")).click();
+    await expect(panel).toContainText("Falló el envío del correo");
+    expect(await offered("Reenviar ahora")).toBe(mayAct);
+
     await expect(panel.getByRole("button", { name: "Editar correo de envío" })).toHaveCount(mayAct ? 1 : 0);
     await expect(panel.getByRole("button", { name: "PDF" })).toBeEnabled();
     await expect(panel.getByRole("button", { name: "JSON" })).toBeEnabled();

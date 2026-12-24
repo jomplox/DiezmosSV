@@ -61,6 +61,7 @@ import {
   FiscalCorrectionDialog,
   fiscalCorrectionDraftForTarget,
   fiscalCorrectionSubmissionForTarget,
+  fiscalCorrectionNeedsOperator,
   fiscalCorrectionSubmissionMessage,
   type FiscalCorrectionPendingSubmission,
   type FiscalCorrectionSubmitResponse
@@ -1070,6 +1071,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setBusy("fiscal-correction-submit");
     let accepted = false;
     let acceptedMessage = "";
+    let show = setToast;
     try {
       // No receptor in the body: the server re-uses the document's own, so this cannot
       // become an unaudited correction.
@@ -1080,6 +1082,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       fiscalCorrectionSubmissions.current.delete(targetKey);
       accepted = true;
       acceptedMessage = fiscalCorrectionSubmissionMessage(result);
+      if (fiscalCorrectionNeedsOperator(result.status)) show = setFailureToast;
     } catch (error) {
       if (isApiError(error)) {
         fiscalCorrectionSubmissions.current.delete(targetKey);
@@ -1102,7 +1105,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
     if (!accepted) return;
     closeFiscalCorrection();
-    setToast(acceptedMessage);
+    show(acceptedMessage);
     try {
       await refreshShown.current();
       setSelectedDocumentDetailVersion((current) => current + 1);
@@ -1127,6 +1130,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setBusy("fiscal-correction-submit");
     let accepted = false;
     let acceptedMessage = "";
+    let show = setToast;
     try {
       const result = await accountApi<FiscalCorrectionSubmitResponse>(path, {
         method: "POST",
@@ -1138,6 +1142,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       fiscalCorrectionSubmissions.current.delete(targetKey);
       accepted = true;
       acceptedMessage = fiscalCorrectionSubmissionMessage(result);
+      if (fiscalCorrectionNeedsOperator(result.status)) show = setFailureToast;
     } catch (error) {
       if (isApiError(error)) {
         fiscalCorrectionSubmissions.current.delete(targetKey);
@@ -1161,7 +1166,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
     if (!accepted) return;
     closeFiscalCorrection();
-    setToast(acceptedMessage);
+    show(acceptedMessage);
     try {
       await refreshShown.current();
       setSelectedDocumentDetailVersion((current) => current + 1);
