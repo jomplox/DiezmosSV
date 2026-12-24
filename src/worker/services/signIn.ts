@@ -52,8 +52,8 @@ class CredentialsRefusedError extends Error {
 }
 
 /**
- * Signs in with the e-mail and password as received. Any failure after the throttles, a
- * fault included, counts as a failed attempt; a fault is then rethrown.
+ * Signs in with the e-mail and password as received. A fault while checking the password,
+ * opening the session or issuing the step-up counts as a failed attempt too, and is rethrown.
  */
 export async function signIn(
   env: Env,
