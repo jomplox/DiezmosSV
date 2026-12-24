@@ -158,20 +158,23 @@ For every definitive path, verify the exact document/event terminal state, claim
 
 A notice sent by hand while the Worker is sending the same one reaches the donor twice, and nothing in the database can stop that. So check its state first, every time.
 
+**Reenviar aviso** in the panel is the safe way: it takes the same claim as the scheduled job and records the notice. Send by hand only what the panel refuses.
+
 1. Read the notices of that CDE. This changes nothing:
 
    ```bash
    node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "SELECT id, status, retry_safe, outcome_class, failure_code, claim_attempted_at, sent_at, claim_token IS NOT NULL AS saved_by_worker FROM email_deliveries WHERE document_id = 'dte_11111111-1111-4111-8111-111111111111' AND email_type = 'dteInvalidation' ORDER BY created_at, id;"
    ```
 
-2. Decide from what it returns:
+2. Decide from what it returns. The first line that fits any of its rows applies:
 
    | What the query returns | What to do |
    |---|---|
    | A row with `status = 'SENT'` | Nothing. The donor was sent the notice. |
-   | `saved_by_worker = 1` with `status = 'PENDING'`, or with `status = 'FAILED'` and `retry_safe = 1` | Do not send. The scheduled job still has it, for up to 24 hours. Check again later. |
-   | `saved_by_worker = 1` with `status = 'FAILED'` and `retry_safe = 0` | The job is finished with it and a person decides. With `outcome_class = 'UNKNOWN'`, ask the e-mail provider first whether it arrived. In the panel this CDE is in **Fallos** with **Aviso por revisar**. |
-   | No row, or only rows with `saved_by_worker = 0` and none `SENT` | The job has nothing to send. It is yours. |
+   | `saved_by_worker = 1` with `status = 'PENDING'` | Do not send. It is being sent, or the scheduled job still has it. Check again later. |
+   | `saved_by_worker = 1` with `status = 'FAILED'` and `retry_safe = 0` | The job is finished with this CDE and a person decides. In the panel it is in **Fallos** with **Aviso por revisar**. With `outcome_class = 'UNKNOWN'`, ask the e-mail provider whether it arrived: the panel refuses to send it again, so if it did not, send it by hand. Otherwise press **Reenviar aviso**. |
+   | `saved_by_worker = 1` with `status = 'FAILED'` and `retry_safe = 1` | Do not send. The scheduled job still has it, for up to 24 hours. Check again later. |
+   | No row, or only rows with `saved_by_worker = 0` and none `SENT` | The job has nothing to send. Press **Reenviar aviso**. If it refuses because of an old row with no known result, send it by hand. |
 
 3. Send it once. Record it at once, before any other step of the incident: one `email_deliveries` row with `status = 'SENT'`, `email_type = 'dteInvalidation'`, the document id, the address it went to, `sent_at`, and no claim token. From then on the job neither sends that notice nor alerts about it, and the CDE leaves **Fallos**. If another means reached the donor, record that the same way and say how in the audit row.
 

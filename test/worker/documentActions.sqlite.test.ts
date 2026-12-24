@@ -35,7 +35,12 @@ const REFUSALS: Record<Action, Partial<Record<Answer, object>>> = {
     [CLAIMED]: {
       error: CLAIMED,
       message: "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto."
-    }
+    },
+    document_without_seal: {
+      error: "document_without_seal",
+      message: "Hacienda no ha aceptado este CDE, así que todavía no hay un comprobante que enviar."
+    },
+    missing_email: { error: "missing_email", message: "Ingrese un correo válido." }
   },
   retry: {
     [CLAIMED]: { error: CLAIMED, message: "MH pudo haber procesado la operación. Concilie el resultado antes de cualquier reintento." },
@@ -78,11 +83,12 @@ async function expectAnswer(now: string, { document, action, answer }: ReturnTyp
   const response = await rig.ask(action);
 
   if (answer === "allowed") {
-    expect(response).toMatchObject({ status: 200, body: DONE[action] });
-    expect(rig.effects()).toEqual(EFFECT[action]);
+    const notified = action !== "invalidate" || document.donor_email !== null;
+    expect(response).toMatchObject({ status: 200, body: notified ? DONE[action] : { accepted: true, emailSent: false } });
+    expect(rig.effects()).toEqual(notified ? EFFECT[action] : { mhRequests: 1, emails: 0 });
     return;
   }
-  expect(response).toEqual({ status: 409, body: REFUSALS[action][answer] });
+  expect(response).toEqual({ status: answer === "missing_email" ? 400 : 409, body: REFUSALS[action][answer] });
   expect(rig.effects()).toEqual({ mhRequests: 0, emails: 0 });
   expect(rig.document()).toEqual(before);
   expect(storedRows(rig.database, "email_deliveries")).toEqual([]);
@@ -125,7 +131,7 @@ function buildRig(now: string, state: DocumentActionState["document"]) {
   vi.useFakeTimers({ now: new Date(now), toFake: ["Date"] });
   const database = migratedDatabase();
   openSession(database, "OPERATOR");
-  insertDocument(database, makeDocument({ signed_jws: "signed.by.issuer", donor_email: "donor@example.org", ...state }));
+  insertDocument(database, makeDocument({ signed_jws: "signed.by.issuer", ...state }));
 
   let mhRequests = 0;
   let emails = 0;

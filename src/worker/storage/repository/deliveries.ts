@@ -495,6 +495,7 @@ export async function claimManualEmailDelivery(
 /**
  * SQL for how a CDE's invalidation notice ended, when it waits for a person; NULL when it does
  * not. The scheduled job is finished with that notice, and one on record as sent settles it.
+ * The latest counts: an operator may have resent one that ended before.
  */
 export function invalidationNoticeReview(documentIdSql: string): string {
   return `(SELECT COALESCE(notice.outcome_class, 'UNKNOWN')
@@ -509,6 +510,7 @@ export function invalidationNoticeReview(documentIdSql: string): string {
                  WHERE sent.document_id = notice.document_id
                    AND sent.email_type = 'dteInvalidation' AND sent.status = 'SENT'
               )
+            ORDER BY notice.attempt_no DESC
             LIMIT 1)`;
 }
 
@@ -539,7 +541,8 @@ export interface OwedInvalidationNotice {
  * sent, or once the provider was called and the answer was never recorded; any other is due
  * again after an hour, or after a day when it may have arrived and the notice has waited for
  * longer than that. A notice without a claim token is older than the job and is not its
- * business; one that is on record as sent, by anyone, is done.
+ * business; one that is on record as sent, by anyone, is done; and one proven not sent is not
+ * retried once another of the same CDE waits for a person, who then decides for both.
  */
 export async function listOwedInvalidationNotices(
   db: D1Database,
@@ -562,7 +565,11 @@ export async function listOwedInvalidationNotices(
           AND claim_token IS NOT NULL
           AND (
             (status = 'PENDING' AND claim_attempted_at < ?)
-            OR (status = 'FAILED' AND retry_safe = 1)
+            OR (status = 'FAILED' AND retry_safe = 1 AND NOT EXISTS (
+              SELECT 1 FROM email_deliveries AS closed
+               WHERE closed.document_id = owed.document_id AND closed.email_type = 'dteInvalidation'
+                 AND closed.status = 'FAILED' AND closed.retry_safe = 0
+            ))
             OR (? AND status = 'FAILED' AND retry_safe = 0 AND NOT EXISTS (
               SELECT 1 FROM ${alertsOfNotice}
                  AND (

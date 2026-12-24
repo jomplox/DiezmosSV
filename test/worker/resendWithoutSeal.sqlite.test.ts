@@ -61,7 +61,7 @@ function buildRig(state: string) {
   const database = migratedDatabase();
   openSession(database, "OPERATOR");
   const { document } = DOCUMENT_ACTION_STATES.find((row) => row.state === state)!;
-  insertDocument(database, makeDocument({ signed_jws: "signed.by.issuer", donor_email: "donor@example.org", wompi_event_id: null, ...document }));
+  insertDocument(database, makeDocument({ signed_jws: "signed.by.issuer", wompi_event_id: null, ...document }));
   vi.stubGlobal("fetch", vi.fn(async (url: unknown) =>
     String(url) === `${MH}/seguridad/auth`
       ? jsonResponse({ status: "OK", body: { token: "Bearer test" } })
@@ -100,13 +100,7 @@ function buildRig(state: string) {
     },
     job: async (now: string) => {
       vi.setSystemTime(new Date(now));
-      const pending: Promise<unknown>[] = [];
-      await worker.scheduled!(
-        { cron: "*/15 * * * *", scheduledTime: Date.parse(now), noRetry() {} } as ScheduledController,
-        runtime,
-        { waitUntil: (work: Promise<unknown>) => pending.push(work), passThroughOnException() {} } as unknown as ExecutionContext
-      );
-      await Promise.all(pending);
+      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.parse(now) } as ScheduledEvent, runtime);
     },
     document: () => storedRow<DteDocumentRecord>(database, "dte_documents", "doc_1")
   };

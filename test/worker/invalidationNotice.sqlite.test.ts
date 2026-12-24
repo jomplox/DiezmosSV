@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import worker from "../../src/worker/index";
 import type { DteDocumentRecord } from "../../src/worker/types";
 import { makeDocument, makeIntent } from "./fixtures";
+import { TEST_RESEND_REQUEST_ID } from "./support/documentDeliveryFixtures";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
 import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
@@ -31,6 +32,7 @@ const FINALIZE = /UPDATE email_deliveries\s+SET status = \?/;
 const audit = (action: string) => ({ sql, args }: { sql: string; args: readonly unknown[] }) =>
   sql.includes("INSERT INTO audit_logs") && args.includes(action);
 const notSent = () => Object.assign(new Error("rate limited"), { code: "E_RATE_LIMIT_EXCEEDED" });
+const SECOND_REQUEST = "22222222-2222-4222-8222-222222222222";
 const NOTICE = { document_id: "doc_1", email_type: "dteInvalidation", document_status_at_send: "INVALIDATED" };
 
 let certificateXml = "";
@@ -456,6 +458,145 @@ describe("saving an invalidation MH accepted", () => {
   });
 });
 
+describe("an operator's resend for an invalidated CDE", () => {
+  const lostAnswer = () => new Error("socket hang up");
+  /** The Worker stops with the notice claimed and not yet handed to the provider. */
+  const stopBeforeSending = (rig: Rig) => {
+    rig.d1.failOn(MARK_DISPATCH);
+    rig.d1.failOn(FINALIZE);
+  };
+  const giveUpAfterADay = async (rig: Rig) => {
+    rig.provider.fail(notSent());
+    await rig.invalidate();
+    await rig.later(25 * HOUR);
+    rig.provider.fail(undefined);
+  };
+  const review = async (rig: Rig) => (await rig.fallos()).map(({ invalidation_notice_review }) => invalidation_notice_review);
+
+  it.each<[string, (rig: Rig) => unknown, { waits: string[]; answer: object; byOperator: number; byJob: number; after: string[] }]>([
+    ["has no notice, as an older invalidation", (rig) => updateRow(rig.database, "dte_documents", "doc_1", { status: "INVALIDATED" }),
+      { waits: [], answer: { status: 200 }, byOperator: 1, byJob: 0, after: [] }],
+    ["was sent its notice", (rig) => rig.invalidate(),
+      { waits: [], answer: { status: 200 }, byOperator: 1, byJob: 0, after: [] }],
+    ["has a notice not sent yet", (rig) => { stopBeforeSending(rig); return rig.invalidate(); },
+      { waits: [], answer: { status: 409, body: { error: "resend_in_progress" } }, byOperator: 0, byJob: 1, after: [] }],
+    ["has a notice the job will retry", (rig) => { rig.provider.failOnce(notSent()); return rig.invalidate(); },
+      { waits: [], answer: { status: 200 }, byOperator: 1, byJob: 0, after: [] }],
+    ["has a notice that did not leave in 24 hours", giveUpAfterADay,
+      { waits: ["NOT_SENT"], answer: { status: 200 }, byOperator: 1, byJob: 0, after: [] }],
+    ["has a notice that was not delivered", (rig) => {
+      rig.provider.failOnce(Object.assign(new Error("failure"), { code: "E_DELIVERY_FAILED" }));
+      return rig.invalidate();
+    }, { waits: ["NOT_DELIVERED"], answer: { status: 200 }, byOperator: 1, byJob: 0, after: [] }],
+    ["has a notice with no clear answer", (rig) => { rig.provider.failOnce(lostAnswer()); return rig.invalidate(); },
+      { waits: ["UNKNOWN"], answer: { status: 409, body: { error: "resend_requires_review" } }, byOperator: 0, byJob: 0, after: ["UNKNOWN"] }]
+  ])("never makes the job send the notice again when the CDE %s", async (_case, before, expected) => {
+    const rig = buildRig();
+    await before(rig);
+    const document = rig.document();
+    const earlier = rig.toDonor().length;
+    expect(await review(rig)).toEqual(expected.waits);
+
+    expect(await rig.resend()).toMatchObject(expected.answer);
+    expect(rig.toDonor()).toHaveLength(earlier + expected.byOperator);
+    for (const wait of [MINUTE, 16 * MINUTE, 25 * HOUR]) await rig.later(wait);
+
+    expect(rig.toDonor()).toHaveLength(earlier + expected.byOperator + expected.byJob);
+    expect(await review(rig)).toEqual(expected.after);
+    for (const { subject } of rig.toDonor()) expect(subject).toBe(`Invalidación de su comprobante ${CONTROL}`);
+    expect(rig.document()).toEqual(document);
+  });
+
+  it("records the notice as what was resent", async () => {
+    const rig = buildRig({ status: "INVALIDATED" });
+
+    await rig.resend();
+
+    expect(rig.notices()).toEqual([expect.objectContaining({ ...NOTICE, status: "SENT", to_email: DONOR })]);
+    expect(storedRows(rig.database, "audit_logs")).toEqual([
+      expect.objectContaining({ action: "EMAIL_RESENT", summary: "Aviso de invalidación reenviado al correo registrado." })
+    ]);
+  });
+
+  it("is finished by the job, once, when it did not leave", async () => {
+    const rig = buildRig({ status: "INVALIDATED" });
+    rig.provider.failOnce(notSent());
+
+    expect(await rig.resend()).toMatchObject({ status: 502, body: { outcomeClass: "NOT_SENT" } });
+    expect(rig.alerts()).toEqual([expect.stringContaining(`El aviso de invalidación del CDE ${CONTROL} no pudo reenviarse`)]);
+    for (const wait of [MINUTE, 16 * MINUTE, 25 * HOUR]) await rig.later(wait);
+
+    expect(rig.toDonor()).toHaveLength(2);
+    expect(rig.notices().map(({ status }) => status)).toEqual(["FAILED", "SENT"]);
+    expect(await rig.fallos()).toEqual([]);
+  });
+
+  it("is left to a person after 24 hours, and can then be sent", async () => {
+    const rig = buildRig({ status: "INVALIDATED" });
+    rig.provider.fail(notSent());
+    await rig.resend();
+    // The database stamps the row with its own clock, which this test does not move.
+    updateRow(rig.database, "email_deliveries", rig.notices()[0].id, { created_at: NOW });
+    await rig.later(12 * HOUR);
+    await rig.later(13 * HOUR);
+    const attempts = rig.toDonor().length;
+    await rig.later(HOUR);
+    await rig.later(24 * HOUR);
+
+    expect(rig.toDonor()).toHaveLength(attempts);
+    expect(rig.alerts().slice(1)).toEqual([expect.stringContaining("24 horas")]);
+    expect(await review(rig)).toEqual(["NOT_SENT"]);
+
+    rig.provider.fail(undefined);
+    expect(await rig.resend(SECOND_REQUEST)).toMatchObject({ status: 200 });
+    expect(await rig.fallos()).toEqual([]);
+  });
+
+  it("waits for a person, told once, when its answer is lost", async () => {
+    const rig = buildRig();
+    await giveUpAfterADay(rig);
+    expect(rig.alerts()).toHaveLength(1);
+    rig.provider.failOnce(lostAnswer());
+
+    expect(await rig.resend()).toMatchObject({ status: 502, body: { outcomeClass: "UNKNOWN" } });
+    const sent = rig.toDonor().length;
+    // It may have arrived, so the sign must no longer say that it was not sent.
+    expect(await review(rig)).toEqual(["UNKNOWN"]);
+    expect(await rig.resend(SECOND_REQUEST)).toMatchObject({ status: 409, body: { error: "resend_requires_review" } });
+    for (const wait of [MINUTE, 2 * HOUR, 25 * HOUR]) await rig.later(wait);
+
+    expect(rig.toDonor()).toHaveLength(sent);
+    expect(rig.alerts()).toHaveLength(2);
+  });
+
+  it("sends one notice when the job runs at the same moment", async () => {
+    const rig = buildRig();
+    rig.provider.failOnce(notSent());
+    await rig.invalidate();
+    rig.provider.onSend = () => rig.runScheduledJob();
+
+    expect(await rig.resend()).toMatchObject({ status: 200 });
+
+    expect(rig.toDonor()).toHaveLength(2);
+    expect(rig.notices().map(({ status }) => status)).toEqual(["FAILED", "SENT"]);
+  });
+
+  it("can be asked for again after the Worker stopped before sending it", async () => {
+    const rig = buildRig();
+    await giveUpAfterADay(rig);
+    const earlier = rig.toDonor().length;
+    stopBeforeSending(rig);
+    expect((await rig.resend()).status).toBe(500);
+    expect(await rig.resend(SECOND_REQUEST)).toMatchObject({ status: 409, body: { error: "resend_in_progress" } });
+
+    await rig.later(16 * MINUTE);
+    expect(await rig.resend(SECOND_REQUEST)).toMatchObject({ status: 200 });
+
+    expect(rig.toDonor()).toHaveLength(earlier + 1);
+    expect(await rig.fallos()).toEqual([]);
+  });
+});
+
 describe("the scheduled job", () => {
   // As the Worker wrote them until this job existed: no claim token.
   const before = { ...NOTICE, id: "email_old", to_email: DONOR, provider_response_json: "{}" };
@@ -568,6 +709,20 @@ describe("one run of the scheduled job", () => {
 
     expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_25", status: "SENT" });
   });
+
+  it("reaches a new notice behind closed ones whose resend did not leave either", async () => {
+    const rig = buildRig();
+    rig.provider.fail(notSent());
+    await owe(rig, 5);
+    for (let day = 0; day < 2; day += 1) await rig.later(25 * HOUR);
+    for (let index = 1; index <= 5; index += 1) await rig.resend(`${index}1111111-1111-4111-8111-111111111111`, `doc_${index}`);
+    await owe(rig, 6, 6);
+    rig.provider.fail(undefined);
+
+    for (let run = 0; run < 3; run += 1) await rig.later(15 * MINUTE);
+
+    expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_6", status: "SENT" });
+  });
 });
 
 type Message = { to: string; subject: string; text: string };
@@ -677,6 +832,17 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
           method: "POST",
           headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
           body: JSON.stringify({ tipoAnulacion: 2, motivoAnulacion: "Prueba" })
+        }),
+        runtime
+      );
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    },
+    resend: async (resendRequestId = TEST_RESEND_REQUEST_ID, id = "doc_1") => {
+      const response = await worker.fetch(
+        new Request(`https://example.org/api/documents/${id}/resend`, {
+          method: "POST",
+          headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
+          body: JSON.stringify({ resendRequestId })
         }),
         runtime
       );

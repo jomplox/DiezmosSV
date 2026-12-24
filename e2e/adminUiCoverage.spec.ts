@@ -1226,7 +1226,7 @@ for (const role of ["OPERATOR", "VIEWER"]) {
       await rows.nth(index).click();
       await expect(panel).toContainText(documents[index].numero_control);
       const shown = {
-        resend: await offered("Reenviar correo"),
+        resend: await offered(document.status === "INVALIDATED" ? "Reenviar aviso" : "Reenviar correo"),
         retry: document.status === "REJECTED" ? "replaced by the correction" : await offered("Reintentar DTE"),
         invalidate: await offered("Invalidar")
       };

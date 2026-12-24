@@ -1,3 +1,4 @@
+import { isValidEmail } from "./email";
 import { cdeInvalidationDeadline, isWithinDeadline } from "./legalWindows";
 
 // Which of an operator's actions a CDE allows now, or the first reason it does not. The Worker
@@ -7,7 +8,11 @@ import { cdeInvalidationDeadline, isWithinDeadline } from "./legalWindows";
 //
 // Each function's order is the order the operator sees, and it differs by action.
 
-export type ResendRefusal = "document_finalization_pending" | "fiscal_outcome_pending_reconciliation";
+export type ResendRefusal =
+  | "document_finalization_pending"
+  | "fiscal_outcome_pending_reconciliation"
+  | "document_without_seal"
+  | "missing_email";
 export type RetryRefusal =
   | "fiscal_outcome_pending_reconciliation"
   | "document_correction_required"
@@ -25,6 +30,7 @@ export interface DocumentActionFacts {
   post_accept_finalized_at?: string | null;
   sello_recibido: string | null;
   accepted_at: string | null;
+  donor_email: string | null;
 }
 
 /**
@@ -35,9 +41,14 @@ export function isTransmissionDeferred(document: Pick<DocumentActionFacts, "stat
   return document.status === "SIGNED" && Boolean(document.transmission_deferred_at);
 }
 
+/** What may be resent: the receipt, final or "en trámite", or the notice of an INVALIDATED CDE. */
 export function resendRefusal(document: DocumentActionFacts): ResendRefusal | null {
   if (document.status === "ACCEPTED" && !document.post_accept_finalized_at) return "document_finalization_pending";
   if (document.fiscal_operation_claim_id) return "fiscal_outcome_pending_reconciliation";
+  // The final receipt says it has MH's seal. Once MH accepts the CDE it goes out by itself, and
+  // an earlier one with no known result would hold it back.
+  if (!isTransmissionDeferred(document) && !["ACCEPTED", "INVALIDATED"].includes(document.status)) return "document_without_seal";
+  if (!isValidEmail(document.donor_email?.trim() ?? "")) return "missing_email";
   return null;
 }
 

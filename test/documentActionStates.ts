@@ -11,7 +11,9 @@ export type Answer =
   | "document_finalization_pending"
   | "document_not_accepted"
   | "document_not_retryable"
+  | "document_without_seal"
   | "fiscal_outcome_pending_reconciliation"
+  | "missing_email"
   | "outside_legal_window";
 
 export interface DocumentActionState {
@@ -23,6 +25,7 @@ export interface DocumentActionState {
     post_accept_finalized_at: string | null;
     transmission_deferred_at: string | null;
     fiscal_operation_claim_id: string | null;
+    donor_email: string | null;
   };
   resend: Answer;
   retry: Answer;
@@ -37,7 +40,7 @@ export const IN_WINDOW = "2026-08-09T16:00:00.000Z";
 
 const unsent = {
   sello_recibido: null, accepted_at: null, post_accept_finalized_at: null,
-  transmission_deferred_at: null, fiscal_operation_claim_id: null
+  transmission_deferred_at: null, fiscal_operation_claim_id: null, donor_email: "donor@example.org"
 };
 const accepted = {
   ...unsent, status: "ACCEPTED", sello_recibido: "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE", accepted_at: ACCEPTED_AT, post_accept_finalized_at: ACCEPTED_AT
@@ -51,33 +54,37 @@ const NOT_ACCEPTED = "document_not_accepted";
 const NOT_RETRYABLE = "document_not_retryable";
 const FINALIZING = "document_finalization_pending";
 const CLAIMED = "fiscal_outcome_pending_reconciliation";
+const WITHOUT_SEAL = "document_without_seal";
 const EXPIRED = "outside_legal_window";
 const allClaimed = answers(CLAIMED, CLAIMED, CLAIMED);
 
 /** What each state answers while the CDE of an accepted one can still be invalidated. */
 export const DOCUMENT_ACTION_STATES: DocumentActionState[] = [
-  { state: "pending", document: { ...unsent, status: "PENDING" }, ...answers("allowed", NOT_RETRYABLE, NOT_ACCEPTED) },
+  { state: "pending", document: { ...unsent, status: "PENDING" }, ...answers(WITHOUT_SEAL, NOT_RETRYABLE, NOT_ACCEPTED) },
   { state: "pending, claimed", document: { ...unsent, ...claimed, status: "PENDING" }, ...allClaimed },
-  { state: "signed", document: { ...unsent, status: "SIGNED" }, ...answers("allowed", "allowed", NOT_ACCEPTED) },
+  { state: "signed", document: { ...unsent, status: "SIGNED" }, ...answers(WITHOUT_SEAL, "allowed", NOT_ACCEPTED) },
   { state: "signed, claimed", document: { ...unsent, ...claimed, status: "SIGNED" }, ...allClaimed },
   { state: "deferred", document: { ...unsent, ...deferred, status: "SIGNED" }, ...answers("allowed", NOT_RETRYABLE, NOT_ACCEPTED) },
   { state: "deferred, claimed", document: { ...unsent, ...deferred, ...claimed, status: "SIGNED" }, ...allClaimed },
-  { state: "transmitted", document: { ...unsent, status: "TRANSMITTED" }, ...answers("allowed", NOT_RETRYABLE, NOT_ACCEPTED) },
-  { state: "in contingency", document: { ...unsent, status: "CONTINGENCY_PENDING" }, ...answers("allowed", "allowed", NOT_ACCEPTED) },
+  { state: "transmitted", document: { ...unsent, status: "TRANSMITTED" }, ...answers(WITHOUT_SEAL, NOT_RETRYABLE, NOT_ACCEPTED) },
+  { state: "in contingency", document: { ...unsent, status: "CONTINGENCY_PENDING" }, ...answers(WITHOUT_SEAL, "allowed", NOT_ACCEPTED) },
   { state: "in contingency, claimed", document: { ...unsent, ...claimed, status: "CONTINGENCY_PENDING" }, ...allClaimed },
-  { state: "rejected", document: { ...unsent, status: "REJECTED" }, ...answers("allowed", "document_correction_required", NOT_ACCEPTED) },
-  { state: "rejected after being deferred", document: { ...unsent, ...deferred, status: "REJECTED" }, ...answers("allowed", "document_correction_required", NOT_ACCEPTED) },
+  { state: "rejected", document: { ...unsent, status: "REJECTED" }, ...answers(WITHOUT_SEAL, "document_correction_required", NOT_ACCEPTED) },
+  { state: "rejected after being deferred", document: { ...unsent, ...deferred, status: "REJECTED" }, ...answers(WITHOUT_SEAL, "document_correction_required", NOT_ACCEPTED) },
   { state: "rejected, claimed", document: { ...unsent, ...claimed, status: "REJECTED" }, ...allClaimed },
-  { state: "failed", document: { ...unsent, status: "FAILED" }, ...answers("allowed", "allowed", NOT_ACCEPTED) },
-  { state: "failed after being deferred", document: { ...unsent, ...deferred, status: "FAILED" }, ...answers("allowed", "allowed", NOT_ACCEPTED) },
+  { state: "failed", document: { ...unsent, status: "FAILED" }, ...answers(WITHOUT_SEAL, "allowed", NOT_ACCEPTED) },
+  { state: "failed after being deferred", document: { ...unsent, ...deferred, status: "FAILED" }, ...answers(WITHOUT_SEAL, "allowed", NOT_ACCEPTED) },
+  { state: "failed without a donor e-mail", document: { ...unsent, status: "FAILED", donor_email: null }, ...answers(WITHOUT_SEAL, "allowed", NOT_ACCEPTED) },
   { state: "failed, claimed", document: { ...unsent, ...claimed, status: "FAILED" }, ...allClaimed },
   { state: "accepted", document: accepted, ...answers("allowed", NOT_RETRYABLE, "allowed") },
   { state: "accepted after being deferred", document: { ...accepted, ...deferred }, ...answers("allowed", NOT_RETRYABLE, "allowed") },
   { state: "accepted, finalizing", document: { ...accepted, ...finalizing }, ...answers(FINALIZING, NOT_RETRYABLE, FINALIZING) },
   { state: "accepted, claimed", document: { ...accepted, ...claimed }, ...allClaimed },
+  { state: "accepted without a donor e-mail", document: { ...accepted, donor_email: null }, ...answers("missing_email", NOT_RETRYABLE, "allowed") },
   { state: "accepted without a seal", document: { ...accepted, sello_recibido: null }, ...answers("allowed", NOT_RETRYABLE, NOT_ACCEPTED) },
   { state: "accepted without a date", document: { ...accepted, accepted_at: null }, ...answers("allowed", NOT_RETRYABLE, NOT_ACCEPTED) },
   { state: "invalidated", document: { ...accepted, status: "INVALIDATED" }, ...answers("allowed", NOT_RETRYABLE, NOT_ACCEPTED) },
+  { state: "invalidated without a donor e-mail", document: { ...accepted, status: "INVALIDATED", donor_email: null }, ...answers("missing_email", NOT_RETRYABLE, NOT_ACCEPTED) },
   { state: "invalidated, claimed", document: { ...accepted, ...claimed, status: "INVALIDATED" }, ...allClaimed }
 ];
 
