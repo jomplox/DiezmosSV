@@ -726,7 +726,8 @@ describe("sign-ins that race", () => {
 
     const answers = await Promise.all([signIn({ password: WRONG }), signIn({ password: WRONG })]);
 
-    expect(answers).toEqual([REFUSED, THROTTLED]);
+    // Either may win.
+    expect(answers.sort((a, b) => a.status - b.status)).toEqual([REFUSED, THROTTLED]);
     expect(budgets()).toEqual([await budget(IP, 60)]);
   });
 
