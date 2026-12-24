@@ -9,7 +9,8 @@ The application shows **Resultado fiscal pendiente de conciliación**, the opera
 1. Record the document id, `codigo_generacion`, `numero_control`, status, `fiscal_operation_claim_id`, `fiscal_operation_claimed_at`, `fiscal_operation_kind`, and `fiscal_operation_event_id`. Do not copy donor data into the incident.
 2. For `INVALIDATION`, verify that `fiscal_operation_event_id` names exactly one `SIGNED` `dte_events` row whose `document_id` is the document and whose `event_type` is `INVALIDACION`.
 3. Check that exact operation through an authoritative MH channel. A timeout, connection reset, HTTP 408/429/5xx, empty or malformed 2xx body, missing local audit, or elapsed time is not proof that MH did not process it.
-4. Preserve the MH case/reference and a second-person approval. Take a D1 backup and keep issuance/invalidation quiesced during the incident change.
+4. If the claim belongs to a fiscal correction, record its `fiscal_corrections` row too: `id`, `status`, and `mh_dispatch_started_at`. A claim id that starts with `fiscal_correction_` belongs to the correction of a payment, and the rest of it is the correction's `id`. One that starts with `fiscal_claim_` belongs to the correction of a rejected CDE, and is that row's `fiscal_claim_id`. See [Correction not sent](#correction-not-sent) when `mh_dispatch_started_at` is null.
+5. Preserve the MH case/reference and a second-person approval. Take a D1 backup and keep issuance/invalidation quiesced during the incident change.
 
 ## Outcome 1: still unknown
 
@@ -40,7 +41,86 @@ The atomic batch must contain exactly these effects:
 2. Clear `fiscal_operation_claim_id`, `fiscal_operation_claimed_at`, `fiscal_operation_kind`, and `fiscal_operation_event_id`; stamp the unique reconciliation timestamp in `updated_at`. Do not change the document status or fiscal identity.
 3. Insert one `FISCAL_CLAIM_RELEASED_AFTER_RECONCILIATION` audit row only when that same document has the reconciliation timestamp, all claim fields are null, and the expected status is unchanged. Metadata must contain `outcome: NOT_RECEIVED`, the non-secret MH reference, operation kind, prior claim id, and reconciliation id.
 
-The document update and audit insert must each report `changes = 1`. Otherwise stop and do not retry.
+When a fiscal correction holds the claim, close it in the same batch, first. Left in `REVIEW_REQUIRED` it blocks every later step: the retry of a payment's CDE answers 409, and a rejected CDE cannot be corrected again.
+
+These are the statements. Replace each `:name` with its recorded value, or bind it. Leave the first one out when no correction holds the claim, or when the correction is already `FAILED`.
+
+```sql
+UPDATE fiscal_corrections
+   SET status = 'FAILED',
+       failure_code = 'MH_NOT_RECEIVED',
+       failure_message = 'Hacienda confirmó que no recibió el CDE corregido.',
+       completed_at = :reconciled_at,
+       updated_at = :reconciled_at
+ WHERE id = :correction_id
+   AND status IN ('PROCESSING', 'REVIEW_REQUIRED')
+   AND mh_dispatch_started_at IS NOT NULL
+   AND (fiscal_claim_id = :claim_id OR 'fiscal_correction_' || id = :claim_id)
+   AND EXISTS (
+     SELECT 1 FROM dte_documents
+      WHERE id = :document_id
+        AND status = :expected_status
+        AND fiscal_operation_claim_id = :claim_id
+        AND fiscal_operation_kind = 'TRANSMISSION'
+        AND fiscal_operation_event_id IS NULL
+   );
+
+UPDATE dte_documents
+   SET fiscal_operation_claim_id = NULL,
+       fiscal_operation_claimed_at = NULL,
+       fiscal_operation_kind = NULL,
+       fiscal_operation_event_id = NULL,
+       updated_at = :reconciled_at
+ WHERE id = :document_id
+   AND status = :expected_status
+   AND fiscal_operation_claim_id = :claim_id
+   AND fiscal_operation_kind = 'TRANSMISSION'
+   AND fiscal_operation_event_id IS NULL
+   AND NOT EXISTS (
+     SELECT 1 FROM fiscal_corrections
+      WHERE status IN ('QUEUED', 'PROCESSING', 'REVIEW_REQUIRED')
+        AND (fiscal_claim_id = :claim_id OR 'fiscal_correction_' || id = :claim_id)
+   );
+
+INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary, metadata_json)
+SELECT :audit_id, 'SYSTEM', 'FISCAL_CLAIM_RELEASED_AFTER_RECONCILIATION', 'dte_document', id,
+       'Operación fiscal liberada tras la conciliación',
+       json_object(
+         'outcome', 'NOT_RECEIVED',
+         'mhReference', :mh_reference,
+         'operationKind', 'TRANSMISSION',
+         'priorClaimId', :claim_id,
+         'reconciliationId', :reconciliation_id
+       )
+  FROM dte_documents
+ WHERE id = :document_id
+   AND status = :expected_status
+   AND updated_at = :reconciled_at
+   AND fiscal_operation_claim_id IS NULL
+   AND fiscal_operation_claimed_at IS NULL
+   AND fiscal_operation_kind IS NULL
+   AND fiscal_operation_event_id IS NULL;
+```
+
+Every statement run must report `changes = 1`. Otherwise stop and do not retry.
+
+#### Send the CDE again
+
+Releasing the claim sends nothing. It also takes the CDE out of **Fallos** and ends the daily alert, so finish this step before closing the incident. Restore normal issuance first.
+
+- If `transmission_deferred_at` is set, the scheduled job sends the CDE on its next run, within 15 minutes. **Reintentar DTE** is not available for it.
+- Otherwise nothing sends it by itself. Search for the CDE by its generation code and press **Reintentar DTE** once. It sends the same signed CDE, with the corrected data if there was a correction.
+
+The incident closes when the CDE is `ACCEPTED` or `REJECTED`. If the new attempt also ends without a result, the CDE has a new claim: start again from the evidence.
+
+### Correction not sent
+
+The alert **Corrección de CDE sin enviar a Hacienda** means that a correction holds the claim and its `mh_dispatch_started_at` is null. The Worker writes that column just before it calls MH and does not send without it, so this correction sent nothing and there is nothing to ask MH.
+
+- `QUEUED` or `PROCESSING`: change nothing. The scheduled job puts the correction back in the queue every 15 minutes. Find out why the queue does not finish it.
+- `FAILED`: only the correction of a payment stays like this. The next step depends on the status of the CDE.
+  - `SIGNED`: run the second and third statements of [Transmission NOT_RECEIVED](#transmission-not_received), where `:expected_status` is `'SIGNED'`, with `mh_dispatch_started_at IS NULL` as the reference, and send the CDE again as described there.
+  - Any other status, such as `PENDING`: change nothing. Keep the claim and escalate to whoever maintains the application, with the correction's `failure_code`. **Reintentar DTE** answers 409 for a `PENDING` CDE, so a released one could not be sent, and it would leave **Fallos** and end the daily alert.
 
 ### Invalidation NOT_RECEIVED
 
@@ -61,6 +141,7 @@ Never clear a definitive result merely to retry. Implement a reviewed incident b
 - Require exact document id, claim id, expected `SIGNED` status, `fiscal_operation_kind = 'TRANSMISSION'`, and `fiscal_operation_event_id IS NULL`.
 - For acceptance, persist `status = 'ACCEPTED'`, `sello_recibido`, MH state/observations, and `accepted_at`; clear all four claim columns; set `post_accept_finalized_at = NULL`; and insert `DTE_ACCEPTED` audit evidence in the same batch.
 - For explicit rejection, persist `status = 'REJECTED'`, the MH state/observations, and null acceptance/seal fields; clear all four claim columns; and insert `DTE_REJECTED` audit evidence in the same batch.
+- If a fiscal correction holds the claim, set its row to the same `ACCEPTED` or `REJECTED` status, with `completed_at`, in the same batch. Left in `REVIEW_REQUIRED`, it blocks the next correction.
 - After an accepted batch, the scheduled post-accept finalizer must first win `post_accept_finalization_claim_id`, complete the correlated donation intent and definitive `dteReceipt`, then owner-qualify `post_accept_finalized_at`. Immediately before the external email call it sets `post_accept_email_dispatch_started_at`. A stale lease with a null dispatch marker may be recovered automatically; a non-null marker without `SENT` or `FAILED` delivery evidence is outcome-ambiguous and remains locked for operator reconciliation. HTTP-provider sends carry the stable key `dte-email:<document id>:dteReceipt`; the finalization claim protects providers without idempotency support. Verify the intent/document link, one sent-or-explicitly-failed/skipped delivery record, the terminal audit, and cleared finalization-claim and dispatch-marker columns before closing the incident. If the intent cannot be correlated exactly, leave finalization pending and stop.
 
 ### Definitive invalidation result
@@ -93,3 +174,33 @@ A notice sent by hand while the Worker is sending the same one reaches the donor
    | No row, or only rows with `saved_by_worker = 0` and none `SENT` | The job has nothing to send. It is yours. |
 
 3. Send it once. Record it at once, before any other step of the incident: one `email_deliveries` row with `status = 'SENT'`, `email_type = 'dteInvalidation'`, the document id, the address it went to, `sent_at`, and no claim token. From then on the job neither sends that notice nor alerts about it, and the CDE leaves **Fallos**. If another means reached the donor, record that the same way and say how in the audit row.
+
+## Sending a CDE that is still PENDING
+
+A CDE can stay `PENDING` when its message was dead-lettered before the CDE was signed. The alert is **Mensaje de emisión agotó reintentos** and the CDE is in **Fallos**. Nothing sends it by itself, and **Reintentar DTE** answers 409. A new message on the issuance queue sends it.
+
+1. Read the CDE. This changes nothing:
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "SELECT id, status, signed_jws IS NOT NULL AS signed, fiscal_operation_claim_id IS NOT NULL AS claimed, transmission_deferred_at IS NOT NULL AS deferred, sello_recibido IS NOT NULL OR mh_estado IS NOT NULL AS mh_answered, (SELECT COUNT(*) FROM fiscal_corrections WHERE status IN ('QUEUED', 'PROCESSING', 'REVIEW_REQUIRED') AND (document_id = dte_documents.id OR wompi_event_id = dte_documents.wompi_event_id)) AS open_corrections FROM dte_documents WHERE codigo_generacion = '11111111-1111-4111-8111-111111111111';"
+   ```
+
+2. Go on only if it returns one row with `status = 'PENDING'` and `0` in the other five columns. The Worker signs a CDE and stores the signature before it sends it, so one with `signed = 0` never reached MH. In any other case do not send the message:
+
+   | What the query returns | What to do |
+   |---|---|
+   | `claimed = 1` | MH may have the CDE. Follow this runbook from [Evidence first](#evidence-first). |
+   | `open_corrections` above `0` | The correction sends it. The scheduled job puts one that stopped back in the queue. |
+   | `deferred = 1` | The scheduled job sends it. |
+   | `status = 'SIGNED'` and `0` in `claimed`, `deferred` and `open_corrections` | Press **Reintentar DTE** once. |
+   | Anything else | Stop and find out why. |
+
+3. In the Cloudflare dashboard open **Queues**, the issuance queue of that deployment (not the one that ends in `-dlq`), **Messages**, **Send**. Choose **JSON** and send this once, with the `id` that the query returned:
+
+   ```json
+   {"advancedDocumentId": "dte_11111111-1111-4111-8111-111111111111"}
+   ```
+
+   Use this message for a CDE of a payment too. Its original message would send it as well, but if that one were dead-lettered again there would be no second alert.
+
+4. Run the query again after a minute. The incident closes when the CDE is `ACCEPTED` or `REJECTED`. If it is still `PENDING`, do not send another message: the queue tries this one four times, and then a new alert arrives. Look for the cause in the Worker's logs. If it is `claimed = 1`, its result is not known: follow this runbook from [Evidence first](#evidence-first).

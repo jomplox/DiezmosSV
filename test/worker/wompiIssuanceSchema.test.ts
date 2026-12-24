@@ -310,7 +310,7 @@ describe("Wompi issuance reservation migration", () => {
     await expect(repo.markWompiIssuanceDeadLettered(
       "wompi_a",
       "attempt-old"
-    )).resolves.toBe(false);
+    )).resolves.toBeNull();
     expect(database.prepare(
       `SELECT issuance_status, issuance_attempt_id, issuance_error_message
        FROM wompi_events WHERE id = 'wompi_a'`
@@ -327,7 +327,7 @@ describe("Wompi issuance reservation migration", () => {
     await expect(repo.markWompiIssuanceDeadLettered(
       "wompi_a",
       "attempt-current"
-    )).resolves.toBe(true);
+    )).resolves.toEqual({ entity_type: "wompi_event", entity_id: "wompi_a" });
     expect(database.prepare(
       `SELECT issuance_status, issuance_attempt_id, issuance_error_code
        FROM wompi_events WHERE id = 'wompi_a'`
@@ -380,7 +380,7 @@ describe("Wompi issuance reservation migration", () => {
     await expect(repo.markWompiIssuanceDeadLettered(
       "wompi_a",
       "attempt-stalled"
-    )).resolves.toBe(false);
+    )).resolves.toBeNull();
   });
 
   it("establishes the stalled epoch from the pre-claim attempt against real SQLite", async () => {
@@ -1094,7 +1094,7 @@ describe("Wompi issuance reservation migration", () => {
     await expect(repo.markWompiIssuanceDeadLettered(
       "wompi_a",
       "attempt-dlq-winner"
-    )).resolves.toBe(true);
+    )).resolves.toEqual({ entity_type: "wompi_event", entity_id: "wompi_a" });
     await expect(repo.claimStalledWompiIssuanceAttempt(
       "wompi_a",
       "attempt-dlq-winner",
