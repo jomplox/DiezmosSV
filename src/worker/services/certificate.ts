@@ -1,5 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { formatDocument } from "../../shared/documentFormat";
+import { elSalvadorYearWindow } from "../../shared/elSalvadorCalendar";
 import { EL_SALVADOR_TIME_ZONE, formatElSalvadorDate } from "../../shared/legalWindows";
 import { formatCents } from "../../shared/money";
 import type { AnnualCertificateDonorTarget, Repository } from "../storage/repository";
@@ -24,8 +25,6 @@ const DONOR_CERTIFICATE_ENTITY_TYPE = "donor_certificate";
 export const ANNUAL_CERTIFICATE_PREVIEW_PAGE_SIZE = 50;
 export const ANNUAL_CERTIFICATE_BULK_DONOR_LIMIT = 10;
 export const ANNUAL_CERTIFICATE_DOSSIER_DOCUMENT_LIMIT = 25;
-
-const EL_SALVADOR_UTC_OFFSET_HOURS = 6;
 
 interface CertificateDonation {
   issuedAt: string;
@@ -57,15 +56,6 @@ export interface DonorCertificateSummary {
 interface CertificateEmisor {
   nombre: string;
   numDocumento: string;
-}
-
-// [startIso, endIso) in UTC for the given calendar year as observed in El Salvador
-// local time (fixed UTC-6, no DST — a constant offset is exact). Mirrors the
-// retention month-window helper, widened to a full year.
-export function elSalvadorYearWindow(year: number): { startIso: string; endIso: string } {
-  const start = new Date(Date.UTC(year, 0, 1, EL_SALVADOR_UTC_OFFSET_HOURS, 0, 0));
-  const end = new Date(Date.UTC(year + 1, 0, 1, EL_SALVADOR_UTC_OFFSET_HOURS, 0, 0));
-  return { startIso: start.toISOString(), endIso: end.toISOString() };
 }
 
 // A certificate year must be a well-formed four-digit year that is the current

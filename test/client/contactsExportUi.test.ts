@@ -22,9 +22,7 @@ describe("CRM contacts export UI contract", () => {
     expect(appSource).toContain("/api/exports/contacts?${params.toString()}");
     expect(appSource).toContain('new URLSearchParams({ environment })');
     expect(appSource).toContain('runAction("export-contacts"');
-    // Auth-header fetch → blob → anchor download, mirroring the F960 pattern.
-    expect(appSource).toContain("Authorization: `Bearer ${token}`");
-    expect(appSource).toContain('filenameFromDisposition(contentDisposition, "contactos-donantes.csv")');
+    expect(appSource).toContain('"contactos-donantes.csv"');
     expect(appSource).toContain('setToast("Contactos exportados")');
   });
 

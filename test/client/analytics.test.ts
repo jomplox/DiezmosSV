@@ -47,6 +47,22 @@ describe("analyticsRangePresets", () => {
     expect(anioAnterior.from).toBe("2025-01-01");
     expect(anioAnterior.to).toBe("2025-12-31");
   });
+
+  it.each([
+    // now, today, month start, three months back, year start, prior year, 90 days back
+    ["2027-01-01T05:59:59.999Z", "2026-12-31", "2026-12-01", "2026-10-01", "2026-01-01", "2025", "2026-10-03"],
+    ["2027-01-01T06:00:00.000Z", "2027-01-01", "2027-01-01", "2026-11-01", "2027-01-01", "2026", "2026-10-04"],
+    ["2028-02-29T06:00:00.000Z", "2028-02-29", "2028-02-01", "2027-12-01", "2028-01-01", "2027", "2027-12-02"],
+    ["2028-03-01T05:59:59.999Z", "2028-02-29", "2028-02-01", "2027-12-01", "2028-01-01", "2027", "2027-12-02"]
+  ])("uses the El Salvador local day at %s", (now, today, month, quarter, year, priorYear, ninety) => {
+    expect(analyticsRangePresets(new Date(now)).map(({ from, to }) => [from, to])).toEqual([
+      [month, today],
+      [quarter, today],
+      [year, today],
+      [`${priorYear}-01-01`, `${priorYear}-12-31`],
+      [ninety, today]
+    ]);
+  });
 });
 
 describe("monthlyChartModel", () => {

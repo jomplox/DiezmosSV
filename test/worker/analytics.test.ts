@@ -3,10 +3,6 @@ import {
   buildAnalytics,
   buildGivingSummary,
   comparisonRanges,
-  elSalvadorDayKey,
-  elSalvadorMonthKey,
-  elSalvadorWeekKey,
-  elSalvadorHourOfWeek,
   municipalityDisplayLabel,
   type AnalyticsDocumentRow,
   type AnalyticsIntentRow,
@@ -69,36 +65,6 @@ function manualDoc(overrides: Partial<AnalyticsDocumentRow>): AnalyticsDocumentR
 }
 
 const FULL_RANGE: AnalyticsRange = { from: "2020-01-01", to: "2030-12-31" };
-
-describe("El Salvador bucketing helpers (fixed UTC-6)", () => {
-  it("assigns an instant to the El Salvador local calendar month", () => {
-    // 2026-05-01T05:00Z is 2026-04-30 23:00 in El Salvador (UTC-6) -> April.
-    expect(elSalvadorMonthKey("2026-05-01T05:00:00.000Z")).toBe("2026-04");
-    // 2026-05-01T06:00Z is 2026-05-01 00:00 local -> May.
-    expect(elSalvadorMonthKey("2026-05-01T06:00:00.000Z")).toBe("2026-05");
-  });
-
-  it("assigns an instant to the El Salvador local day", () => {
-    expect(elSalvadorDayKey("2026-05-01T05:00:00.000Z")).toBe("2026-04-30");
-    expect(elSalvadorDayKey("2026-05-01T06:00:00.000Z")).toBe("2026-05-01");
-  });
-
-  it("keys weeks to the Monday of the El Salvador local week", () => {
-    // 2026-07-06 is a Monday in El Salvador local time.
-    expect(elSalvadorWeekKey("2026-07-06T18:00:00.000Z")).toBe("2026-07-06");
-    // 2026-07-08 (Wed) still keys to Monday 2026-07-06.
-    expect(elSalvadorWeekKey("2026-07-08T18:00:00.000Z")).toBe("2026-07-06");
-    // 2026-07-05 (Sun) keys to the prior Monday 2026-06-29.
-    expect(elSalvadorWeekKey("2026-07-05T18:00:00.000Z")).toBe("2026-06-29");
-  });
-
-  it("computes day-of-week (0=Mon..6=Sun) and hour in El Salvador local time", () => {
-    // Monday 12:00 local == 18:00Z.
-    expect(elSalvadorHourOfWeek("2026-07-06T18:00:00.000Z")).toEqual({ day: 0, hour: 12 });
-    // Sunday 23:00 local == Monday 05:00Z.
-    expect(elSalvadorHourOfWeek("2026-07-06T05:00:00.000Z")).toEqual({ day: 6, hour: 23 });
-  });
-});
 
 describe("buildAnalytics — Wompi-lane scoping", () => {
   it("counts only ACCEPTED documents in giving totals", () => {

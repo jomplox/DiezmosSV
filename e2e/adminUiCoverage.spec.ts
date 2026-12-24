@@ -1094,6 +1094,22 @@ test("keeps native F960 date inputs controlled and blocks a reversed range befor
   expect(harness.f960Downloads).toHaveLength(0);
 });
 
+test("returns to sign-in when a download finds the session expired", async ({ page }) => {
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/exports/f960.csv") return false;
+    await fulfillJson(route, { error: "Authentication required" }, 401);
+    return true;
+  });
+  await openView(page, "Exportar");
+  await page.getByLabel("Desde").fill("2026-08-01");
+  await page.getByLabel("Hasta").fill("2026-08-09");
+
+  await page.getByRole("button", { name: "Descargar CSV" }).click();
+
+  await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("diezmos_token"))).toBeNull();
+});
+
 test("uses neutral placeholders and empty-draft branding previews", async ({ page }) => {
   await installOwnerAdmin(page);
   await openView(page, "Configuración");

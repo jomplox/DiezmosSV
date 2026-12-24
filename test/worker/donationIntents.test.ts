@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { validateDonorData } from "../../src/worker/services/donations";
+import {
+  intentProviderFor,
+  IntentValidationError,
+  validateDonorData,
+  validateDraftIntentInput,
+  validateIntentInput
+} from "../../src/worker/services/donations";
 import { INTENT_EXPIRY_SWEEP_LIMIT, Repository } from "../../src/worker/storage/repository";
 import type { DonationIntentRecord } from "../../src/worker/types";
 import { makeIntent } from "./fixtures";
@@ -14,31 +20,69 @@ const validDonorData = {
   complemento: "Colonia Escalón"
 };
 
-function expectDonorValidationCode(body: Record<string, unknown>, code: string): void {
+function refusalOf(validate: () => unknown): { code: string; message: string } | null {
   try {
-    validateDonorData(body);
-    throw new Error("Expected donor validation to fail");
+    validate();
+    return null;
   } catch (error) {
-    expect(error).toMatchObject({ code });
+    if (!(error instanceof IntentValidationError)) throw error;
+    return { code: error.code, message: error.message };
   }
 }
 
-describe("donor data DTE schema boundaries", () => {
-  it.each(["02", "03", "37"])("caps document type %s at the schema maximum of 20 characters", (donorDocumentType) => {
-    expect(() => validateDonorData({ ...validDonorData, donorDocumentType, donorDocument: "A".repeat(20) })).not.toThrow();
-    expectDonorValidationCode(
-      { ...validDonorData, donorDocumentType, donorDocument: "A".repeat(21) },
-      donorDocumentType === "37" ? "invalid_document" : "invalid_identity_document"
-    );
+// The accepted set itself is owned by donorIntake.test.ts. This pins what the Worker
+// adds: the code and wording each refusal has always answered with.
+describe("donor intake refusals", () => {
+  const document = "Ingrese el documento del donante (máximo 20 caracteres).";
+  const identity = "Ingrese su documento (entre 5 y 20 caracteres).";
+  const razonSocial = "Ingrese la razón social (máximo 200 caracteres).";
+  const phone = "Ingrese un teléfono de 8 a 30 caracteres.";
+  const empresa = { donorDocumentType: "36", donorDocument: "0614-280390-112-1" };
+  const foreign = { departamento: "00", municipio: "00", distrito: "00" };
+
+  it.each<[string, Record<string, unknown>, string, string]>([
+    ["unknown document type", { donorDocumentType: "99" }, "invalid_document_type", "Seleccione un tipo de documento válido: DUI, Empresa, Otro, Pasaporte o Carnet de Residente."],
+    ["DUI check digit", { donorDocumentType: "13", donorDocument: "04182769-0" }, "invalid_dui", "DUI inválido: revise el número y el dígito verificador."],
+    ["short NIT", { ...empresa, donorDocument: "0614280390112", donorName: "Empresa" }, "invalid_nit", "Ingrese el NIT de la empresa (14 dígitos)."],
+    ["4-character passport", { donorDocument: "A123" }, "invalid_identity_document", identity],
+    ["21-character passport", { donorDocument: "A".repeat(21) }, "invalid_identity_document", identity],
+    ["21-character carnet", { donorDocumentType: "02", donorDocument: "A".repeat(21) }, "invalid_identity_document", identity],
+    ["blank Otro", { donorDocumentType: "37", donorDocument: " " }, "invalid_document", document],
+    ["21-character Otro", { donorDocumentType: "37", donorDocument: "A".repeat(21) }, "invalid_document", document],
+    ["missing razón social", empresa, "invalid_razon_social", razonSocial],
+    ["201-character razón social", { ...empresa, donorName: "x".repeat(201) }, "invalid_razon_social", razonSocial],
+    ["7-character phone", { donorPhone: "1".repeat(7) }, "invalid_phone", phone],
+    ["31-character phone", { donorPhone: "1".repeat(31) }, "invalid_phone", phone],
+    ["unknown departamento", { departamento: "99" }, "invalid_departamento", "Seleccione un departamento válido."],
+    ["municipio of another departamento", { departamento: "01" }, "invalid_municipio", "Seleccione un municipio válido para el departamento."],
+    ["distrito of another departamento", { departamento: "01", municipio: "13" }, "invalid_distrito", "Seleccione un distrito válido para el departamento."],
+    ["201-character complemento", { complemento: "x".repeat(201) }, "invalid_complemento", "La dirección no debe exceder 200 caracteres."],
+    ["foreign donor without a país", foreign, "invalid_pais", "Seleccione un país válido."],
+    ["foreign donor residing in SV", { ...foreign, pais: "SV" }, "invalid_pais_sv", "Si reside en El Salvador, seleccione su departamento, municipio y distrito."]
+  ])("answers %s with its own code and message", (_name, overrides, code, message) => {
+    expect(refusalOf(() => validateDonorData({ ...validDonorData, ...overrides }))).toEqual({ code, message });
   });
 
-  it("accepts an absent phone or 8-30 characters and rejects values outside the schema range", () => {
-    for (const donorPhone of [undefined, "1".repeat(8), "1".repeat(30)]) {
-      expect(() => validateDonorData({ ...validDonorData, donorPhone })).not.toThrow();
-    }
-    for (const donorPhone of ["1".repeat(7), "1".repeat(31)]) {
-      expectDonorValidationCode({ ...validDonorData, donorPhone }, "invalid_phone");
-    }
+  it("answers with the first wrong field when several are wrong", () => {
+    const wrong = { donorDocumentType: "36", donorDocument: "1", donorPhone: "1", departamento: "99", complemento: "x".repeat(201) };
+    expect(refusalOf(() => validateDonorData(wrong))?.code).toBe("invalid_nit");
+    expect(refusalOf(() => validateDonorData({ ...wrong, donorDocument: empresa.donorDocument }))?.code).toBe("invalid_razon_social");
+    expect(refusalOf(() => validateDonorData({ ...validDonorData, ...foreign, complemento: "x".repeat(201) }))?.code).toBe("invalid_complemento");
+  });
+
+  it.each([
+    ["", "Ingrese un monto válido en dólares."],
+    ["0", "Ingrese un monto válido en dólares."],
+    ["0.99", "El monto debe estar entre $1.00 y $20,000.00."],
+    ["20000.01", "El monto debe estar entre $1.00 y $20,000.00."]
+  ])("refuses the amount %j", (amount, message) => {
+    expect(refusalOf(() => validateIntentInput({ ...validDonorData, amount }))).toEqual({ code: "invalid_amount", message });
+  });
+
+  it("keeps Wompi's lower limit for a draft and for a gift n1co cannot take", () => {
+    const refusal = { code: "invalid_amount", message: "El monto debe estar entre $1.00 y $1,000.00." };
+    expect(refusalOf(() => validateDraftIntentInput({ amount: "1000.01" }))).toEqual(refusal);
+    expect(refusalOf(() => intentProviderFor(100_001, false))).toEqual(refusal);
   });
 });
 

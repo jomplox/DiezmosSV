@@ -36,6 +36,7 @@ import type {
   StripeSettingsState,
   WompiNotificationSettings
 } from "./types";
+import type { AdminRequest } from "./adminRequest";
 import {
   type Branding,
   BRANDING_LOGO_ACCEPT,
@@ -66,7 +67,6 @@ import {
   getCat013Municipalities
 } from "../shared/catalogs";
 import {
-  api,
   CatalogSelect,
   catalogSelectValue,
   type CredentialFormInput,
@@ -91,7 +91,7 @@ export function CredentialsPanel({
   wompiNotificationsDraft,
   alertEmailDraft,
   branding,
-  token,
+  request,
   input,
   busy,
   emissionBusy,
@@ -136,7 +136,7 @@ export function CredentialsPanel({
   wompiNotificationsDraft: WompiNotificationSettings;
   alertEmailDraft: string;
   branding: Branding;
-  token: string;
+  request: AdminRequest;
   input: CredentialFormInput;
   busy: boolean;
   emissionBusy: boolean;
@@ -321,7 +321,7 @@ export function CredentialsPanel({
                 onSubmit={onEmailTemplateSubmit}
               />
             ) : activeSection === "marca" ? (
-              <BrandingEditor branding={branding} token={token} onSave={onBrandingSave} runAccountOperation={runAccountOperation} />
+              <BrandingEditor branding={branding} request={request} onSave={onBrandingSave} />
             ) : (
               <form
                 className="credential-form-panel credential-detail-panel"
@@ -962,14 +962,12 @@ export function CredentialsPanel({
 // bumps the version so every <img src="/api/branding/logo?v="> refreshes.
 function BrandingEditor({
   branding,
-  token,
-  onSave,
-  runAccountOperation
+  request,
+  onSave
 }: {
   branding: Branding;
-  token: string;
+  request: AdminRequest;
   onSave: (next: Branding) => void;
-  runAccountOperation: <T>(operation: () => Promise<T>) => Promise<T>;
 }) {
   const [displayName, setDisplayName] = useState(branding.displayName);
   const [accentColor, setAccentColor] = useState(branding.accentColor);
@@ -1015,12 +1013,10 @@ function BrandingEditor({
     setError("");
     setSavingText(true);
     try {
-      const result = await runAccountOperation(() =>
-        api<{ displayName: string; accentColor: string; supportEmail: string }>("/api/settings/branding", token, {
-          method: "PUT",
-          body: { displayName: displayName.trim(), accentColor: accentColor.trim().toLowerCase(), supportEmail: supportEmail.trim().toLowerCase() }
-        })
-      );
+      const result = await request.json<{ displayName: string; accentColor: string; supportEmail: string }>("/api/settings/branding", {
+        method: "PUT",
+        body: { displayName: displayName.trim(), accentColor: accentColor.trim().toLowerCase(), supportEmail: supportEmail.trim().toLowerCase() }
+      });
       setDisplayName(result.displayName);
       setAccentColor(result.accentColor);
       setSupportEmail(result.supportEmail);
@@ -1046,18 +1042,7 @@ function BrandingEditor({
     }
     setLogoBusy(true);
     try {
-      const data = await runAccountOperation(async () => {
-        const response = await fetch("/api/settings/branding/logo", {
-          method: "PUT",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type },
-          body: file
-        });
-        const result = (await response.json().catch(() => ({}))) as { logoVersion?: string; message?: string; error?: string };
-        if (!response.ok) {
-          throw new Error(String(result.message ?? result.error ?? `HTTP ${response.status}`));
-        }
-        return result;
-      });
+      const data = await request.upload<{ logoVersion?: string }>("/api/settings/branding/logo", file);
       const nextVersion = data.logoVersion ?? null;
       setLogoVersion(nextVersion);
       setPreviewUrl(null);
@@ -1077,7 +1062,7 @@ function BrandingEditor({
     setLogoError("");
     setLogoBusy(true);
     try {
-      await runAccountOperation(() => api<{ ok: true }>("/api/settings/branding/logo", token, { method: "DELETE" }));
+      await request.json<{ ok: true }>("/api/settings/branding/logo", { method: "DELETE" });
       setLogoVersion(null);
       setPreviewUrl(null);
       onSave(draftBranding({ logoVersion: null }));
@@ -1107,18 +1092,7 @@ function BrandingEditor({
     }
     setDonorLogoBusy(true);
     try {
-      const data = await runAccountOperation(async () => {
-        const response = await fetch("/api/settings/branding/donor-logo", {
-          method: "PUT",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type },
-          body: file
-        });
-        const result = (await response.json().catch(() => ({}))) as { donorLogoVersion?: string; message?: string; error?: string };
-        if (!response.ok) {
-          throw new Error(String(result.message ?? result.error ?? `HTTP ${response.status}`));
-        }
-        return result;
-      });
+      const data = await request.upload<{ donorLogoVersion?: string }>("/api/settings/branding/donor-logo", file);
       const nextVersion = data.donorLogoVersion ?? null;
       setDonorLogoVersion(nextVersion);
       setDonorPreviewUrl(null);
@@ -1138,7 +1112,7 @@ function BrandingEditor({
     setDonorLogoError("");
     setDonorLogoBusy(true);
     try {
-      await runAccountOperation(() => api<{ ok: true }>("/api/settings/branding/donor-logo", token, { method: "DELETE" }));
+      await request.json<{ ok: true }>("/api/settings/branding/donor-logo", { method: "DELETE" });
       setDonorLogoVersion(null);
       setDonorPreviewUrl(null);
       onSave(draftBranding({ donorLogoVersion: null }));

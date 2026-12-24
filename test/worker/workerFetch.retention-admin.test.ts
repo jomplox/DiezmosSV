@@ -6,9 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import {
   RETENTION_CANONICAL_TABLES,
-  elSalvadorMonth,
   type RetentionManifest
 } from "../../src/worker/services/retention";
+import { elSalvadorMonth } from "../../src/shared/elSalvadorCalendar";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
 import type { Env } from "../../src/worker/types";
 import { env, FakeArchiveBucket, InMemoryD1 } from "./support/inMemoryD1";
