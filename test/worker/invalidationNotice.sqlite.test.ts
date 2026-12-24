@@ -222,6 +222,17 @@ describe("the notice of an accepted invalidation", () => {
     expect(rig.notices()).toEqual([expect.objectContaining({ status: "SENT", attempt_no: 2 })]);
   });
 
+  it("is left alone by a scheduled job that runs while the request is sending it", async () => {
+    const rig = buildRig();
+    rig.provider.onSend = () => rig.runScheduledJob();
+
+    expect(await rig.invalidate()).toMatchObject({ status: 200, body: { accepted: true, emailSent: true } });
+
+    expect(rig.toDonor()).toHaveLength(1);
+    expect(rig.notices()).toEqual([expect.objectContaining({ status: "SENT", attempt_no: 1 })]);
+    expect(rig.alerts()).toEqual([]);
+  });
+
   it("does not hold up the other notices when one fails", async () => {
     const rig = buildRig();
     insertDocument(rig.database, acceptedDocument({
@@ -333,13 +344,16 @@ describe("the scheduled job", () => {
     expect(rig.messages).toEqual([]);
   });
 
-  it("does not send a notice that staff already sent by hand", async () => {
+  it.each([
+    ["was not sent", (rig: Rig) => rig.provider.failOnce(notSent())],
+    ["has no recorded result", (rig: Rig) => rig.d1.failOn(FINALIZE)]
+  ])("neither sends nor asks about a notice that %s and staff then sent by hand", async (_case, fault) => {
     const rig = buildRig();
-    rig.provider.failOnce(notSent());
+    fault(rig);
     await rig.invalidate();
     insertRow(rig.database, "email_deliveries", { ...before, id: "email_by_hand", status: "SENT" });
 
-    await rig.later(MINUTE);
+    await rig.later(16 * MINUTE);
     await rig.later(25 * HOUR);
 
     expect(rig.toDonor()).toHaveLength(1);
@@ -376,7 +390,7 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
   let failure: unknown;
   let once = false;
   const provider = {
-    onSend: undefined as (() => void) | undefined,
+    onSend: undefined as (() => unknown) | undefined,
     fail: (error: unknown) => { failure = error; once = false; },
     failOnce: (error: unknown) => { failure = error; once = true; }
   };
@@ -395,7 +409,7 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
       send: async (message: unknown) => {
         messages.push(message as Message);
         if ((message as Message).to !== ALERT_RECIPIENT) {
-          provider.onSend?.();
+          await provider.onSend?.();
           const error = failure;
           if (once) failure = undefined;
           if (error) throw error;
