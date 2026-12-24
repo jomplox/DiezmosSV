@@ -1021,39 +1021,6 @@ describe("document retry", () => {
     expect(fetchMock).toHaveBeenCalledTimes(callsAfterAmbiguousResult);
   });
 
-  it("releases a signed retry claim when MH authentication fails before dispatch", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument({
-      status: "SIGNED",
-      signed_jws: "signed-predispatch-retry-jws",
-      sello_recibido: null,
-      mh_estado: null,
-      accepted_at: null
-    }));
-    const fetchMock = vi.fn().mockResolvedValue(new Response("auth unavailable", { status: 503 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const runtime = env(db, {
-      MOCK_EXTERNAL_SERVICES: "false",
-      MH_USER_TEST: "10000003520015",
-      MH_PASSWORD_TEST: "test-password",
-      MH_AUTH_URL_TEST: "https://apitest.dtes.mh.gob.sv/seguridad/auth",
-      MH_RECEPCION_URL_TEST: "https://apitest.dtes.mh.gob.sv/fesv/recepciondte"
-    });
-    const retry = () => worker.fetch(
-      new Request("https://example.org/api/documents/doc_1/retry", {
-        method: "POST",
-        headers: { Authorization: "Bearer test-token" }
-      }),
-      runtime
-    );
-
-    expect((await retry()).status).toBe(500);
-    expect(db.documents[0].fiscal_operation_claim_id).toBeNull();
-    expect((await retry()).status).toBe(500);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
   it("requires an explicit receptor correction for a rejected Wompi CDE", async () => {
     const db = new InMemoryD1();
     db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };

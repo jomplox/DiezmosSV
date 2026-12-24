@@ -4,7 +4,7 @@ import { EmailService } from "../../src/worker/services/email";
 import type { Env } from "../../src/worker/types";
 import { env, InMemoryD1 } from "./support/inMemoryD1";
 import { migratedDatabase } from "./support/migratedDatabase";
-import { sqliteD1 } from "./support/sqliteD1";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 
 installWorkerFetchGlobals();
@@ -476,9 +476,7 @@ describe("Stripe public donation routes", () => {
     expect((await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" })).response.status)
       .toBe(502);
 
-    const concurrent = withSynchronizedStripeReservationReads(database);
-    const concurrentEnv = { ...proxyEnv, DB: concurrent.db };
-    concurrent.synchronizeNextPair();
+    const concurrentEnv = { ...proxyEnv, DB: withSynchronizedStripeReservationReads(database) };
     const firstRetry = createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" });
     const secondRetry = createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" });
     await providerStarted;
@@ -677,9 +675,10 @@ describe("Stripe public donation routes", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:16:00.000Z") });
     seedDefiniteFailureCheckout(database, { claimId: "concurrent_old_retry_claim" });
     const providerFetch = stubSuccessfulStripeCreation();
-    const synchronized = withSynchronizedStripeReservationReads(database);
-    synchronized.synchronizeNextPair();
-    const concurrentEnv = { ...stripeProxyEnv(workerEnv), DB: synchronized.db };
+    const concurrentEnv = {
+      ...stripeProxyEnv(workerEnv),
+      DB: withSynchronizedStripeReservationReads(database)
+    };
 
     const results = await Promise.all([
       createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" }),
@@ -931,8 +930,7 @@ describe("Stripe public donation routes", () => {
       throw new Error(`Unexpected Stripe request: ${request.method} ${url.pathname}`);
     });
     vi.stubGlobal("fetch", fetchMock);
-    const deferred = withDeferredStripeAttachment(database);
-    const proxyEnv = stripeProxyEnv({ ...workerEnv, DB: deferred.db });
+    const proxyEnv = stripeProxyEnv({ ...workerEnv, DB: withFirstStripeAttachmentFailing(database) });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     const created = await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" });
@@ -954,7 +952,6 @@ describe("Stripe public donation routes", () => {
       idempotency_generation: 1
     });
 
-    deferred.allowAttachments();
     const recovered = await worker.fetch(new Request(
       `${origin}/api/donations/stripe/session/${String(created.body.sessionId)}`
     ), { ...proxyEnv, DONATION_INTAKE_DISABLED: "true" });
@@ -1463,9 +1460,10 @@ describe("Stripe public donation routes", () => {
       const request = input instanceof Request ? input : new Request(input, init);
       return stripeCheckoutJson(new URLSearchParams(await request.text()));
     }));
-    const concurrent = withSynchronizedStripeReservationReads(database);
-    concurrent.synchronizeNextPair();
-    const concurrentEnv = { ...stripeProxyEnv(workerEnv), DB: concurrent.db };
+    const concurrentEnv = {
+      ...stripeProxyEnv(workerEnv),
+      DB: withSynchronizedStripeReservationReads(database)
+    };
     const [first, second] = await Promise.all([
       createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" }, "203.0.113.55"),
       createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" }, "203.0.113.55")
@@ -1655,148 +1653,47 @@ function stubSuccessfulStripeCreation(): ReturnType<typeof vi.fn<typeof fetch>> 
   return providerFetch;
 }
 
+// A rival spends the last creation attempt just before the retry's CAS, which then finds
+// nothing to update. The first `releaseFailures` releases of the retry's claim fail.
 function withLosingDefiniteRetryCas(
   database: ReturnType<typeof migratedDatabase>,
   releaseFailures = 0
 ): { db: D1Database; releaseAttempts(): number } {
-  const base = sqliteD1(database);
-  let releaseAttempts = 0;
+  const d1 = new SqliteD1(database);
+  const release = "DELETE FROM provider_creation_claims";
+  d1.pauseBefore(/UPDATE stripe_checkout_sessions[\s\S]+provider_creation_claim_id IS \?/, () => {
+    database.exec("UPDATE stripe_checkout_sessions SET creation_attempt_count = 3");
+  });
+  if (releaseFailures > 0) d1.failOn(release, { times: releaseFailures });
   return {
-    db: {
-      prepare(sql: string) {
-        const statement = base.prepare(sql);
-        if (
-          sql.includes("UPDATE stripe_checkout_sessions")
-          && sql.includes("provider_creation_claim_id = ?")
-          && sql.includes("creation_outcome_class = 'DEFINITE_FAILURE'")
-        ) {
-          const mutable = statement as unknown as {
-            first: <T>() => Promise<T | null>;
-          };
-          mutable.first = async <T>() => null as T | null;
-        }
-        if (sql.includes("DELETE FROM provider_creation_claims")) {
-          const mutable = statement as unknown as {
-            run: (...args: unknown[]) => Promise<D1Result>;
-          };
-          const run = mutable.run.bind(mutable);
-          mutable.run = async (...args: unknown[]) => {
-            releaseAttempts += 1;
-            if (releaseAttempts <= releaseFailures) {
-              throw new Error("injected provider claim release failure");
-            }
-            return run(...args);
-          };
-        }
-        return statement;
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return base.batch(statements);
-      }
-    } as D1Database,
-    releaseAttempts() {
-      return releaseAttempts;
-    }
+    db: d1.database,
+    releaseAttempts: () => d1.statements.filter(({ sql }) => sql.includes(release)).length
   };
 }
 
-function withFailingStripeReservation(
-  database: ReturnType<typeof migratedDatabase>
-): D1Database {
-  const base = sqliteD1(database);
-  return {
-    prepare(sql: string) {
-      const statement = base.prepare(sql);
-      if (sql.includes("INSERT OR IGNORE INTO stripe_checkout_sessions")) {
-        const mutable = statement as unknown as {
-          run: (...args: unknown[]) => Promise<D1Result>;
-        };
-        mutable.run = async () => {
-          throw new Error("injected Stripe reservation persistence failure");
-        };
-      }
-      return statement;
-    },
-    batch(statements: D1PreparedStatement[]) {
-      return base.batch(statements);
-    }
-  } as D1Database;
+function withFailingStripeReservation(database: ReturnType<typeof migratedDatabase>): D1Database {
+  const d1 = new SqliteD1(database);
+  d1.failOn("INSERT OR IGNORE INTO stripe_checkout_sessions");
+  return d1.database;
 }
 
-function withDeferredStripeAttachment(database: ReturnType<typeof migratedDatabase>): {
-  db: D1Database;
-  allowAttachments(): void;
-} {
-  const base = sqliteD1(database);
-  let rejectAttachments = true;
-  return {
-    db: {
-      prepare(sql: string) {
-        const statement = base.prepare(sql);
-        if (/UPDATE stripe_checkout_sessions[\s\S]+SET stripe_session_id\s*=/.test(sql)) {
-          const mutable = statement as unknown as {
-            run: (...args: unknown[]) => Promise<D1Result>;
-            first: (...args: unknown[]) => Promise<unknown>;
-          };
-          const run = mutable.run.bind(mutable);
-          const first = mutable.first.bind(mutable);
-          mutable.run = async (...args: unknown[]) => {
-            if (rejectAttachments) throw new Error("deferred attachment fixture");
-            return run(...args);
-          };
-          mutable.first = async (...args: unknown[]) => {
-            if (rejectAttachments) throw new Error("deferred attachment fixture");
-            return first(...args);
-          };
-        }
-        return statement;
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return base.batch(statements);
-      }
-    } as D1Database,
-    allowAttachments() {
-      rejectAttachments = false;
-    }
-  };
+function withFirstStripeAttachmentFailing(database: ReturnType<typeof migratedDatabase>): D1Database {
+  const d1 = new SqliteD1(database);
+  d1.failOn(/UPDATE stripe_checkout_sessions\s+SET stripe_session_id\s*=/);
+  return d1.database;
 }
 
-function withSynchronizedStripeReservationReads(database: ReturnType<typeof migratedDatabase>): {
-  db: D1Database;
-  synchronizeNextPair(): void;
-} {
-  const base = sqliteD1(database);
-  let readsRemaining = 0;
-  let releaseReads: (() => void) | null = null;
-  let readBarrier = Promise.resolve();
-  return {
-    db: {
-      prepare(sql: string) {
-        const statement = base.prepare(sql);
-        if (sql === "SELECT * FROM stripe_checkout_sessions WHERE request_id = ?") {
-          const mutable = statement as unknown as {
-            first: (...args: unknown[]) => Promise<unknown>;
-          };
-          const first = mutable.first.bind(mutable);
-          mutable.first = async (...args: unknown[]) => {
-            const snapshot = await first(...args);
-            if (readsRemaining > 0) {
-              readsRemaining -= 1;
-              if (readsRemaining === 0) releaseReads?.();
-              await readBarrier;
-            }
-            return snapshot;
-          };
-        }
-        return statement;
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return base.batch(statements);
-      }
-    } as D1Database,
-    synchronizeNextPair() {
-      readsRemaining = 2;
-      readBarrier = new Promise<void>((resolve) => { releaseReads = resolve; });
-    }
-  };
+// Holds the first two reservation reads until both have arrived, so both requests act on
+// the same row.
+function withSynchronizedStripeReservationReads(database: ReturnType<typeof migratedDatabase>): D1Database {
+  const d1 = new SqliteD1(database);
+  let arrived = 0;
+  let release = () => {};
+  const bothArrived = new Promise<void>((resolve) => { release = resolve; });
+  d1.pauseBefore("SELECT * FROM stripe_checkout_sessions WHERE request_id = ?", () => {
+    arrived += 1;
+    if (arrived === 2) release();
+    return bothArrived;
+  }, { times: 2 });
+  return d1.database;
 }
