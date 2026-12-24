@@ -1117,6 +1117,37 @@ test("keeps the Documentos list compact and opens a CDE from the keyboard", asyn
   expect(await donorValue.evaluate((element) => getComputedStyle(element).fontSize)).toBe("14px");
 });
 
+test("shows a CDE's new state when it changed while its receipt was being resent", async ({ page }) => {
+  const message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
+  let document = listedDocument(1, {
+    status: "SIGNED", transmission_deferred_at: "2026-08-01T16:00:00.000Z", sello_recibido: null, mh_estado: null, accepted_at: null
+  });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/documents") {
+      await fulfillJson(route, { documents: [document], hasMore: false, nextCursor: null, limit: 50 });
+      return true;
+    }
+    if (url.pathname === "/api/documents/dte_01/resend") {
+      document = { ...document, status: "REJECTED", transmission_deferred_at: null, mh_estado: "RECHAZADO" };
+      await fulfillJson(route, { error: "receipt_superseded", message }, 409);
+      return true;
+    }
+    if (url.pathname === "/api/documents/dte_01") {
+      await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery: null, fiscalReconciliation: null, audit: [] });
+      return true;
+    }
+    return false;
+  });
+  const row = page.getByRole("table").locator("tbody tr").first();
+  await expect(row).toContainText("EN TRÁMITE");
+  await row.click();
+
+  await page.getByRole("button", { name: "Reenviar correo" }).click();
+
+  await expect(page.getByText(message)).toBeVisible();
+  await expect(row).toContainText("RECHAZADO");
+});
+
 test("lists each CDE as a card on a phone, without sideways scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installDocumentList(page);

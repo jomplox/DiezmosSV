@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import type { DatabaseSync } from "node:sqlite";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   intentProviderFor,
   IntentValidationError,
@@ -9,6 +10,9 @@ import {
 import { INTENT_EXPIRY_SWEEP_LIMIT, Repository } from "../../src/worker/storage/repository";
 import type { DonationIntentRecord } from "../../src/worker/types";
 import { makeIntent } from "./fixtures";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertRow, storedRow, storedRows } from "./support/rows";
+import { sqliteD1 } from "./support/sqliteD1";
 
 const validDonorData = {
   donorDocumentType: "03",
@@ -86,71 +90,21 @@ describe("donor intake refusals", () => {
   });
 });
 
-// Lightweight D1 fake: records every prepared SQL + bindings and serves rows from
-// a seeded map, so we can assert the SQL shapes of the donation-intent methods
-// without standing up the full InMemoryD1 fake (which Task 2 will extend).
-class RecordingD1 {
-  readonly calls: Array<{ sql: string; args: unknown[] }> = [];
-  readonly intents = new Map<string, DonationIntentRecord>();
-  intentDatosUpdateSucceeds = false;
-
-  prepare(sql: string) {
-    return new RecordingStatement(this, sql);
-  }
-}
-
-class RecordingStatement {
-  private args: unknown[] = [];
-  constructor(private readonly db: RecordingD1, private readonly sql: string) {}
-
-  bind(...args: unknown[]): this {
-    this.args = args;
-    return this;
-  }
-
-  async first<T>(): Promise<T | null> {
-    this.db.calls.push({ sql: this.sql, args: this.args });
-    if (this.sql.includes("UPDATE donation_intents") && this.sql.includes("RETURNING id")) {
-      return (this.db.intentDatosUpdateSucceeds
-        ? {
-            id: String(this.args.at(-3)),
-            wompi_url_enlace: "https://s.wompi.sv/987654",
-            wompi_url_enlace_largo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=773b3c29-abc"
-          }
-        : null) as T | null;
-    }
-    if (this.sql.includes("FROM donation_intents WHERE id = ?")) {
-      return (this.db.intents.get(String(this.args[0])) ?? null) as T | null;
-    }
-    return null;
-  }
-
-  async run(): Promise<Record<string, never>> {
-    this.db.calls.push({ sql: this.sql, args: this.args });
-    return {};
-  }
-
-  async all<T>(): Promise<{ results: T[] }> {
-    this.db.calls.push({ sql: this.sql, args: this.args });
-    return { results: [] };
-  }
-}
-
-function repo(): { repository: Repository; db: RecordingD1 } {
-  const db = new RecordingD1();
-  return { repository: new Repository(db as unknown as D1Database), db };
-}
-
 describe("donation intents repository", () => {
-  it("inserts a PENDING intent with an expiry and returns the created row", async () => {
-    const { repository, db } = repo();
-    db.intents.set("di_seed", seedIntent({ id: "di_seed" }));
+  let database: DatabaseSync;
+  let repository: Repository;
 
+  beforeEach(() => {
+    database = migratedDatabase();
+    repository = new Repository(sqliteD1(database));
+  });
+
+  it("stores a PENDING intent as given and returns it", async () => {
     const created = await repository.createDonationIntent({
       id: "di_seed",
       amountCents: 2550,
       // Name and email are no longer collected on the form — they arrive on the
-      // webhook from Wompi — so a non-NIT intent binds null for both.
+      // webhook from Wompi — so a non-NIT intent stores null for both.
       donorName: null,
       donorDocumentType: "13",
       donorDocument: "000000000",
@@ -168,33 +122,29 @@ describe("donation intents repository", () => {
       providerCreationClaimId: "provider_seed"
     });
 
-    expect(created.id).toBe("di_seed");
-    const insert = db.calls.find((call) => call.sql.includes("INSERT INTO donation_intents"));
-    expect(insert).toBeTruthy();
-    // PENDING is the seeded status for a new intent (written as a SQL literal).
-    expect(insert!.sql).toContain("'PENDING'");
-    // The 0011 column set: donor_pais rides between the address and the client ip.
-    expect(insert!.sql).toContain("donor_pais");
-    // The 0012 column: gift_type is appended LAST so existing positional binds hold.
-    expect(insert!.sql).toContain("gift_type");
-    expect(insert!.args).toContain("2026-07-05T13:00:00.000Z");
-    expect(insert!.args).toContain(2550);
-    expect(insert!.args).toContain("203.0.113.9");
-    // donor_name and donor_email are bound null (positions 3 and 6 of the VALUES list).
-    expect(insert!.args[2]).toBeNull();
-    expect(insert!.args[5]).toBeNull();
-    // donor_pais is bound null for a domestic intent (position 12, after complemento).
-    expect(insert!.args[11]).toBeNull();
-    // The capability hash and admission provenance follow gift_type.
-    expect(insert!.args[14]).toBeNull();
-    expect(insert!.args[15]).toBeNull();
-    expect(insert!.args[16]).toBe("provider_seed");
+    expect(created).toEqual(storedIntent("di_seed"));
+    expect(created).toMatchObject({
+      status: "PENDING",
+      amount_cents: 2550,
+      donor_name: null,
+      donor_document_type: "13",
+      donor_document: "000000000",
+      donor_email: null,
+      donor_phone: null,
+      direccion_departamento: "06",
+      direccion_municipio: "22",
+      direccion_distrito: "01",
+      direccion_complemento: "San Salvador",
+      donor_pais: null,
+      gift_type: null,
+      client_ip: "203.0.113.9",
+      expires_at: "2026-07-05T13:00:00.000Z",
+      datos_token_hash: null,
+      provider_creation_claim_id: "provider_seed"
+    });
   });
 
-  it("binds the razón social and país when the intent carries them (NIT / foreign path)", async () => {
-    const { repository, db } = repo();
-    db.intents.set("di_foreign", seedIntent({ id: "di_foreign" }));
-
+  it("stores the razón social and país when the intent carries them (NIT / foreign path)", async () => {
     await repository.createDonationIntent({
       id: "di_foreign",
       amountCents: 5000,
@@ -215,23 +165,21 @@ describe("donation intents repository", () => {
       providerCreationClaimId: "provider_foreign"
     });
 
-    const insert = db.calls.find((call) => call.sql.includes("INSERT INTO donation_intents"));
-    expect(insert).toBeTruthy();
-    expect(insert!.args).toContain("Empresa Ejemplo, S.A. de C.V.");
-    expect(insert!.args).toContain("US");
-    expect(insert!.args).toContain("0614-280390-112-1");
-    // A chosen gift type is bound as the last INSERT arg.
-    expect(insert!.args).toContain("DIEZMO");
-    expect(insert!.args[14]).toBe("DIEZMO");
-    expect(insert!.args[15]).toBe("a".repeat(64));
-    expect(insert!.args[16]).toBe("provider_foreign");
+    expect(storedIntent("di_foreign")).toMatchObject({
+      donor_name: "Empresa Ejemplo, S.A. de C.V.",
+      donor_document_type: "36",
+      donor_document: "0614-280390-112-1",
+      direccion_complemento: "742 Evergreen Terrace, Springfield",
+      donor_pais: "US",
+      gift_type: "DIEZMO",
+      datos_token_hash: "a".repeat(64),
+      provider_creation_claim_id: "provider_foreign"
+    });
   });
 
-  it("consumes a datos capability with one guarded UPDATE RETURNING", async () => {
-    const { repository, db } = repo();
-    db.intentDatosUpdateSucceeds = true;
-
-    const updated = await repository.applyIntentDatosWithCapability("di_1", "b".repeat(64), {
+  describe("datos capability", () => {
+    const capability = "b".repeat(64);
+    const datos = {
       donorDocumentType: "13",
       donorDocument: "10000001-9",
       donorName: null,
@@ -241,35 +189,62 @@ describe("donation intents repository", () => {
       direccionDistrito: "14",
       direccionComplemento: "Colonia Escalón",
       donorPais: null
+    } as const;
+
+    function insertDraft(overrides: Partial<DonationIntentRecord> = {}): void {
+      insertRow(database, "donation_intents", {
+        ...makeIntent({ id: "di_1" }),
+        donor_document: null,
+        wompi_url_enlace: "https://s.wompi.sv/987654",
+        wompi_url_enlace_largo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=773b3c29-abc",
+        datos_token_hash: capability,
+        expires_at: "2099-01-01T00:00:00.000Z",
+        ...overrides
+      });
+    }
+
+    it("takes the donor's datos once", async () => {
+      insertDraft();
+
+      await expect(repository.applyIntentDatosWithCapability("di_1", capability, datos)).resolves.toEqual({
+        id: "di_1",
+        urlEnlace: "https://s.wompi.sv/987654",
+        urlEnlaceLargo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=773b3c29-abc"
+      });
+      expect(storedIntent("di_1")).toMatchObject({
+        donor_document: "10000001-9",
+        donor_phone: "70001122",
+        direccion_complemento: "Colonia Escalón",
+        datos_token_hash: null
+      });
+      await expect(repository.applyIntentDatosWithCapability("di_1", capability, datos)).resolves.toBeNull();
     });
 
-    expect(updated).toEqual({
-      id: "di_1",
-      urlEnlace: "https://s.wompi.sv/987654",
-      urlEnlaceLargo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=773b3c29-abc"
+    it.each<[string, Partial<DonationIntentRecord>]>([
+      ["another capability", { datos_token_hash: "c".repeat(64) }],
+      ["no link yet", { status: "PENDING" }],
+      ["a completed entrega", { paid_at: "2026-07-05T12:30:00.000Z" }],
+      ["a document already on file", { donor_document: "000000000" }],
+      ["an expired window", { expires_at: "2026-07-05T13:00:00.000Z" }]
+    ])("refuses datos for an intent with %s", async (_state, overrides) => {
+      insertDraft(overrides);
+      const before = storedIntent("di_1");
+
+      await expect(repository.applyIntentDatosWithCapability("di_1", capability, datos)).resolves.toBeNull();
+      expect(storedIntent("di_1")).toEqual(before);
     });
-    const update = db.calls.find((call) => call.sql.includes("UPDATE donation_intents") && call.sql.includes("RETURNING id"));
-    expect(update).toBeTruthy();
-    expect(update!.sql).toContain("datos_token_hash = NULL");
-    expect(update!.sql).toContain("datos_token_hash = ?");
-    expect(update!.sql).toContain("status = 'LINK_CREATED'");
-    expect(update!.sql).toContain("paid_at IS NULL");
-    expect(update!.sql).toContain("donor_document IS NULL");
-    expect(update!.sql).toContain("expires_at > ?");
-    expect(update!.args).toContain("b".repeat(64));
   });
 
   it("reads a single intent by id", async () => {
-    const { repository, db } = repo();
-    db.intents.set("di_1", seedIntent({ id: "di_1" }));
+    insertRow(database, "donation_intents", makeIntent({ id: "di_1" }));
+    insertRow(database, "donation_intents", makeIntent({ id: "di_2" }));
 
-    const found = await repository.getDonationIntent("di_1");
-    expect(found?.id).toBe("di_1");
-    expect(db.calls.at(-1)?.sql).toContain("FROM donation_intents WHERE id = ?");
+    expect(await repository.getDonationIntent("di_1")).toEqual(storedIntent("di_1"));
+    expect(await repository.getDonationIntent("di_missing")).toBeNull();
   });
 
   it("attaches the Wompi link and flips status to LINK_CREATED", async () => {
-    const { repository, db } = repo();
+    insertRow(database, "donation_intents", makeIntent({ id: "di_1", status: "PENDING" }));
 
     await repository.attachIntentLink("di_1", {
       idEnlace: 987654,
@@ -277,61 +252,75 @@ describe("donation intents repository", () => {
       urlEnlaceLargo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=773b3c29-abc"
     });
 
-    const update = db.calls.find((call) => call.sql.includes("UPDATE donation_intents") && call.sql.includes("wompi_id_enlace"));
-    expect(update).toBeTruthy();
-    expect(update!.sql).toContain("status = 'LINK_CREATED'");
-    expect(update!.sql).toContain("wompi_url_enlace_largo");
-    expect(update!.args).toContain(987654);
-    expect(update!.args).toContain("https://s.wompi.sv/987654");
-    expect(update!.args).toContain("https://pagos.wompi.sv/IntentoPago/Redirect?id=773b3c29-abc");
-    expect(update!.args).toContain("di_1");
+    expect(storedIntent("di_1")).toMatchObject({
+      status: "LINK_CREATED",
+      wompi_id_enlace: 987654,
+      wompi_url_enlace: "https://s.wompi.sv/987654",
+      wompi_url_enlace_largo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=773b3c29-abc"
+    });
   });
 
   it("marks an intent COMPLETED and records the emitted document id", async () => {
-    const { repository, db } = repo();
+    insertRow(database, "donation_intents", makeIntent({ id: "di_1" }));
 
-    await repository.markIntentCompleted("di_1", "dte_42");
-
-    const update = db.calls.find((call) => call.sql.includes("UPDATE donation_intents") && call.sql.includes("status = 'COMPLETED'"));
-    expect(update).toBeTruthy();
+    await expect(repository.markIntentCompleted("di_1", "dte_42")).resolves.toBe(true);
     // document_id links the intent to the CDE so the admin panel can show its numero de control.
-    expect(update!.sql).toContain("document_id = ?");
-    expect(update!.args).toContain("dte_42");
-    expect(update!.args).toContain("di_1");
+    expect(storedIntent("di_1")).toMatchObject({ status: "COMPLETED", document_id: "dte_42" });
+
+    // The same CDE again is harmless; another one never replaces it.
+    await expect(repository.markIntentCompleted("di_1", "dte_42")).resolves.toBe(true);
+    await expect(repository.markIntentCompleted("di_1", "dte_43")).resolves.toBe(false);
+    expect(storedIntent("di_1").document_id).toBe("dte_42");
+
+    insertRow(database, "donation_intents", makeIntent({ id: "di_taken", status: "EXPIRED", document_id: "dte_41" }));
+    await expect(repository.markIntentCompleted("di_taken", "dte_42")).resolves.toBe(false);
+    expect(storedIntent("di_taken")).toMatchObject({ status: "EXPIRED", document_id: "dte_41" });
   });
 
+  it("does not complete an intent that never got its payment link", async () => {
+    insertRow(database, "donation_intents", makeIntent({ id: "di_pending", status: "PENDING" }));
+
+    await expect(repository.markIntentCompleted("di_pending", "dte_42")).resolves.toBe(false);
+    expect(storedIntent("di_pending")).toMatchObject({ status: "PENDING", document_id: null });
+  });
 
   it("lists a bounded oldest-first page of expiring intents", async () => {
-    const { repository, db } = repo();
-
-    await repository.listIntentsExpiringBefore("2026-07-05T13:00:00.000Z");
-
-    const select = db.calls.find((call) => call.sql.includes("SELECT id, wompi_id_enlace"));
-    expect(select).toBeTruthy();
-    // Oldest-first + LIMIT caps the snapshot so attacker-created intents cannot force
+    // Oldest-first and capped, so attacker-created intents cannot force
     // one cron invocation to read (and deactivate) an unbounded row set.
-    expect(select!.sql).toContain("ORDER BY expires_at ASC, id ASC LIMIT ?");
-    expect(select!.args).toEqual(["2026-07-05T13:00:00.000Z", INTENT_EXPIRY_SWEEP_LIMIT]);
+    const minutes = Array.from({ length: INTENT_EXPIRY_SWEEP_LIMIT + 1 }, (_, index) => index).reverse();
+    for (const minute of minutes) {
+      insertRow(database, "donation_intents", makeIntent({
+        id: `di_${String(minute).padStart(3, "0")}`,
+        // The index on status and expiry already reads one status oldest first.
+        status: minute % 2 === 0 ? "PENDING" : "LINK_CREATED",
+        expires_at: new Date(Date.UTC(2026, 6, 5, 10, minute)).toISOString()
+      }));
+    }
+
+    const page = await repository.listIntentsExpiringBefore("2026-07-05T13:00:00.000Z");
+
+    expect(page.map(({ id }) => id)).toEqual(
+      minutes.reverse().slice(0, INTENT_EXPIRY_SWEEP_LIMIT).map((minute) => `di_${String(minute).padStart(3, "0")}`)
+    );
   });
 
   it("expires only the bounded page of intent ids the sweep processed", async () => {
-    const { repository, db } = repo();
+    insertRow(database, "donation_intents", makeIntent({ id: "di_old" }));
+    insertRow(database, "donation_intents", makeIntent({ id: "di_older", status: "PENDING" }));
+    insertRow(database, "donation_intents", makeIntent({ id: "di_done", status: "COMPLETED" }));
+    insertRow(database, "donation_intents", makeIntent({ id: "di_next_page" }));
 
-    await repository.expireDonationIntentsByIds(["di_old", "di_older"], "2026-07-05T13:00:00.000Z");
+    await repository.expireDonationIntentsByIds(["di_old", "di_older", "di_done"], "2026-07-05T13:00:00.000Z");
 
-    const update = db.calls.find((call) => call.sql.includes("UPDATE donation_intents") && call.sql.includes("id IN"));
-    expect(update).toBeTruthy();
-    expect(update!.sql).toContain("status IN ('PENDING','LINK_CREATED')");
-    expect(update!.sql).toContain("id IN (?, ?)");
-    expect(update!.args).toEqual(["2026-07-05T13:00:00.000Z", "di_old", "di_older"]);
+    expect(storedRows(database, "donation_intents").map(({ id, status }) => [id, status])).toEqual([
+      ["di_old", "EXPIRED"],
+      ["di_older", "EXPIRED"],
+      ["di_done", "COMPLETED"],
+      ["di_next_page", "LINK_CREATED"]
+    ]);
   });
 
+  function storedIntent(id: string): DonationIntentRecord {
+    return storedRow<DonationIntentRecord>(database, "donation_intents", id);
+  }
 });
-
-function seedIntent(overrides: Partial<DonationIntentRecord> = {}): DonationIntentRecord {
-  return makeIntent({
-    status: "PENDING",
-    client_ip: "203.0.113.9",
-    ...overrides
-  });
-}

@@ -1,8 +1,13 @@
+import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WompiApiError, WompiApiService } from "../../src/worker/services/wompiApi";
 import { CHECKOUT_WINDOW_MINUTES, WOMPI_INTERFAZ_MAX_MINUTES, WOMPI_INTERFAZ_MIN_MINUTES } from "../../src/shared/checkout";
+import { Repository } from "../../src/worker/storage/repository";
 import type { DonationIntentRecord, Env } from "../../src/worker/types";
 import { bytesToBase64, hexFromBytes, utf8Bytes } from "../../src/worker/utils/encoding";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertRow } from "./support/rows";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -42,40 +47,6 @@ const INTERNAL_CONFIGURATION_TEXT = [
   "not-a-pkcs8-key",
   "99999999999999"
 ];
-
-// Minimal in-memory D1 covering exactly the two app_settings statements
-// Repository.getSetting/setSetting issue, so the token cache has real storage.
-class FakeD1 {
-  readonly settings = new Map<string, string>();
-  getSettingFault: Error | null = null;
-  prepare(sql: string) {
-    return new FakeStatement(this, sql);
-  }
-}
-
-class FakeStatement {
-  private args: unknown[] = [];
-  constructor(private readonly db: FakeD1, private readonly sql: string) {}
-  bind(...args: unknown[]): this {
-    this.args = args;
-    return this;
-  }
-  async first<T>(): Promise<T | null> {
-    if (this.sql.includes("SELECT value FROM app_settings WHERE key = ?")) {
-      if (this.db.getSettingFault) {
-        throw this.db.getSettingFault;
-      }
-      const value = this.db.settings.get(String(this.args[0]));
-      return value === undefined ? null : ({ value } as T);
-    }
-    return null;
-  }
-  async run(): Promise<void> {
-    if (this.sql.includes("INSERT INTO app_settings")) {
-      this.db.settings.set(String(this.args[0]), String(this.args[1]));
-    }
-  }
-}
 
 describe("Wompi API service", () => {
   it("mints a single-use payment link with an OAuth token and returns the link fields", async () => {
@@ -149,10 +120,10 @@ describe("Wompi API service", () => {
   });
 
   it("reads the latest Wompi notification settings for every newly minted link", async () => {
-    const db = new FakeD1();
-    db.settings.set("wompi_notification_emails", "tesoreria@example.org,avisos@example.org");
-    db.settings.set("wompi_notification_phones", "70000000,+50371234567");
-    db.settings.set("wompi_notify_donor_email", "true");
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "wompi_notification_emails", value: "tesoreria@example.org,avisos@example.org" });
+    insertRow(db, "app_settings", { key: "wompi_notification_phones", value: "70000000,+50371234567" });
+    insertRow(db, "app_settings", { key: "wompi_notify_donor_email", value: "true" });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse({ access_token: "wompi-access-token", expires_in: 3600, token_type: "Bearer" }))
@@ -160,7 +131,7 @@ describe("Wompi API service", () => {
       .mockResolvedValueOnce(jsonResponse({ idEnlace: 2, urlEnlace: "https://s.wompi.sv/DeF456zW_", urlEnlaceLargo: "https://pagos.wompi.sv/L?id=2" }));
     vi.stubGlobal("fetch", fetchMock);
 
-    const service = new WompiApiService(realEnv(db));
+    const service = new WompiApiService(realEnv(sqliteD1(db)));
     await service.createPaymentLink(intent({ id: "di_first" }));
 
     const firstBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
@@ -176,9 +147,10 @@ describe("Wompi API service", () => {
       notificarTransaccionCliente: true
     });
 
-    db.settings.set("wompi_notification_emails", "contabilidad@example.org");
-    db.settings.set("wompi_notification_phones", "");
-    db.settings.set("wompi_notify_donor_email", "false");
+    const repository = new Repository(sqliteD1(db));
+    await repository.setSetting("wompi_notification_emails", "contabilidad@example.org");
+    await repository.setSetting("wompi_notification_phones", "");
+    await repository.setSetting("wompi_notify_donor_email", "false");
     await service.createPaymentLink(intent({ id: "di_second" }));
 
     const secondBody = JSON.parse(String(fetchMock.mock.calls[2][1]?.body)) as {
@@ -359,13 +331,13 @@ describe("Wompi API service", () => {
   });
 
   it("does not reclassify a notification D1 fault as Wompi configuration", async () => {
-    const db = new FakeD1();
+    const d1 = new SqliteD1(migratedDatabase());
     const fault = new Error("synthetic D1 notification read fault");
-    db.getSettingFault = fault;
+    d1.failOn("FROM app_settings", { error: fault });
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
-    const error = await new WompiApiService(realEnv(db)).createPaymentLink(intent()).catch((caught: unknown) => caught);
+    const error = await new WompiApiService(realEnv(d1.database)).createPaymentLink(intent()).catch((caught: unknown) => caught);
     expect(error).toBe(fault);
     expect(error).not.toBeInstanceOf(WompiApiError);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -704,18 +676,18 @@ const TOKEN_CACHE_KEY = "wompi_api_token";
 
 describe("Wompi API OAuth token cache", () => {
   it("reuses a cached token that is not expiring soon, skipping the token fetch", async () => {
-    const db = new FakeD1();
+    const db = migratedDatabase();
     // A cached token valid for another hour: create must not hit the token URL.
-    db.settings.set(
-      TOKEN_CACHE_KEY,
-      JSON.stringify({ token: "cached-token", expiresAt: new Date(Date.now() + 3600_000).toISOString() })
-    );
+    insertRow(db, "app_settings", {
+      key: TOKEN_CACHE_KEY,
+      value: JSON.stringify({ token: "cached-token", expiresAt: new Date(Date.now() + 3600_000).toISOString() })
+    });
     const fetchMock = vi.fn().mockResolvedValueOnce(
       jsonResponse({ idEnlace: 1, urlEnlace: "https://s.wompi.sv/AbC123xY-", urlEnlaceLargo: "https://pagos.wompi.sv/L?id=1" })
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await new WompiApiService(realEnv(db)).createPaymentLink(intent());
+    await new WompiApiService(realEnv(sqliteD1(db))).createPaymentLink(intent());
 
     // Only the EnlacePago call — no token request.
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -725,7 +697,7 @@ describe("Wompi API OAuth token cache", () => {
   });
 
   it("fetches a fresh token on a cache miss and stores it with a 60s safety margin", async () => {
-    const db = new FakeD1();
+    const db = migratedDatabase();
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse({ access_token: "fresh-token", expires_in: 3600, token_type: "Bearer" }))
@@ -735,14 +707,14 @@ describe("Wompi API OAuth token cache", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const before = Date.now();
-    await new WompiApiService(realEnv(db)).createPaymentLink(intent());
+    await new WompiApiService(realEnv(sqliteD1(db))).createPaymentLink(intent());
     const after = Date.now();
 
     // Token fetch happened, then the link call used the fresh token.
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe("https://id.wompi.sv/connect/token");
 
-    const cached = JSON.parse(String(db.settings.get(TOKEN_CACHE_KEY))) as { token: string; expiresAt: string };
+    const cached = JSON.parse(await cachedToken(db)) as { token: string; expiresAt: string };
     expect(cached.token).toBe("fresh-token");
     // expiresAt ≈ now + (expires_in - 60)s.
     const expiresAtMs = new Date(cached.expiresAt).getTime();
@@ -751,12 +723,12 @@ describe("Wompi API OAuth token cache", () => {
   });
 
   it("refetches when the cached token is expiring within 60 seconds", async () => {
-    const db = new FakeD1();
+    const db = migratedDatabase();
     // Cached token that expires in 30s — inside the 60s margin, so it must refetch.
-    db.settings.set(
-      TOKEN_CACHE_KEY,
-      JSON.stringify({ token: "stale-token", expiresAt: new Date(Date.now() + 30_000).toISOString() })
-    );
+    insertRow(db, "app_settings", {
+      key: TOKEN_CACHE_KEY,
+      value: JSON.stringify({ token: "stale-token", expiresAt: new Date(Date.now() + 30_000).toISOString() })
+    });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(jsonResponse({ access_token: "renewed-token", expires_in: 3600, token_type: "Bearer" }))
@@ -765,21 +737,21 @@ describe("Wompi API OAuth token cache", () => {
       );
     vi.stubGlobal("fetch", fetchMock);
 
-    await new WompiApiService(realEnv(db)).createPaymentLink(intent());
+    await new WompiApiService(realEnv(sqliteD1(db))).createPaymentLink(intent());
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe("https://id.wompi.sv/connect/token");
     const [, linkInit] = fetchMock.mock.calls[1];
     expect((linkInit?.headers as Record<string, string>).authorization).toBe("Bearer renewed-token");
-    expect(String(db.settings.get(TOKEN_CACHE_KEY))).toContain("renewed-token");
+    expect(await cachedToken(db)).toContain("renewed-token");
   });
 
   it("invalidates the cache and retries once with a fresh token on a 401 from create", async () => {
-    const db = new FakeD1();
-    db.settings.set(
-      TOKEN_CACHE_KEY,
-      JSON.stringify({ token: "revoked-token", expiresAt: new Date(Date.now() + 3600_000).toISOString() })
-    );
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", {
+      key: TOKEN_CACHE_KEY,
+      value: JSON.stringify({ token: "revoked-token", expiresAt: new Date(Date.now() + 3600_000).toISOString() })
+    });
     const fetchMock = vi
       .fn()
       // First EnlacePago with the (server-side revoked) cached token → 401.
@@ -791,7 +763,7 @@ describe("Wompi API OAuth token cache", () => {
       );
     vi.stubGlobal("fetch", fetchMock);
 
-    const link = await new WompiApiService(realEnv(db)).createPaymentLink(intent());
+    const link = await new WompiApiService(realEnv(sqliteD1(db))).createPaymentLink(intent());
     expect(link.idEnlace).toBe(7);
 
     // 3 calls: failed create (cached token), token refetch, successful create.
@@ -800,15 +772,15 @@ describe("Wompi API OAuth token cache", () => {
     expect(fetchMock.mock.calls[1][0]).toBe("https://id.wompi.sv/connect/token");
     expect((fetchMock.mock.calls[2][1]?.headers as Record<string, string>).authorization).toBe("Bearer retry-token");
     // The revoked token was replaced in the cache.
-    expect(String(db.settings.get(TOKEN_CACHE_KEY))).toContain("retry-token");
+    expect(await cachedToken(db)).toContain("retry-token");
   });
 
   it("does not retry a second time if the fresh token is also rejected with 401", async () => {
-    const db = new FakeD1();
-    db.settings.set(
-      TOKEN_CACHE_KEY,
-      JSON.stringify({ token: "revoked-token", expiresAt: new Date(Date.now() + 3600_000).toISOString() })
-    );
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", {
+      key: TOKEN_CACHE_KEY,
+      value: JSON.stringify({ token: "revoked-token", expiresAt: new Date(Date.now() + 3600_000).toISOString() })
+    });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(new Response("token inválido", { status: 401 }))
@@ -816,7 +788,7 @@ describe("Wompi API OAuth token cache", () => {
       .mockResolvedValueOnce(new Response("token inválido", { status: 401 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    const error = await new WompiApiService(realEnv(db)).createPaymentLink(intent()).catch((caught: unknown) => caught);
+    const error = await new WompiApiService(realEnv(sqliteD1(db))).createPaymentLink(intent()).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(WompiApiError);
     expect((error as WompiApiError).message).toContain("401");
     // No third create attempt: failed create, refetch, failed retry = 3 calls.
@@ -856,9 +828,13 @@ function intent(overrides: Partial<DonationIntentRecord> = {}): DonationIntentRe
   };
 }
 
-function realEnv(db: FakeD1 = new FakeD1()): Env {
+async function cachedToken(db: DatabaseSync): Promise<string> {
+  return String(await new Repository(sqliteD1(db)).getSetting(TOKEN_CACHE_KEY));
+}
+
+function realEnv(database: D1Database = sqliteD1(migratedDatabase())): Env {
   return {
-    DB: db as unknown as D1Database,
+    DB: database,
     ISSUANCE_QUEUE: {} as Queue,
     ASSETS: {} as Fetcher,
     ARCHIVE: {} as R2Bucket,
