@@ -1684,7 +1684,7 @@ test("loads Configuración while Documentos fails, and reports its own failures"
   await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
 });
 
-test("drops a settings load that arrives after the owner left Configuración", async ({ page }) => {
+test("drops a settings load that arrives after a newer one", async ({ page }) => {
   let reads = 0;
   let releaseOlder = () => {};
   const older = new Promise<void>((resolve) => { releaseOlder = resolve; });
@@ -1717,6 +1717,60 @@ test("drops a settings load that arrives after the owner left Configuración", a
     await expect(alertEmails).toHaveValue("sin-guardar@example.org");
   } finally {
     releaseOlder();
+  }
+});
+
+test("fills Configuración from the load that did answer when a later one fails", async ({ page }) => {
+  let reads = 0;
+  let releaseFirst = () => {};
+  const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/alert-email") return false;
+    reads += 1;
+    if (reads === 1) {
+      await first;
+      await fulfillJson(route, { alertEmail: "guardado@example.org" });
+    } else {
+      await fulfillJson(route, { error: "Configuración no disponible" }, 503);
+    }
+    return true;
+  });
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Correo/);
+    await expect.poll(() => reads).toBe(1);
+    await page.getByTitle("Actualizar", { exact: true }).click();
+    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    releaseFirst();
+    await expect(page.getByLabel("Correos para avisos operativos")).toHaveValue("guardado@example.org");
+    await expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("MISION EXAMPLEORGANIZATION");
+  } finally {
+    releaseFirst();
+  }
+});
+
+test("does not report a failed Configuración load once the operator has left the section", async ({ page }) => {
+  let asked = false;
+  let releaseFailure = () => {};
+  const failure = new Promise<void>((resolve) => { releaseFailure = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/alert-email") return false;
+    asked = true;
+    await failure;
+    await fulfillJson(route, { error: "Fallo tardío" }, 503);
+    return true;
+  });
+  try {
+    await openView(page, "Configuración");
+    await expect.poll(() => asked).toBe(true);
+    await openView(page, "Analítica");
+    const late = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/settings/alert-email");
+    releaseFailure();
+    await (await late).finished();
+    await settleFrames(page);
+    expect(await page.getByText("Fallo tardío").count()).toBe(0);
+  } finally {
+    releaseFailure();
   }
 });
 
@@ -2012,7 +2066,9 @@ test("saves the alert addresses, the Wompi notices, the writer token and the act
     const body = request.postDataJSON() as Record<string, unknown>;
     sent[url.pathname] = body;
     if (url.pathname === "/api/settings/alert-email") await fulfillJson(route, { alertEmail: body.alertEmail });
-    else if (url.pathname === "/api/settings/wompi-notifications") await fulfillJson(route, { wompiNotifications: body });
+    else if (url.pathname === "/api/settings/wompi-notifications") {
+      await fulfillJson(route, { wompiNotifications: { ...body, telefonosNotificacion: "+503 7000 0000" } });
+    }
     else if (url.pathname === "/api/settings/emission-environment") await fulfillJson(route, emission(String(body.environment)));
     else if (url.pathname === "/api/credentials/writer-token") await fulfillJson(route, { updated: [], credentials: credentialStatus(true) });
     else return false;
@@ -2026,6 +2082,7 @@ test("saves the alert addresses, the Wompi notices, the writer token and the act
   await page.getByRole("button", { name: "Guardar correos de alertas" }).click();
   await expect(status).toContainText("Correos de alertas actualizados");
   expect(sent["/api/settings/alert-email"]).toEqual({ alertEmail: "avisos@example.org" });
+  await expect(page.getByRole("button", { name: "Guardar correos de alertas" })).toBeEnabled();
 
   await openSettings(page, /^Wompi/);
   await page.getByLabel("Celulares para SMS exitosos de Wompi").fill("70000000");
@@ -2036,6 +2093,7 @@ test("saves the alert addresses, the Wompi notices, the writer token and the act
     telefonosNotificacion: "70000000",
     notificarTransaccionCliente: false
   });
+  await expect(page.getByLabel("Celulares para SMS exitosos de Wompi")).toHaveValue("+503 7000 0000");
 
   await page.getByLabel("Token API de Cloudflare").fill("writer_token_fixture");
   await page.getByRole("button", { name: "Activar edición" }).click();

@@ -15,6 +15,7 @@ import {
 } from "./credentialSettings";
 import { cloneEmailTemplates, type CredentialFormInput, CredentialsPanel, scopedEmailTemplates } from "./credentialsPanel";
 import { environmentLabel } from "./displayText";
+import { createLoadOrder } from "./loadOrder";
 import type {
   AlertEmailState,
   CredentialStatus,
@@ -88,8 +89,7 @@ export function CredentialsSection({
   });
   const [alertEmailDraft, setAlertEmailDraft] = useState("");
   const [credentialInput, setCredentialInput] = useState<CredentialFormInput>(emptyCredentialInput("test"));
-  // Only the last load may answer, and only while the section is open.
-  const loadVersion = useRef(0);
+  const loadOrder = useRef(createLoadOrder());
   // Guardar la organización de Stripe publica una versión nueva del Worker, así que
   // durante la ventana de propagación un GET /api/settings/stripe puede atenderlo un
   // isolate con el env anterior. Este registro guarda lo último que este cliente escribió
@@ -133,8 +133,7 @@ export function CredentialsSection({
   }
 
   async function load() {
-    const version = loadVersion.current + 1;
-    loadVersion.current = version;
+    const { land, reportsFailure } = loadOrder.current.start();
     try {
       const [credentialResult, stripeRefresh, acknowledgmentResult, environmentResult, emailTemplateResult, emailSenderResult, wompiNotificationResult, alertEmailResult] = await Promise.all([
         request.json<{ credentials: CredentialStatus }>("/api/credentials"),
@@ -146,8 +145,10 @@ export function CredentialsSection({
         request.json<{ wompiNotifications: WompiNotificationSettings }>("/api/settings/wompi-notifications"),
         request.json<AlertEmailState>("/api/settings/alert-email")
       ]);
-      if (loadVersion.current !== version) return;
+      if (!land()) return;
       setCredentials(credentialResult.credentials);
+      // The Stripe gate is stricter: it takes only the newest answer, because an edit is
+      // compared with the organization that was on screen when that answer was asked for.
       if (applyStripeSettingsRefresh(stripeRefresh)) {
         setStripeRotationStatusStale(false);
       }
@@ -159,7 +160,7 @@ export function CredentialsSection({
       setWompiNotificationsDraft(wompiNotificationResult.wompiNotifications);
       setAlertEmailDraft(alertEmailResult.alertEmail);
     } catch (error) {
-      if (loadVersion.current === version) onError(error);
+      if (reportsFailure()) onError(error);
     }
   }
 
@@ -167,7 +168,7 @@ export function CredentialsSection({
     if (!active) return;
     void load();
     return () => {
-      loadVersion.current += 1;
+      loadOrder.current.leave();
     };
   }, [active]);
 
