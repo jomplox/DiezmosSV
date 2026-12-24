@@ -1228,6 +1228,68 @@ test("drops an older Auditoría page that arrives after a refresh", async ({ pag
   }
 });
 
+test("offers older Auditoría pages only once the first one has reloaded", async ({ page }) => {
+  let releaseReload = () => {};
+  const reload = new Promise<void>((resolve) => { releaseReload = resolve; });
+  let firstPages = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    if (url.searchParams.get("cursor")) {
+      await fulfillJson(route, { audit: [auditEntry("audit_old")], nextCursor: null });
+      return true;
+    }
+    firstPages += 1;
+    if (firstPages === 2) await reload;
+    await fulfillJson(route, {
+      audit: [...(firstPages === 2 ? [auditEntry("audit_new")] : []), auditEntry("audit_1")],
+      nextCursor: "older"
+    });
+    return true;
+  });
+  const more = page.getByRole("button", { name: "Cargar más" });
+  try {
+    await openView(page, "Auditoría");
+    await expect(more).toBeEnabled();
+    await page.getByRole("button", { name: "Actualizar" }).click();
+    await expect.poll(() => firstPages).toBe(2);
+    await expect(more).toBeDisabled();
+    releaseReload();
+    await expect(page.getByText("Registro audit_new")).toBeVisible();
+    await more.click();
+    await expect(page.getByText("3 registros cargados.")).toBeVisible();
+  } finally {
+    releaseReload();
+  }
+});
+
+test("shows the Auditoría page that did answer when a later reload fails", async ({ page }) => {
+  let releaseFirst = () => {};
+  const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  let asked = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    asked += 1;
+    if (asked === 1) {
+      await first;
+      await fulfillJson(route, { audit: [auditEntry("audit_1")], nextCursor: "older" });
+    } else {
+      await fulfillJson(route, { error: "Auditoría no disponible" }, 503);
+    }
+    return true;
+  });
+  try {
+    await openView(page, "Auditoría");
+    await expect.poll(() => asked).toBe(1);
+    await page.getByRole("button", { name: "Actualizar" }).click();
+    await expect(page.locator(".toast")).toContainText("Auditoría no disponible");
+    releaseFirst();
+    await expect(page.getByText("Registro audit_1")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cargar más" })).toBeEnabled();
+  } finally {
+    releaseFirst();
+  }
+});
+
 test("loads Auditoría while Documentos fails, and reports its own failures", async ({ page }) => {
   let auditStatus = 200;
   let documentsFail = false;
@@ -1256,6 +1318,31 @@ test("loads Auditoría while Documentos fails, and reports its own failures", as
   auditStatus = 401;
   await page.getByRole("button", { name: "Actualizar" }).click();
   await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+});
+
+test("does not report a failed Auditoría load once the operator has left the section", async ({ page }) => {
+  let asked = false;
+  let releaseFailure = () => {};
+  const failure = new Promise<void>((resolve) => { releaseFailure = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    asked = true;
+    await failure;
+    await fulfillJson(route, { error: "Fallo tardío" }, 503);
+    return true;
+  });
+  try {
+    await openView(page, "Auditoría");
+    await expect.poll(() => asked).toBe(true);
+    await openView(page, "Analítica");
+    const late = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/audit");
+    releaseFailure();
+    await (await late).finished();
+    await settleFrames(page);
+    expect(await page.getByText("Fallo tardío").count()).toBe(0);
+  } finally {
+    releaseFailure();
+  }
 });
 
 test("keeps the Auditoría filter between sections and forgets the section with the account", async ({ page }) => {
