@@ -8,7 +8,7 @@ import { Repository } from "../../src/worker/storage/repository";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
 import { env, InMemoryD1 } from "./support/inMemoryD1";
 import { migratedDatabase, migratedDatabaseThrough } from "./support/migratedDatabase";
-import { sqliteD1 } from "./support/sqliteD1";
+import { sqliteD1, SqliteD1 } from "./support/sqliteD1";
 import { makeDocument as testDocument } from "./fixtures";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { sha256Hex } from "./support/workerFetchHelpers";
@@ -398,18 +398,8 @@ describe("provider creation budget migration", () => {
       database.exec("COMMIT");
       database.exec("ANALYZE");
 
-      const plan = database.prepare(
-        `EXPLAIN QUERY PLAN
-         SELECT COUNT(*) FROM stripe_checkout_sessions
-          WHERE provider_creation_claim_id IS NULL AND created_at >= ?`
-      ).all(historyCutoff) as Array<{ detail: string }>;
-      const detail = plan.map((step) => step.detail).join("\n");
-      expect(detail).toMatch(
-        /SEARCH stripe_checkout_sessions USING INDEX idx_stripe_checkout_legacy_created \(created_at>\?\)/i
-      );
-      expect(detail).not.toMatch(/SCAN stripe_checkout_sessions/i);
-
-      const repo = new Repository(sqliteD1(database));
+      const d1 = new SqliteD1(database);
+      const repo = new Repository(d1.database);
       const first = await claimProviderCreationBudgetForTest(repo, {
         provider: "STRIPE",
         clientKeyHash: "large-history-client-one",
@@ -434,6 +424,17 @@ describe("provider creation budget migration", () => {
       });
       expect(first.kind).toBe("CLAIMED");
       expect(second).toEqual({ kind: "LIMITED", scope: "PROVIDER" });
+
+      const historyCounts = d1.statements.filter(({ sql }) => sql.includes("FROM stripe_checkout_sessions"));
+      expect(historyCounts).not.toHaveLength(0);
+      for (const { sql, args } of historyCounts) {
+        const plan = database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as Array<{ detail: string }>;
+        const steps = plan.map((step) => step.detail).filter((detail) => detail.includes("stripe_checkout_sessions"));
+        expect(steps).not.toHaveLength(0);
+        for (const step of steps) {
+          expect(step).toMatch(/^SEARCH\b.*\bidx_stripe_checkout_legacy_created\b/);
+        }
+      }
     } finally {
       database.close();
     }

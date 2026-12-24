@@ -779,6 +779,9 @@ function certificateSendHarness(
     listAnnualCertificateDonorDocuments: listDocuments,
     countAuditEntries: vi.fn().mockResolvedValue(0),
     getSetting: vi.fn().mockResolvedValue(null),
+    claimOperationalAlertDelivery: vi.fn().mockResolvedValue({ kind: "claimed", id: "claim", claimToken: "token" }),
+    markOperationalAlertDispatchStarted: vi.fn().mockResolvedValue(true),
+    finalizeOperationalAlertDelivery: vi.fn().mockResolvedValue(undefined),
     createAudit: vi.fn().mockImplementation(async (audit: Record<string, unknown>) => {
       audits.push(audit);
     })

@@ -67,7 +67,8 @@ import {
   stripeCheckoutRequestFingerprint,
   validateStripeCheckoutInput
 } from "./services/stripeDonations";
-import { processStripeWebhookEvent, StripeWebhookEventError } from "./services/stripeWebhook";
+import { StripeWebhookEventError } from "./services/stripeEventFields";
+import { processStripeWebhookEvent } from "./services/stripeWebhook";
 import { deliverNextStripeAcknowledgment } from "./services/stripeAcknowledgment";
 import { adoptLegacyStripeSubscription, StripeLegacyAdoptionError } from "./services/stripeLegacyAdoption";
 import { logWorkerError } from "./services/observability";
@@ -3625,14 +3626,15 @@ async function handleAnnualCertificateSend(ctx: ApiRouteContext): Promise<Respon
     entityType: "donor_certificate_run",
     entityId: String(year),
     summary: result.mode === "single"
-      ? `Constancia ${year} enviada individualmente: ${result.sent} enviada, ${result.failed} fallida`
-      : `Tanda de constancias ${year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas; ${result.hasMore ? "quedan donantes por procesar" : "no quedan donantes por procesar"}`,
+      ? `Constancia ${year} enviada individualmente: ${result.sent} enviada, ${result.failed} fallida, ${result.review} en revisión`
+      : `Tanda de constancias ${year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión; ${result.hasMore ? "quedan donantes por procesar" : "no quedan donantes por procesar"}`,
     metadata: {
       mode: result.mode,
       processed: result.processed,
       sent: result.sent,
       skipped: result.skipped,
       failed: result.failed,
+      review: result.review,
       hasMore: result.hasMore
     }
   });
@@ -3888,7 +3890,7 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
   let document: Record<string, unknown>;
   try {
     // Trial build: data that cannot become a CDE must fail before a control number is taken.
-    buildWithSequence(1);
+    cdeDocumentSummary(buildWithSequence(1));
     document = buildWithSequence(await ctx.repo.nextControlSequence(environment, config.controlPrefix));
   } catch (error) {
     return jsonResponse({ error: "invalid_test_payload", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
@@ -3967,7 +3969,8 @@ async function handleAdvancedDte(ctx: ApiRouteContext): Promise<Response> {
   const environment = await activeEmissionEnvironment(ctx.repo, ctx.env);
   let document: Record<string, unknown>;
   try {
-    buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment });
+    // Trial build, as in handleTestDte: a draft that cannot become a CDE must not take a control number.
+    cdeDocumentSummary(buildAdvancedCdeDocument(body.draft, config, { sequence: 1, environment }));
     const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
     document = buildAdvancedCdeDocument(body.draft, config, { sequence, environment });
   } catch (error) {
@@ -5968,7 +5971,17 @@ async function handleDocumentRoute(
       });
     } catch (error) {
       if (error instanceof MhPreDispatchError) {
-        await repo.releaseDocumentFiscalOperation(document.id, claimId);
+        // MH never received the CDE, so it is deferred like a new one: the scheduled job
+        // keeps trying. Any other failure keeps the claim, because MH may have it.
+        const updated = await new IssuancePipeline(env).deferTransmission(document.id, claimId, error.message);
+        if (updated.status !== "SIGNED" || !updated.transmission_deferred_at) {
+          return jsonResponse(
+            { error: "document_retry_in_progress", message: "La operación fiscal ya no pertenece a este reintento." },
+            { status: 409 }
+          );
+        }
+        await repo.createAudit({ actorType: "USER", actorId: actor.id, action: "DTE_RETRY_ENQUEUED", entityType: "dte_document", entityId: document.id, summary: "Hacienda no disponible; transmisión diferida" });
+        return jsonResponse({ ok: true, deferred: true }, { status: 202 });
       }
       throw error;
     }

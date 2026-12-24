@@ -36,7 +36,7 @@ import type {
   StripeSettingsState,
   WompiNotificationSettings
 } from "./types";
-import type { AdminRequest } from "./adminRequest";
+import { type AdminRequest, isSessionExpired } from "./adminRequest";
 import {
   type Branding,
   BRANDING_LOGO_ACCEPT,
@@ -69,13 +69,38 @@ import {
 import {
   CatalogSelect,
   catalogSelectValue,
-  type CredentialFormInput,
   credentialSettingsSectionIcons,
   type IssuerConfigFormInput,
   issuerConfigJsonFromForm,
   issuerFormFromConfigJson,
   useDialogDismiss
 } from "./App";
+
+export interface CredentialFormInput {
+  environment: "test" | "production";
+  mhUser: string;
+  mhPassword: string;
+  certificateXml: string;
+  certificateFileName: string;
+  certificatePassword: string;
+  emisorConfigJson: string;
+  wompiSecret: string;
+  emailApiKey: string;
+  emailFrom: string;
+  stripeRestrictedKey: string;
+  stripePublishableKey: string;
+  stripeWebhookSecretNext: string;
+  stripePaymentMethodConfigurationId: string;
+  stripeBillingPortalConfigurationId: string;
+  stripeLegalName: string;
+  stripeEin: string;
+  stripeTimeZone: string;
+  stripeOrganizationPhone: string;
+  stripeOrganizationWebsite: string;
+  stripeOrganizationMailingAddress: string;
+  stripeSignerName: string;
+  stripeSignerTitle: string;
+}
 
 export function CredentialsPanel({
   status,
@@ -120,7 +145,7 @@ export function CredentialsPanel({
   onAlertEmailSubmit,
   onBrandingSave,
   onBootstrapWriter,
-  runAccountOperation,
+  onError,
   onRefresh
 }: {
   status: CredentialStatus | null;
@@ -168,7 +193,7 @@ export function CredentialsPanel({
   onAlertEmailSubmit: () => Promise<void>;
   onBrandingSave: (next: Branding) => void;
   onBootstrapWriter: (cloudflareToken: string) => Promise<boolean>;
-  runAccountOperation: <T>(operation: () => Promise<T>) => Promise<T>;
+  onError: (error: unknown) => void;
   onRefresh: () => Promise<void>;
 }) {
   const groups = status ? Object.entries(status.groups) : [];
@@ -205,7 +230,7 @@ export function CredentialsPanel({
   async function handleCertificateFile(file: File | undefined): Promise<void> {
     if (!file) return;
     try {
-      const text = await runAccountOperation(() => file.text());
+      const text = await file.text();
       const trimmed = text.trim();
       if (!trimmed) {
         setCertificateFileError("El archivo seleccionado está vacío.");
@@ -321,7 +346,7 @@ export function CredentialsPanel({
                 onSubmit={onEmailTemplateSubmit}
               />
             ) : activeSection === "marca" ? (
-              <BrandingEditor branding={branding} request={request} onSave={onBrandingSave} />
+              <BrandingEditor branding={branding} request={request} onSave={onBrandingSave} onError={onError} />
             ) : (
               <form
                 className="credential-form-panel credential-detail-panel"
@@ -963,11 +988,13 @@ export function CredentialsPanel({
 function BrandingEditor({
   branding,
   request,
-  onSave
+  onSave,
+  onError
 }: {
   branding: Branding;
   request: AdminRequest;
   onSave: (next: Branding) => void;
+  onError: (error: unknown) => void;
 }) {
   const [displayName, setDisplayName] = useState(branding.displayName);
   const [accentColor, setAccentColor] = useState(branding.accentColor);
@@ -1003,6 +1030,12 @@ function BrandingEditor({
     };
   }
 
+  // A refusal shows beside what was refused, except the one that ends the session.
+  function showRefusal(err: unknown, show: (message: string) => void) {
+    if (isSessionExpired(err)) onError(err);
+    else show(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+  }
+
   async function saveNameAndColor() {
     const validation = brandingFieldError(displayName, accentColor, supportEmail);
     if (validation) {
@@ -1028,7 +1061,7 @@ function BrandingEditor({
       onSave(next);
       setNotice("Marca actualizada.");
     } catch (err) {
-      setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setError);
     } finally {
       setSavingText(false);
     }
@@ -1049,7 +1082,7 @@ function BrandingEditor({
       onSave(draftBranding({ logoVersion: nextVersion }));
       setNotice("Logo de administración y correos actualizado.");
     } catch (err) {
-      setLogoError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setLogoError);
     } finally {
       setLogoBusy(false);
       if (logoInputRef.current) {
@@ -1068,7 +1101,7 @@ function BrandingEditor({
       onSave(draftBranding({ logoVersion: null }));
       setNotice("Logo de administración y correos eliminado.");
     } catch (err) {
-      setLogoError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setLogoError);
     } finally {
       setLogoBusy(false);
     }
@@ -1099,7 +1132,7 @@ function BrandingEditor({
       onSave(draftBranding({ donorLogoVersion: nextVersion }));
       setNotice("Logo para donantes actualizado.");
     } catch (err) {
-      setDonorLogoError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setDonorLogoError);
     } finally {
       setDonorLogoBusy(false);
       if (donorLogoInputRef.current) {
@@ -1118,7 +1151,7 @@ function BrandingEditor({
       onSave(draftBranding({ donorLogoVersion: null }));
       setNotice("Logo para donantes eliminado.");
     } catch (err) {
-      setDonorLogoError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setDonorLogoError);
     } finally {
       setDonorLogoBusy(false);
     }
