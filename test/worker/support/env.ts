@@ -1,10 +1,9 @@
 import { utf8Bytes } from "../../../src/worker/utils/encoding";
 import type { Env } from "../../../src/worker/types";
 
-// Accepts a D1Database or the emulator, whose loosely typed `prepare` is not one.
-export function env(db: { prepare(sql: string): unknown }, values: Partial<Env> = {}): Env {
+export function env(db: D1Database, values: Partial<Env> = {}): Env {
   return {
-    DB: db as unknown as D1Database,
+    DB: db,
     ISSUANCE_QUEUE: { send: async () => undefined } as unknown as Queue,
     ASSETS: { fetch: () => Promise.resolve(new Response("asset")) } as unknown as Fetcher,
     ARCHIVE: new FakeArchiveBucket() as unknown as R2Bucket,
