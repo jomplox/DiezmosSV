@@ -1,10 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  preparePrivateWranglerConfig,
-  resolvePrivateWranglerConfig
-} from "./private-wrangler-config.mjs";
+  createPrivateWranglerRunner,
+  createSignalCleanupHandler
+} from "./run-private-wrangler.mjs";
 
 export const DTE_DOCUMENTS_TABLE_QUERY = `
 SELECT name
@@ -228,14 +226,14 @@ WHERE ${safeColumns.map((name) => `${name} IS NOT NULL`).join(" OR ")};
 `.trim();
 }
 
-export function inspectEmailDeliveryEvidenceMigration(executeQuery) {
+export async function inspectEmailDeliveryEvidenceMigration(executeQuery) {
   const migration0004Recorded = hasD1MigrationsTable(
-    executeQuery(D1_MIGRATIONS_TABLE_QUERY)
+    await executeQuery(D1_MIGRATIONS_TABLE_QUERY)
   )
-    ? isMigration0004Recorded(executeQuery(MIGRATION_0004_LEDGER_QUERY))
+    ? isMigration0004Recorded(await executeQuery(MIGRATION_0004_LEDGER_QUERY))
     : false;
   const emailDeliveriesExists = hasEmailDeliveriesTable(
-    executeQuery(EMAIL_DELIVERIES_TABLE_QUERY)
+    await executeQuery(EMAIL_DELIVERIES_TABLE_QUERY)
   );
 
   if (migration0004Recorded || !emailDeliveriesExists) {
@@ -248,13 +246,13 @@ export function inspectEmailDeliveryEvidenceMigration(executeQuery) {
   }
 
   const evidenceColumns = parseEmailDeliveryEvidenceColumns(
-    executeQuery(EMAIL_DELIVERY_EVIDENCE_COLUMNS_QUERY)
+    await executeQuery(EMAIL_DELIVERY_EVIDENCE_COLUMNS_QUERY)
   );
   const populatedEvidenceCount =
     evidenceColumns.length === 0
       ? null
       : parsePopulatedEmailDeliveryEvidenceCount(
-          executeQuery(populatedEmailDeliveryEvidenceCountQuery(evidenceColumns))
+          await executeQuery(populatedEmailDeliveryEvidenceCountQuery(evidenceColumns))
         );
 
   return classifyEmailDeliveryEvidenceState({
@@ -272,16 +270,16 @@ export function assertEmailDeliveryEvidenceMigrationSafe(state) {
   );
 }
 
-export function runPreflightChecks(executeQuery) {
+export async function runPreflightChecks(executeQuery) {
   assertEmailDeliveryEvidenceMigrationSafe(
-    inspectEmailDeliveryEvidenceMigration(executeQuery)
+    await inspectEmailDeliveryEvidenceMigration(executeQuery)
   );
   const dteDocumentsTableExists = hasDteDocumentsTable(
-    executeQuery(DTE_DOCUMENTS_TABLE_QUERY)
+    await executeQuery(DTE_DOCUMENTS_TABLE_QUERY)
   );
   if (dteDocumentsTableExists) {
     assertNoDuplicateWompiEventIds(
-      parseDuplicateWompiEventIds(executeQuery(DUPLICATE_WOMPI_EVENT_IDS_QUERY))
+      parseDuplicateWompiEventIds(await executeQuery(DUPLICATE_WOMPI_EVENT_IDS_QUERY))
     );
   }
   return { dteDocumentsTableExists };
@@ -305,58 +303,59 @@ function parseArgs(argv) {
   return { binding, environment };
 }
 
-function runPreflight(argv) {
-  const { binding, environment } = parseArgs(argv);
-  const preparedConfig = preparePrivateWranglerConfig(
-    resolvePrivateWranglerConfig()
-  );
-  const executable = join(
-    process.cwd(),
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "wrangler.cmd" : "wrangler"
-  );
-  const executeQuery = (query) => {
-    const result = spawnSync(
-      executable,
-      [
-        `--config=${preparedConfig.configPath}`,
-        "d1",
-        "execute",
-        binding,
-        "--env",
-        environment,
-        "--remote",
-        "--json",
-        "--command",
-        query
-      ],
-      { encoding: "utf8" }
-    );
-    if (result.status !== 0) {
-      throw new Error(
-        result.stderr.trim() || "D1 migration preflight query failed"
-      );
-    }
-    return result.stdout;
-  };
+export async function runPreflight({
+  binding,
+  environment,
+  repositoryRoot = process.cwd(),
+  createRunner = createPrivateWranglerRunner,
+  signalSource = process,
+  exit = (code) => process.exit(code)
+}) {
+  let runner;
+  const signalHandler = createSignalCleanupHandler({
+    cleanup: () => runner?.cleanup(),
+    terminate: (signal) => runner?.terminate(signal),
+    exit
+  });
+  signalSource.once("SIGINT", signalHandler);
+  signalSource.once("SIGTERM", signalHandler);
   try {
-    const { dteDocumentsTableExists } = runPreflightChecks(executeQuery);
-    if (!dteDocumentsTableExists) {
-      process.stdout.write(
-        "D1 migration preflight skipped: fresh database has no dte_documents table.\n"
-      );
-      return;
-    }
+    runner = createRunner({ repositoryRoot });
+    return await runPreflightChecks((query) =>
+      runner.run(
+        [
+          "d1",
+          "execute",
+          binding,
+          "--env",
+          environment,
+          "--remote",
+          "--json",
+          "--command",
+          query
+        ],
+        { capture: true }
+      )
+    );
   } finally {
-    preparedConfig.cleanup();
+    signalSource.removeListener("SIGINT", signalHandler);
+    signalSource.removeListener("SIGTERM", signalHandler);
+    runner?.cleanup();
   }
-  process.stdout.write("D1 migration preflight passed: no duplicate Wompi document links.\n");
+}
+
+async function runCli(argv) {
+  const { dteDocumentsTableExists } = await runPreflight(parseArgs(argv));
+  process.stdout.write(
+    dteDocumentsTableExists
+      ? "D1 migration preflight passed: no duplicate Wompi document links.\n"
+      : "D1 migration preflight skipped: fresh database has no dte_documents table.\n"
+  );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    runPreflight(process.argv.slice(2));
+    await runCli(process.argv.slice(2));
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

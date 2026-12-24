@@ -70,7 +70,7 @@ const status: CredentialStatus = {
 };
 
 const stripeOrganization: StripeSettingsState["configuration"] = {
-  legalName: "Iglesia Elim USA",
+  legalName: "Iglesia Ejemplo USA",
   ein: "12-3456789",
   timeZone: "America/Chicago",
   organizationPhone: "+1 555 0100",
@@ -84,7 +84,7 @@ describe("Stripe organization owner reconciliation", () => {
   test("builds a trimmed patch containing only fields dirty from the authoritative baseline", () => {
     expect(stripeOrganizationDirtyPatch({
       ...stripeOrganization,
-      legalName: "  Iglesia Elim USA  ",
+      legalName: "  Iglesia Ejemplo USA  ",
       organizationPhone: "  +1 555 0199  "
     }, stripeOrganization)).toEqual({
       organizationPhone: "+1 555 0199"
@@ -96,7 +96,7 @@ describe("Stripe organization owner reconciliation", () => {
   test("guards only dirty organization fields the server reports as updated", () => {
     expect(stripeOrganizationPendingWrite(
       {
-        legalName: "Iglesia Elim USA Nueva",
+        legalName: "Iglesia Ejemplo USA Nueva",
         organizationPhone: "+1 555 0199"
       },
       ["STRIPE_RESTRICTED_KEY", "STRIPE_US_PHONE"],
@@ -107,7 +107,7 @@ describe("Stripe organization owner reconciliation", () => {
     });
 
     expect(stripeOrganizationPendingWrite(
-      { legalName: "Iglesia Elim USA Nueva" },
+      { legalName: "Iglesia Ejemplo USA Nueva" },
       ["STRIPE_RESTRICTED_KEY"],
       1_770_000_000_000
     )).toBeNull();

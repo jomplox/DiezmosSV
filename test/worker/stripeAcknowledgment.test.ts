@@ -9,7 +9,6 @@ import { EmailService } from "../../src/worker/services/email";
 import {
   deliverNextStripeAcknowledgment,
   renderStripeAcknowledgmentPdf,
-  snapshotStripeAcknowledgmentEvidence,
   stripeAcknowledgmentContent
 } from "../../src/worker/services/stripeAcknowledgment";
 import * as stripePdfAssets from "../../src/worker/services/stripePdfAssets";
@@ -47,9 +46,9 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
 
   it("embeds the approved logo asset for the immediate receipt", () => {
     const assets = stripePdfAssets as Record<string, unknown>;
-    const bytes = assets.STRIPE_RECEIPT_ELIM_LOGO_BYTES as Uint8Array;
+    const bytes = assets.STRIPE_RECEIPT_LOGO_BYTES as Uint8Array;
 
-    expect(assets.STRIPE_RECEIPT_ELIM_LOGO_SHA256)
+    expect(assets.STRIPE_RECEIPT_LOGO_SHA256)
       .toBe("57bc3660089f4046d42ab3598c1be039d0911a9d0540f0355e9227d42815fac1");
     expect(createHash("sha256").update(bytes).digest("hex"))
       .toBe("57bc3660089f4046d42ab3598c1be039d0911a9d0540f0355e9227d42815fac1");
@@ -171,35 +170,95 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
     expect(content.text).not.toContain("Fecha: 1 de enero de 2026");
   });
 
-  it("snapshots the exact FMCE display name for immediate email and PDF evidence", async () => {
+  it.each([
+    "Friends of Misión Ejemplo Norte",
+    "FRIENDS OF MISION EJEMPLO NORTE"
+  ])("prints the stored legal name %s as written in the receipt email and PDF", async (legalName) => {
+    const emailSend = vi.fn().mockResolvedValue({ messageId: "legal-name-provider" });
     const configuredEnv: Env = {
       ...workerEnv,
       STRIPE_MOCK_MODE: undefined,
+      MOCK_EXTERNAL_SERVICES: "false",
+      EMAIL_FROM: "sender@example.org",
+      EMAIL: { send: emailSend } as unknown as SendEmail,
       STRIPE_RESTRICTED_KEY: "rk_test_legal_name_display",
       STRIPE_PUBLISHABLE_KEY: "pk_test_legal_name_display",
       STRIPE_WEBHOOK_SECRET: "whsec_legal_name_display",
       STRIPE_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_legal_name_display",
       STRIPE_BILLING_PORTAL_CONFIGURATION_ID: "bpc_legal_name_display",
-      STRIPE_US_LEGAL_NAME: "FRIENDS OF MISION CRISTIANA ELIM",
-      STRIPE_US_EIN: "82-0889012",
+      STRIPE_US_LEGAL_NAME: legalName,
+      STRIPE_US_EIN: "98-7654321",
       STRIPE_US_TIME_ZONE: "America/New_York",
-      STRIPE_US_PHONE: "+1 (786) 505-8446",
-      STRIPE_US_WEBSITE: "https://www.elim.click",
-      STRIPE_US_MAILING_ADDRESS: "2885 Sanford Ave SW, PMB 41357\nGrandville, MI 49418, USA",
-      STRIPE_US_SIGNER_NAME: "Mathieu Guély",
+      STRIPE_US_PHONE: "+1 (555) 010-0100",
+      STRIPE_US_WEBSITE: "https://www.example.org",
+      STRIPE_US_MAILING_ADDRESS: "100 Example Ave SW, PMB 10000\nExample City, NY 10001, USA",
+      STRIPE_US_SIGNER_NAME: "María Ejemplo",
       STRIPE_US_SIGNER_TITLE: "Treasurer"
     };
 
-    const evidence = await snapshotStripeAcknowledgmentEvidence(
-      configuredEnv,
-      repo,
-      "stripe_ack_fixture"
-    );
+    await expect(deliverNextStripeAcknowledgment(configuredEnv, repo, {
+      now: "2026-08-10T12:01:00.000Z"
+    })).resolves.toMatchObject({ outcome: "SENT" });
 
-    expect(evidence.legalName).toBe("Friends of Misión Cristiana Elim");
-    expect(evidence.content.text).toContain("Friends of Misión Cristiana Elim");
-    expect(evidence.pdf?.legalName).toBe("Friends of Misión Cristiana Elim");
-    expect(configuredEnv.STRIPE_US_LEGAL_NAME).toBe("FRIENDS OF MISION CRISTIANA ELIM");
+    const message = emailSend.mock.calls[0]?.[0] as {
+      text: string;
+      html: string;
+      attachments: Array<{ content: Uint8Array }>;
+    };
+    expect(message.text).toContain(`Organización legal: ${legalName}`);
+    expect(message.html).toContain(legalName);
+    const directory = mkdtempSync(join(tmpdir(), "stripe-ack-legal-name-"));
+    directories.push(directory);
+    const pdfPath = join(directory, "acknowledgment.pdf");
+    writeFileSync(pdfPath, message.attachments[0]!.content);
+    const pdfText = execFileSync("pdftotext", ["-layout", pdfPath, "-"], { encoding: "utf8" });
+    expect(pdfText.replace(/\s+/g, " ")).toContain(legalName);
+    expect(execFileSync("pdfinfo", [pdfPath], { encoding: "utf8" })).toContain(legalName);
+  });
+
+  it("finishes a pending receipt with the legal name it was frozen with", async () => {
+    const configuredEnv = (legalName: string): Env => ({
+      ...workerEnv,
+      STRIPE_MOCK_MODE: undefined,
+      STRIPE_RESTRICTED_KEY: "rk_test_frozen_legal_name",
+      STRIPE_PUBLISHABLE_KEY: "pk_test_frozen_legal_name",
+      STRIPE_WEBHOOK_SECRET: "whsec_frozen_legal_name",
+      STRIPE_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_frozen_legal_name",
+      STRIPE_BILLING_PORTAL_CONFIGURATION_ID: "bpc_frozen_legal_name",
+      STRIPE_US_LEGAL_NAME: legalName,
+      STRIPE_US_EIN: "98-7654321",
+      STRIPE_US_TIME_ZONE: "America/New_York",
+      STRIPE_US_PHONE: "+1 (555) 010-0100",
+      STRIPE_US_WEBSITE: "https://www.example.org",
+      STRIPE_US_MAILING_ADDRESS: "100 Example Ave SW, PMB 10000\nExample City, NY 10001, USA",
+      STRIPE_US_SIGNER_NAME: "María Ejemplo",
+      STRIPE_US_SIGNER_TITLE: "Treasurer"
+    });
+    const sent: Array<{ text: string; pdfBytes?: Uint8Array }> = [];
+    vi.spyOn(EmailService.prototype, "sendStripeAcknowledgment")
+      .mockRejectedValueOnce(new Error("pre-provider fixture"))
+      .mockImplementationOnce(async (input, beforeProviderDispatch) => {
+        await beforeProviderDispatch?.();
+        sent.push(input);
+        return { providerResponse: {}, providerDeliveryId: `sha256:${"c".repeat(64)}` };
+      });
+
+    expect(await deliverNextStripeAcknowledgment(configuredEnv("Friends of Misión Ejemplo Norte"), repo, {
+      now: "2026-08-10T12:01:00.000Z"
+    })).toMatchObject({ outcome: "FAILED" });
+    expect(await deliverNextStripeAcknowledgment(configuredEnv("FRIENDS OF MISION EJEMPLO NORTE"), repo, {
+      now: "2026-08-10T12:06:00.000Z"
+    })).toMatchObject({ outcome: "SENT" });
+
+    expect(sent[0]?.text).toContain("Friends of Misión Ejemplo Norte");
+    expect(sent[0]?.text).not.toContain("FRIENDS OF MISION EJEMPLO NORTE");
+    const directory = mkdtempSync(join(tmpdir(), "stripe-ack-frozen-name-"));
+    directories.push(directory);
+    const pdfPath = join(directory, "acknowledgment.pdf");
+    writeFileSync(pdfPath, sent[0]!.pdfBytes!);
+    const pdfText = execFileSync("pdftotext", ["-layout", pdfPath, "-"], { encoding: "utf8" });
+    expect(pdfText.replace(/\s+/g, " ")).toContain("Friends of Misión Ejemplo Norte");
+    expect(pdfText).not.toContain("FRIENDS OF MISION EJEMPLO NORTE");
   });
 
   it("renders the approved logo at readable scale on a U.S. Letter charitable receipt", async () => {
@@ -207,7 +266,7 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
     const drawRectangle = vi.spyOn(PDFPage.prototype, "drawRectangle");
     const drawText = vi.spyOn(PDFPage.prototype, "drawText");
     const bytes = await renderStripeAcknowledgmentPdf({
-      donorName: "Edith Anaya",
+      donorName: "Edith Ejemplo",
       amountCents: 90_000,
       refundedAmountCents: 0,
       frequency: "ONCE",
@@ -216,17 +275,17 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
       paymentMethod: "Apple Pay",
       settledAt: "2024-12-31T17:00:00.000Z",
       timeZone: "America/New_York",
-      legalName: "Friends of Misión Cristiana Elim",
-      ein: "82-0889012",
-      organizationName: "Misión Cristiana Elim",
-      supportEmail: "fmce@example.org",
-      organizationPhone: "+1 (786) 505-8446",
-      organizationWebsite: "https://www.elim.click",
+      legalName: "Friends of Misión Ejemplo Norte",
+      ein: "98-7654321",
+      organizationName: "Misión Ejemplo Norte",
+      supportEmail: "us-support@example.org",
+      organizationPhone: "+1 (555) 010-0100",
+      organizationWebsite: "https://www.example.org",
       organizationMailingAddress: [
-        "2885 Sanford Ave SW, PMB 41357",
-        "Grandville, MI 49418, USA"
+        "100 Example Ave SW, PMB 10000",
+        "Example City, NY 10001, USA"
       ],
-      signerName: "Mathieu Guély",
+      signerName: "María Ejemplo",
       signerTitle: "Treasurer",
       kind: "ORIGINAL"
     });
@@ -257,7 +316,7 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
     const text = execFileSync("pdftotext", ["-layout", pdfPath, "-"], { encoding: "utf8" });
     const bbox = execFileSync("pdftotext", ["-bbox-layout", pdfPath, "-"], { encoding: "utf8" });
     const normalizedText = text.replace(/\s+/g, " ");
-    expect(text).toContain("Dear Edith Anaya,");
+    expect(text).toContain("Dear Edith Ejemplo,");
     expect(text).toContain("Receipt of Charitable Donation:");
     expect(text).toContain("DONATION AMOUNT: $900.00 USD");
     expect(text).toContain("PAYMENT METHOD: Apple Pay");
@@ -266,13 +325,13 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
     expect(text).not.toContain("DONATION METHOD:");
     expect(text).not.toContain("DONATION ID:");
     expect(normalizedText).toContain("No goods or services were provided in exchange for your contribution.");
-    expect(text).toContain("Friends of Misión Cristiana Elim");
-    expect(text).toContain("Mathieu Guély");
+    expect(text).toContain("Friends of Misión Ejemplo Norte");
+    expect(text).toContain("María Ejemplo");
     expect(text).toContain("Treasurer");
-    expect(text).toContain("+1 (786) 505-8446");
-    expect(text).toContain("2885 Sanford Ave SW, PMB 41357");
+    expect(text).toContain("+1 (555) 010-0100");
+    expect(text).toContain("100 Example Ave SW, PMB 10000");
     expect(text).toContain("A 501(c)(3) Public Charity");
-    expect(text).toContain("EIN 82-0889012");
+    expect(text).toContain("EIN 98-7654321");
     expect(text).toContain("Malaquías 3:10");
     expect(text).not.toMatch(/Ministerio de Hacienda|\bMH\b|\bCDE\b/i);
     expect(readFileSync(pdfPath).subarray(0, 4).toString()).toBe("%PDF");
@@ -280,16 +339,16 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
     expect(drawRectangle.mock.calls).toContainEqual([
       expect.objectContaining({ x: 0, y: 0, width: 612, height: 169 })
     ]);
-    expect(normalizedText).toContain("fmce@example.org • +1 (786) 505-8446");
-    expect(normalizedText).toContain("2885 Sanford Ave SW, PMB 41357 Grandville, MI 49418, USA");
+    expect(normalizedText).toContain("us-support@example.org • +1 (555) 010-0100");
+    expect(normalizedText).toContain("100 Example Ave SW, PMB 10000 Example City, NY 10001, USA");
     expect(normalizedText).toContain("incorporada en Washington, D.C.");
-    expect(normalizedText).toContain("Misión Cristiana Elim en El Salvador");
-    expect(text).not.toContain("https://www.elim.click");
-    const leftLegalBounds = renderedLineBounds(bbox, "82-0889012");
+    expect(normalizedText).toContain("Misión Ejemplo Norte en El Salvador");
+    expect(text).not.toContain("https://www.example.org");
+    const leftLegalBounds = renderedLineBounds(bbox, "98-7654321");
     const rightLegalBounds = renderedLineBounds(bbox, "evangelio.");
     const contactBounds = [
-      renderedLineBounds(bbox, "fmce@example.org"),
-      renderedLineBounds(bbox, "2885 Sanford")
+      renderedLineBounds(bbox, "us-support@example.org"),
+      renderedLineBounds(bbox, "100 Example")
     ];
     const closestRenderedGap = Math.min(...contactBounds.map((bounds) => bounds.yMin))
       - Math.max(leftLegalBounds.yMax, rightLegalBounds.yMax);
@@ -300,8 +359,8 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
     expect(Math.max(...contactBounds.map((bounds) => bounds.yMax)))
       .toBeLessThan(renderedLineBounds(bbox, "Traigan").yMin);
     for (const contact of [
-      "fmce@example.org • +1 (786) 505-8446",
-      "2885 Sanford Ave SW, PMB 41357 Grandville, MI 49418, USA"
+      "us-support@example.org • +1 (555) 010-0100",
+      "100 Example Ave SW, PMB 10000 Example City, NY 10001, USA"
     ]) {
       const contactCall = drawText.mock.calls.find(([drawn]) => drawn === contact);
       if (!contactCall?.[1]?.font || typeof contactCall[1].x !== "number") {
@@ -312,18 +371,18 @@ describe("Spanish Stripe 501(c)(3) acknowledgment", () => {
       expect(center).toBeCloseTo(306, 1);
     }
     const headingIndex = drawText.mock.calls.findIndex(([drawn]) => drawn === "Receipt of Charitable Donation:");
-    const signerIndex = drawText.mock.calls.findIndex(([drawn]) => drawn === "Mathieu Guély");
+    const signerIndex = drawText.mock.calls.findIndex(([drawn]) => drawn === "María Ejemplo");
     expect(drawText.mock.calls.slice(signerIndex, headingIndex).some(([drawn]) =>
-      drawn === "Friends of Misión Cristiana Elim"
+      drawn === "Friends of Misión Ejemplo Norte"
     )).toBe(true);
     expect(drawText.mock.calls.slice(signerIndex, headingIndex).some(([drawn]) =>
-      drawn === "Misión Cristiana Elim"
+      drawn === "Misión Ejemplo Norte"
     )).toBe(false);
-    const salutation = drawText.mock.calls.find(([text]) => text === "Dear Edith Anaya,");
+    const salutation = drawText.mock.calls.find(([text]) => text === "Dear Edith Ejemplo,");
     expect(logoOptions.y).toBeGreaterThan((salutation?.[1]?.y ?? Number.POSITIVE_INFINITY) + 24);
     expectReceiptReservedBandGeometry(drawText.mock.calls, {
-      legalMarker: "Friends of Misión Cristiana Elim",
-      signerMarker: "Mathieu Guély",
+      legalMarker: "Friends of Misión Ejemplo Norte",
+      signerMarker: "María Ejemplo",
       titleMarker: "Treasurer"
     });
   });

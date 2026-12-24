@@ -211,7 +211,7 @@ DiezmosSV/
 │   ├── client/                 # Panel React + Vite, /donar, fuentes, recursos
 │   └── shared/                 # Catálogos · DUI · NIT · ventanas legales · política de contraseñas
 │                               # correcciones fiscales · entrega · montos · correo
-├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0048)
+├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0052)
 ├── DTE/svfe-json-schemas/      # Esquemas JSON de MH para validación
 ├── docs/                       # Despliegue/UAT · manual del operador · restauración de retención
 │                               # cutover/conciliación de claims fiscales · recuperación previa al CDE
@@ -650,7 +650,7 @@ configuración privada seleccionada y se duplican por ambiente de Wrangler:
 | `STRIPE_WEBHOOK_SECRET_NEXT` | `whsec_…` preparado y de solo escritura para una rotación dual; se acepta junto al activo hasta que un OWNER lo promueva o cancele explícitamente. |
 | `STRIPE_PAYMENT_METHOD_CONFIGURATION_ID` | `pmc_…` activo del carril de EE. UU. Habilita métodos elegibles dinámicos y excluye todo BNPL/financiamiento sin publicar código. |
 | `STRIPE_BILLING_PORTAL_CONFIGURATION_ID` | `bpc_…` para la ruta en español de administración de la entrega mensual. |
-| `STRIPE_US_LEGAL_NAME` · `STRIPE_US_EIN` | Identidad legal exacta de la 501(c)(3) estadounidense que aparece en el recibo en español. |
+| `STRIPE_US_LEGAL_NAME` · `STRIPE_US_EIN` | Identidad legal exacta de la 501(c)(3) estadounidense que aparece en el recibo en español. El nombre se imprime tal como está guardado: guárdelo con las mayúsculas y tildes que deben ver los donantes. Cambiar su escritura también cambia la constancia anual: quien ya la recibió recibe una corregida en el siguiente envío. |
 | `STRIPE_US_TIME_ZONE` | Zona IANA que define el año calendario y las fechas de aportación de la constancia anual estadounidense; solo es visible/editable para OWNER. |
 | `STRIPE_US_PHONE` · `STRIPE_US_WEBSITE` · `STRIPE_US_MAILING_ADDRESS` | Bloque de contacto de la organización estadounidense que aparece en el recibo individual y la constancia anual. Separe los renglones de la dirección postal con saltos de línea. |
 | `STRIPE_US_SIGNER_NAME` · `STRIPE_US_SIGNER_TITLE` | Representante autorizado que aparece en cada recibo caritativo inmediato de EE. UU. |
@@ -915,14 +915,14 @@ netas de reembolsos y dentro de `STRIPE_US_TIME_ZONE`; nunca es un CDE ni un dos
 
 **Frontera de correo de recibo Stripe.** La aplicación omite `receipt_email` de toda Checkout Session,
 incluso de los datos anidados de PaymentIntent, suscripción, factura y Customer. Stripe aún puede recopilar
-`customer_details.email`; el webhook firmado lo usa después para el acuse 501(c)(3) con marca Elim, que es
+`customer_details.email`; el webhook firmado lo usa después para el acuse 501(c)(3) con la marca de la organización, que es
 distinto de solicitar un recibo automático de Stripe. Omitir `receipt_email` por sí solo no suprime los recibos
 automáticos de Stripe: **Successful payments** es una configuración de Customer emails a nivel de cuenta,
 no una opción por Checkout Session. No la cambie durante el congelamiento actual de producción. En una ventana
 de producción aprobada por el propietario, vaya a **Dashboard → Settings → Business → Customer emails → Payments
 → disable `Successful payments`**. Preserve los correos de servicio de suscripción requeridos y distintos de los
 recibos de pagos exitosos, salvo que se apruebe cambiarlos por separado. Después, complete una donación controlada
-y verifique que llegue exactamente un acuse con marca Elim, sin un recibo automático adicional de Stripe. Guía
+y verifique que llegue exactamente un acuse con la marca de la organización, sin un recibo automático adicional de Stripe. Guía
 oficial: [recibos de pagos](https://docs.stripe.com/payments/advanced/receipts) y
 [correos de facturación](https://docs.stripe.com/invoicing/send-email).
 
@@ -1205,7 +1205,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 ## 📚 Modelo de datos
 
 <details>
-<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0048)</strong></summary>
+<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0052)</strong></summary>
 
 <br/>
 

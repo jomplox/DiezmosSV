@@ -204,7 +204,7 @@ DiezmosSV/
 │   ├── client/                 # React + Vite admin panel, /donar, fonts, assets
 │   └── shared/                 # Catalogs · DUI · NIT · legal windows · password policy
 │                               # fiscal corrections · checkout · money · email
-├── migrations/                 # D1 schema (incremental, append-only 0001…0048)
+├── migrations/                 # D1 schema (incremental, append-only 0001…0052)
 ├── DTE/svfe-json-schemas/      # MH-bundled JSON schemas for validation
 ├── docs/                       # Deploy/UAT · operator runbook · retention-restore
 │                               # fiscal-claim cutover/reconciliation · pre-CDE recovery
@@ -627,7 +627,7 @@ selected private config and are duplicated per Wrangler environment:
 | `STRIPE_WEBHOOK_SECRET_NEXT` | Write-only staged `whsec_…` for a dual-secret webhook rotation. It is accepted alongside the active secret until an OWNER explicitly promotes or cancels it. |
 | `STRIPE_PAYMENT_METHOD_CONFIGURATION_ID` | Active `pmc_…` for the US donor lane. It enables dynamic eligible methods and excludes every BNPL/financing method without a code release. |
 | `STRIPE_BILLING_PORTAL_CONFIGURATION_ID` | `bpc_…` for the Spanish monthly-gift management path. |
-| `STRIPE_US_LEGAL_NAME` · `STRIPE_US_EIN` | Exact US 501(c)(3) legal identity printed in the Spanish acknowledgment. |
+| `STRIPE_US_LEGAL_NAME` · `STRIPE_US_EIN` | Exact US 501(c)(3) legal identity printed in the Spanish acknowledgment. The name is printed as stored, so store it with the capitals and accents donors should see. A new spelling also changes the annual statement: donors who already have one get a corrected statement on the next send. |
 | `STRIPE_US_TIME_ZONE` | IANA timezone used to define the U.S. annual-statement calendar year and contribution dates. It is visible/editable only in the OWNER settings panel. |
 | `STRIPE_US_PHONE` · `STRIPE_US_WEBSITE` · `STRIPE_US_MAILING_ADDRESS` | U.S. organization contact block printed on the one-gift receipt and annual giving statement. Use newline-separated mailing-address lines. |
 | `STRIPE_US_SIGNER_NAME` · `STRIPE_US_SIGNER_TITLE` | Authorized representative printed on each immediate U.S. charitable receipt. |
@@ -877,14 +877,14 @@ EE. UU.** is a separate annual statement over settled Stripe gifts, net of refun
 
 **Stripe receipt-email boundary.** The application omits `receipt_email` from every Checkout Session,
 including nested PaymentIntent, subscription, invoice, and Customer data. Stripe may still collect
-`customer_details.email`; the signed webhook uses it later for Elim's 501(c)(3) acknowledgment, which is
+`customer_details.email`; the signed webhook uses it later for the organization's 501(c)(3) acknowledgment, which is
 separate from requesting a Stripe automatic receipt. Omitting `receipt_email` alone does not suppress Stripe
 automatic receipts: **Successful payments** is an account-level Customer emails setting, not a per-Checkout
 Session option. Do not change it during the current production freeze. In an owner-approved production window,
 go to **Dashboard → Settings → Business → Customer emails → Payments → disable `Successful payments`**.
 Preserve required subscription service emails that are distinct from successful-payment receipts unless they are
 separately approved for change. Afterwards, complete one controlled donation and verify exactly one
-Elim-branded acknowledgment arrives, with no additional Stripe automatic receipt. Official guidance:
+organization-branded acknowledgment arrives, with no additional Stripe automatic receipt. Official guidance:
 [payment receipts](https://docs.stripe.com/payments/advanced/receipts) and
 [billing emails](https://docs.stripe.com/invoicing/send-email).
 
@@ -1156,7 +1156,7 @@ The safety model is the fiscal-claim model applied to a repair path:
 ## 🗄 Data model
 
 <details>
-<summary><strong>D1 tables (migrations/0001_init.sql, extended through 0048)</strong></summary>
+<summary><strong>D1 tables (migrations/0001_init.sql, extended through 0052)</strong></summary>
 
 <br/>
 

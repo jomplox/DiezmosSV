@@ -81,7 +81,7 @@ describe("0004 email delivery evidence migration", () => {
     database.close();
   });
 
-  it("blocks the populated-evidence pending-ledger state before destructive 0004 runs", () => {
+  it("blocks the populated-evidence pending-ledger state before destructive 0004 runs", async () => {
     const guarded = riskyPendingDatabase();
     const destructiveControl = riskyPendingDatabase();
     const before = evidence(guarded);
@@ -97,13 +97,13 @@ describe("0004 email delivery evidence migration", () => {
       provider_delivery_id: null
     });
 
-    expect(() => {
-      const state = preflight.inspectEmailDeliveryEvidenceMigration(
+    await expect((async () => {
+      const state = await preflight.inspectEmailDeliveryEvidenceMigration(
         sqliteWranglerQuery(guarded)
       );
       preflight.assertEmailDeliveryEvidenceMigrationSafe(state);
       guarded.exec(migration0004);
-    }).toThrow(
+    })()).rejects.toThrow(
       /1 email delivery rows.*0004_email_delivery_evidence\.sql is pending/i
     );
     expect(evidence(guarded)).toEqual(before);

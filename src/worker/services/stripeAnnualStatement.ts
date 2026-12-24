@@ -33,8 +33,8 @@ import { pdfSafeText } from "./pdf";
 import { logWorkerError } from "./observability";
 import { resolveStripeConfiguration } from "./stripeDonations";
 import {
-  STRIPE_ANNUAL_FMCE_LOGO_BYTES,
-  STRIPE_ANNUAL_FMCE_LOGO_SHA256
+  STRIPE_ANNUAL_LOGO_BYTES,
+  STRIPE_ANNUAL_LOGO_SHA256
 } from "./stripePdfAssets";
 import { stripePaymentMethodLabel } from "./stripePaymentMethod";
 
@@ -147,7 +147,7 @@ export interface StripeAnnualStatementDocumentEvidence {
   accentColor: string;
   logo: {
     format: "png";
-    hash: typeof STRIPE_ANNUAL_FMCE_LOGO_SHA256;
+    hash: typeof STRIPE_ANNUAL_LOGO_SHA256;
   };
   organizationContact: {
     phone: string;
@@ -185,9 +185,9 @@ export async function buildStripeAnnualStatementSnapshot(input: {
 }): Promise<StripeAnnualStatementSnapshot> {
   if (
     input.document.logo?.format !== "png"
-    || input.document.logo.hash !== STRIPE_ANNUAL_FMCE_LOGO_SHA256
+    || input.document.logo.hash !== STRIPE_ANNUAL_LOGO_SHA256
   ) {
-    throw new Error("Stripe annual statement evidence must use the immutable FMCE PNG");
+    throw new Error("Stripe annual statement evidence must use the immutable annual statement PNG");
   }
   const items = [...input.gifts]
     .sort((left, right) => left.settled_at.localeCompare(right.settled_at) || left.id.localeCompare(right.id))
@@ -723,7 +723,7 @@ async function loadStripeAnnualStatementContext(
       ein: configuration.ein,
       timeZone: window.timeZone,
       accentColor: branding.brandColor,
-      logo: { format: "png", hash: STRIPE_ANNUAL_FMCE_LOGO_SHA256 },
+      logo: { format: "png", hash: STRIPE_ANNUAL_LOGO_SHA256 },
       email: {
         organizationName: branding.organizationName,
         supportEmail: branding.supportEmail,
@@ -825,7 +825,7 @@ function previewDonor(target: StripeAnnualStatementDonorTarget): StripeAnnualSta
 }
 
 async function annualStatementLogo(pdf: PDFDocument): Promise<PDFImage> {
-  return pdf.embedPng(STRIPE_ANNUAL_FMCE_LOGO_BYTES);
+  return pdf.embedPng(STRIPE_ANNUAL_LOGO_BYTES);
 }
 
 function drawAnnualCover(
