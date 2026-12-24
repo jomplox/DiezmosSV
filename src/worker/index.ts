@@ -3202,13 +3202,14 @@ async function handleStripeAnnualStatementSend(ctx: ApiRouteContext): Promise<Re
     entityId: `${result.year}:${result.livemode ? "live" : "test"}`,
     summary: result.mode === "single"
       ? `Constancia de EE. UU. ${result.year} enviada individualmente: ${result.sent} enviada, ${result.review} en revisión`
-      : `Tanda de constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión`,
+      : `Tanda de constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.held} con otro envío en curso o sin confirmar, ${result.failed} fallidas, ${result.review} en revisión`,
     metadata: {
       mode: result.mode,
       livemode: result.livemode,
       processed: result.processed,
       sent: result.sent,
       skipped: result.skipped,
+      held: result.held,
       failed: result.failed,
       review: result.review,
       hasMore: result.hasMore

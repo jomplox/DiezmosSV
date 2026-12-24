@@ -6,6 +6,8 @@ export interface AnnualSendResult {
   year: number;
   sent: number;
   skipped: number;
+  // U.S. lane only: donors whose earlier send is still open.
+  held?: number;
   failed: number;
   // Sends whose outcome the provider did not confirm: a person decides them.
   review: number;
@@ -68,7 +70,9 @@ export const UNITED_STATES_LANE: AnnualLane<StripeAnnualStatementPreviewDonor> =
   donorQuestion: (year, donorName) =>
     `Se enviará la constancia de EE. UU. del año ${year} a ${donorName}. ¿Desea continuar?`,
   batchSent: (result) =>
-    `Constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ${result.failed} fallidas, ${result.review} en revisión.` +
+    `Constancias de EE. UU. ${result.year}: ${result.sent} enviadas, ${result.skipped} omitidas, ` +
+    (result.held ? `${result.held} con otro envío en curso o sin confirmar, ` : "") +
+    `${result.failed} fallidas, ${result.review} en revisión.` +
     (result.review > 0
       ? " Los correos en revisión pudieron haber llegado: no los envíe por su cuenta; contacte a soporte."
       : ""),
@@ -78,7 +82,7 @@ export const UNITED_STATES_LANE: AnnualLane<StripeAnnualStatementPreviewDonor> =
       : result.review > 0
         ? `Constancia de EE. UU. ${result.year} de ${donorName} en revisión: no se pudo confirmar el envío y el correo pudo haber llegado. ` +
           "No la envíe por su cuenta; contacte a soporte."
-        : result.skipped > 0
+        : result.skipped > 0 || result.held
           // The Worker does not say which of these it was.
           ? `Constancia de EE. UU. ${result.year} de ${donorName} omitida: ya enviada, con otro envío en curso o sin confirmar, ` +
             "o con un fallo anterior sin reintento. El correo pudo haber llegado o no. " +

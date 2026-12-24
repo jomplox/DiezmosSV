@@ -416,6 +416,8 @@ export interface StripeAnnualStatementSendResult {
   processed: number;
   sent: number;
   skipped: number;
+  // An earlier send to this donor is still open: in progress, or ended without a recorded outcome.
+  held: number;
   failed: number;
   review: number;
   hasMore: boolean;
@@ -461,6 +463,7 @@ export async function sendStripeAnnualStatements(
     processed: 0,
     sent: 0,
     skipped: 0,
+    held: 0,
     failed: 0,
     review: 0,
     hasMore,
@@ -495,7 +498,7 @@ export async function sendStripeAnnualStatements(
       } catch (error) {
         if (error instanceof StripeAnnualStatementReservationFenceError) {
           if (error.status === "REVIEW") result.review += 1;
-          else result.skipped += 1;
+          else result.held += 1;
           continue;
         }
         throw error;
@@ -532,7 +535,7 @@ export async function sendStripeAnnualStatements(
         now: operationNow()
       });
       if (!claim) {
-        result.skipped += 1;
+        result.held += 1;
         continue;
       }
       const emailContent = parseStripeAnnualStatementEmailEvidence(claim.email_content_json);

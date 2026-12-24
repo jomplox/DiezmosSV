@@ -113,7 +113,9 @@ describe("private deployment configuration", () => {
     ["an empty value", ""],
     ["an http address", "http://campaign.example.org/about"],
     ["an address without a host", "https://"],
-    ["text that is not an address", "campaign-about"]
+    ["text that is not an address", "campaign-about"],
+    ["a user name", "https://user@campaign.example.org/about"],
+    ["a password", "https://:secret@campaign.example.org/about"]
   ])("rejects a Givebutter campaign page address with %s without disclosing it", (_case, value) => {
     const fixture = deploymentFixture();
     writeFileSync(fixture.configPath, `${fixture.configContents}VITE_GIVEBUTTER_ABOUT_URL=${value}\n`, { mode: 0o600 });
@@ -124,7 +126,7 @@ describe("private deployment configuration", () => {
         env: { DIEZMOSSV_DEPLOY_CONFIG: fixture.configPath },
         repositoryRoot: fixture.repositoryRoot
       })
-    ).toThrow(/^The private deploy config setting VITE_GIVEBUTTER_ABOUT_URL must be an https address or be omitted$/);
+    ).toThrow(/^The private deploy config setting VITE_GIVEBUTTER_ABOUT_URL must be an https address without a user name or be omitted$/);
   });
 
   it("loads an optional Google Ads donation conversion target", () => {

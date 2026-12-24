@@ -226,9 +226,9 @@ function optionalGivebutterAboutUrl(parsed) {
   }
   const value = parsed[GIVEBUTTER_ABOUT_KEY]?.trim() ?? "";
   const url = URL.canParse(value) ? new URL(value) : null;
-  if (url?.protocol !== "https:") {
+  if (url?.protocol !== "https:" || url.username || url.password) {
     throw sanitizedError(
-      `The private deploy config setting ${GIVEBUTTER_ABOUT_KEY} must be an https address or be omitted`
+      `The private deploy config setting ${GIVEBUTTER_ABOUT_KEY} must be an https address without a user name or be omitted`
     );
   }
   // The parsed address, because a browser reads "https:host/about" as a page of this site.
