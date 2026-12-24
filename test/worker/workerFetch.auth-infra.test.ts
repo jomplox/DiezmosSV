@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { Repository } from "../../src/worker/storage/repository";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase, migratedDatabaseThrough } from "./support/migratedDatabase";
+import { insertDocument, insertRow, openSession, storedRow, storedRows } from "./support/rows";
 import { sqliteD1, SqliteD1 } from "./support/sqliteD1";
 import { makeDocument as testDocument } from "./fixtures";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -22,7 +23,7 @@ describe("public deployment identity", () => {
   it("returns both the environment and exact Worker script name", async () => {
     const response = await worker.fetch(
       new Request("https://example.org/api/health"),
-      env(new InMemoryD1(), {
+      env(sqliteD1(migratedDatabase()), {
         APP_ENV: "staging",
         CLOUDFLARE_SCRIPT_NAME: "diezmos-sv-staging"
       })
@@ -510,27 +511,6 @@ describe("provider creation budget repository", () => {
     }
   });
 
-  it("matches the atomic low-ceiling behavior in the in-memory D1 emulator", async () => {
-    const db = new InMemoryD1();
-    const repo = new Repository(db as unknown as D1Database);
-    const claims = await Promise.all(Array.from({ length: 20 }, (_, index) =>
-      claimProviderCreationBudgetForTest(repo, {
-        provider: index % 2 === 0 ? "WOMPI" : "STRIPE",
-        clientKeyHash: `memory-client-${index}`,
-        stripeRequestId: index % 2 === 0 ? null : `memory-request-${index}`,
-        now,
-        cutoff,
-        expiresAt,
-        clientLimit: 20,
-        providerLimit: 20,
-        globalLimit: 4
-      })
-    ));
-
-    expect(claims.filter((claim) => claim.kind === "CLAIMED")).toHaveLength(4);
-    expect(providerClaimsFrom(db)).toHaveLength(4);
-  });
-
   it("counts legacy per-client claims during the rolling deployment", async () => {
     const database = migratedDatabase();
     try {
@@ -723,7 +703,7 @@ describe("provider creation budget repository", () => {
 
 describe("request body limits", () => {
   it("rejects an oversized Wompi body before HMAC verification", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const body = JSON.stringify({ padding: "x".repeat(64 * 1024) });
     const response = await worker.fetch(
       new Request("https://example.org/webhooks/wompi", {
@@ -731,44 +711,33 @@ describe("request body limits", () => {
         headers: { "Content-Type": "application/json", "Content-Length": String(body.length) },
         body
       }),
-      env(db, { WOMPI_API_SECRET: "test-secret" })
+      env(sqliteD1(db), { WOMPI_API_SECRET: "test-secret" })
     );
 
     expect(response.status).toBe(413);
     await expect(response.json()).resolves.toMatchObject({ error: "request_body_too_large" });
-    expect(db.wompiEvents).toHaveLength(0);
+    expect(storedRows(db, "wompi_events")).toHaveLength(0);
   });
 
   it("preserves tolerant malformed-JSON behavior on donation intent creation", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const response = await worker.fetch(
       new Request("https://example.org/api/donations/intent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{"
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_amount" });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("rejects an oversized authenticated admin body before changing credentials", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    db.users.push({
-      id: "user_operator",
-      email: "operator@example.org",
-      name: "Operator",
-      role: "OPERATOR",
-      password_hash: "old-hash",
-      password_salt: "old-salt",
-      disabled_at: "",
-      created_at: "2026-06-26T01:46:47.015Z",
-      updated_at: "2026-06-26T01:46:47.015Z"
-    });
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     const body = JSON.stringify({ password: "x".repeat(257 * 1024) });
 
     const response = await worker.fetch(
@@ -781,19 +750,19 @@ describe("request body limits", () => {
         },
         body
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(413);
     await expect(response.json()).resolves.toMatchObject({ error: "request_body_too_large" });
-    expect(db.users[0]).toMatchObject({ password_hash: "old-hash", password_salt: "old-salt" });
-    expect(db.audits).toHaveLength(0);
+    expect(storedRow(db, "users", "user_operator")).toMatchObject({ password_hash: "hash", password_salt: "salt" });
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 });
 
 describe("public auth mutation admission", () => {
   it("rejects cross-site simple bootstrap requests before spending an IP budget", async () => {
-    const db = new InMemoryD1();
+    const db = databaseWithoutUsers();
     const headers = new Headers({
       "Content-Type": "text/plain;charset=UTF-8",
       Origin: "https://attacker.example",
@@ -812,41 +781,43 @@ describe("public auth mutation admission", () => {
           password: "Long-enough1!"
         })
       }),
-      env(db, { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
     );
 
     expect(response.status).toBe(415);
-    expect(db.loginRateLimits.size).toBe(0);
-    expect(db.users).toHaveLength(0);
-    expect(db.audits).toHaveLength(0);
+    expect(storedRows(db, "login_rate_limits")).toHaveLength(0);
+    expect(storedRows(db, "users")).toHaveLength(0);
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 });
 
 describe("document route authorization order", () => {
   it("returns 401 without looking up either an existing or missing document", async () => {
-    const db = new InMemoryD1();
-    db.documents.push(testDocument({ id: "doc_existing" }));
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    insertDocument(db, testDocument({ id: "doc_existing" }));
 
-    const existing = await worker.fetch(new Request("https://example.org/api/documents/doc_existing"), env(db));
-    const missing = await worker.fetch(new Request("https://example.org/api/documents/doc_missing"), env(db));
+    const existing = await worker.fetch(new Request("https://example.org/api/documents/doc_existing"), env(d1.database));
+    const missing = await worker.fetch(new Request("https://example.org/api/documents/doc_missing"), env(d1.database));
 
     expect(existing.status).toBe(401);
     expect(missing.status).toBe(401);
-    expect(db.documentLookupCount).toBe(0);
+    expect(d1.statements.filter(({ sql }) => sql.includes("dte_documents"))).toEqual([]);
   });
 
   it("returns 403 to a VIEWER mutation without looking up either document", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
-    db.documents.push(testDocument({ id: "doc_existing" }));
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "VIEWER");
+    insertDocument(db, testDocument({ id: "doc_existing" }));
     const init = { method: "POST", headers: { Authorization: "Bearer test-token" } };
 
-    const existing = await worker.fetch(new Request("https://example.org/api/documents/doc_existing/resend", init), env(db));
-    const missing = await worker.fetch(new Request("https://example.org/api/documents/doc_missing/resend", init), env(db));
+    const existing = await worker.fetch(new Request("https://example.org/api/documents/doc_existing/resend", init), env(d1.database));
+    const missing = await worker.fetch(new Request("https://example.org/api/documents/doc_missing/resend", init), env(d1.database));
 
     expect(existing.status).toBe(403);
     expect(missing.status).toBe(403);
-    expect(db.documentLookupCount).toBe(0);
+    expect(d1.statements.filter(({ sql }) => sql.includes("dte_documents"))).toEqual([]);
   });
 });
 
@@ -855,10 +826,10 @@ const OTHER_BOOTSTRAP_TOKEN = `bt_${"B".repeat(43)}`;
 
 describe("owner bootstrap", () => {
   it("reports bootstrap availability before the first user exists", async () => {
-    const db = new InMemoryD1();
+    const db = databaseWithoutUsers();
     const response = await worker.fetch(
       new Request("https://example.org/api/auth/bootstrap-status"),
-      env(db, { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
     );
 
     expect(response.status).toBe(200);
@@ -866,21 +837,10 @@ describe("owner bootstrap", () => {
   });
 
   it("reports bootstrap unavailable after an owner exists", async () => {
-    const db = new InMemoryD1();
-    db.users.push({
-      id: "user_owner",
-      email: "owner@example.org",
-      name: "Owner",
-      role: "OWNER",
-      password_hash: "hash",
-      password_salt: "salt",
-      disabled_at: "",
-      created_at: "2026-06-26T01:46:47.015Z",
-      updated_at: "2026-06-26T01:46:47.015Z"
-    });
+    const db = migratedDatabase();
     const response = await worker.fetch(
       new Request("https://example.org/api/auth/bootstrap-status"),
-      env(db)
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
     );
 
     expect(response.status).toBe(200);
@@ -888,51 +848,51 @@ describe("owner bootstrap", () => {
   });
 
   it("rejects first-owner bootstrap when the setup token is missing", async () => {
-    const db = new InMemoryD1();
+    const db = databaseWithoutUsers();
     const response = await worker.fetch(
       bootstrapRequest(),
-      env(db, { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
     );
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toMatchObject({ error: "bootstrap_token_required" });
-    expect(db.users).toHaveLength(0);
-    expect(db.loginRateLimits.size).toBe(0);
+    expect(storedRows(db, "users")).toHaveLength(0);
+    expect(storedRows(db, "login_rate_limits")).toHaveLength(0);
   });
 
   it("rejects first-owner bootstrap when the setup token is wrong", async () => {
-    const db = new InMemoryD1();
+    const db = databaseWithoutUsers();
     const response = await worker.fetch(
       bootstrapRequest({ token: "wrong-token" }),
-      env(db, { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
     );
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toMatchObject({ error: "bootstrap_token_required" });
-    expect(db.users).toHaveLength(0);
-    expect(db.loginRateLimits.size).toBe(1);
+    expect(storedRows(db, "users")).toHaveLength(0);
+    expect(storedRows(db, "login_rate_limits")).toHaveLength(1);
   });
 
   it("fails closed when the configured setup token is not a generated token", async () => {
-    const db = new InMemoryD1();
+    const db = databaseWithoutUsers();
     const status = await worker.fetch(
       new Request("https://example.org/api/auth/bootstrap-status"),
-      env(db, { BOOTSTRAP_OWNER_TOKEN: "setup-token" })
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: "setup-token" })
     );
     const creation = await worker.fetch(
       bootstrapRequest({ token: "setup-token" }),
-      env(db, { BOOTSTRAP_OWNER_TOKEN: "setup-token" })
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: "setup-token" })
     );
 
     await expect(status.json()).resolves.toEqual({ bootstrapAvailable: false });
     expect(creation.status).toBe(503);
     await expect(creation.json()).resolves.toMatchObject({ error: "bootstrap_configuration_invalid" });
-    expect(db.users).toHaveLength(0);
+    expect(storedRows(db, "users")).toHaveLength(0);
   });
 
   it("limits every bootstrap-token guess from one source before parsing the owner body", async () => {
-    const db = new InMemoryD1();
-    const runtime = env(db, { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN });
+    const db = databaseWithoutUsers();
+    const runtime = env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN });
     for (let attempt = 0; attempt < 10; attempt += 1) {
       const response = await worker.fetch(
         new Request("https://example.org/api/auth/bootstrap-owner", {
@@ -956,16 +916,16 @@ describe("owner bootstrap", () => {
 
     expect(denied.status).toBe(429);
     await expect(denied.json()).resolves.toMatchObject({ error: "too_many_attempts" });
-    expect(db.users).toHaveLength(0);
-    expect([...db.loginRateLimits.keys()]).toHaveLength(1);
-    expect([...db.loginRateLimits.keys()][0]).not.toContain("203.0.113.88");
+    expect(storedRows(db, "users")).toHaveLength(0);
+    expect(storedRows(db, "login_rate_limits")).toHaveLength(1);
+    expect(storedRows(db, "login_rate_limits")[0].key_hash).not.toContain("203.0.113.88");
   });
 
   it("creates the first owner when the setup token matches", async () => {
-    const db = new InMemoryD1();
+    const db = databaseWithoutUsers();
     const response = await worker.fetch(
       bootstrapRequest({ token: VALID_BOOTSTRAP_TOKEN }),
-      env(db, { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
     );
 
     expect(response.status).toBe(201);
@@ -976,13 +936,13 @@ describe("owner bootstrap", () => {
         role: "OWNER"
       }
     });
-    expect(db.users).toHaveLength(1);
-    expect(db.users[0].role).toBe("OWNER");
+    expect(storedRows(db, "users")).toHaveLength(1);
+    expect(storedRows(db, "users")[0].role).toBe("OWNER");
   });
 
   it("returns a closed-bootstrap conflict after the first owner is created", async () => {
-    const db = new InMemoryD1();
-    const runtime = env(db, { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN });
+    const db = databaseWithoutUsers();
+    const runtime = env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN });
 
     const first = await worker.fetch(bootstrapRequest({ token: VALID_BOOTSTRAP_TOKEN }), runtime);
     const second = await worker.fetch(bootstrapRequest({ token: VALID_BOOTSTRAP_TOKEN }), runtime);
@@ -990,8 +950,8 @@ describe("owner bootstrap", () => {
     expect(first.status).toBe(201);
     expect(second.status).toBe(409);
     await expect(second.json()).resolves.toMatchObject({ error: "bootstrap_unavailable" });
-    expect(db.users).toHaveLength(1);
-    expect(db.audits.filter((row) => row.action === "OWNER_BOOTSTRAPPED")).toHaveLength(1);
+    expect(storedRows(db, "users")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((row) => row.action === "OWNER_BOOTSTRAPPED")).toHaveLength(1);
   });
 
   it("uses one conditional insert to admit only one initial owner", async () => {
@@ -1235,16 +1195,15 @@ describe("auth rate limiting", () => {
     });
 
     it("deletes expired claims during scheduled cleanup", async () => {
-      const db = new InMemoryD1();
-      db.securityRateLimitClaims.push({
+      const db = migratedDatabase();
+      insertRow(db, "security_rate_limit_claims", {
         id: "expired-claim",
         scope: "password_reset",
         key_hash: "expired-hash",
         claimed_at: "2026-07-04T11:00:00.000Z",
         expires_at: "2026-07-04T11:15:00.000Z"
       });
-      const providerClaims = providerClaimsFrom(db);
-      providerClaims.push({
+      insertRow(db, "provider_creation_claims", {
         id: "expired-provider-claim",
         provider: "WOMPI",
         client_key_hash: "expired-provider-hash",
@@ -1254,28 +1213,19 @@ describe("auth rate limiting", () => {
       });
       await worker.scheduled(
         { cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent,
-        env(db)
+        env(sqliteD1(db))
       );
-      expect(db.securityRateLimitClaims).toHaveLength(0);
-      expect(providerClaims).toHaveLength(0);
+      expect(storedRows(db, "security_rate_limit_claims")).toHaveLength(0);
+      expect(storedRows(db, "provider_creation_claims")).toHaveLength(0);
     });
   });
 
   it("throttles password-reset requests but stays enumeration-safe with a 200", async () => {
-    const db = new InMemoryD1();
-    db.users.push({
-      id: "user_operator",
-      email: "operator@example.org",
-      name: "Operator",
-      role: "OPERATOR",
-      password_hash: "old-hash",
-      password_salt: "old-salt",
-      disabled_at: ""
-    });
+    const db = migratedDatabase();
     const sentMessages: unknown[] = [];
     const sourceAccountKey = await sha256Hex(utf8Bytes("password-reset:user_operator:unknown"));
     for (let i = 0; i < 3; i += 1) {
-      db.securityRateLimitClaims.push({
+      insertRow(db, "security_rate_limit_claims", {
         id: `reset_rate_${i}`,
         scope: "password_reset",
         key_hash: sourceAccountKey,
@@ -1284,8 +1234,7 @@ describe("auth rate limiting", () => {
       });
     }
 
-    const auditCountBefore = db.audits.length;
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "legacy-contact-6@example.com",
       EMAIL: {
@@ -1306,26 +1255,25 @@ describe("auth rate limiting", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(db.resetTokens).toHaveLength(0);
+    expect(storedRows(db, "password_reset_tokens")).toHaveLength(0);
     expect(sentMessages).toHaveLength(0);
-    expect(db.audits).toHaveLength(auditCountBefore);
-    expect(db.audits.some((row) => row.action === "PASSWORD_RESET_THROTTLED")).toBe(false);
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 
   it.each([
     ["active", true],
     ["unknown", false]
   ] as const)("schedules the same background reset unit for an %s account", async (_label, active) => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     if (active) {
-      db.users.push({
+      insertRow(db, "users", {
         id: "user_reset",
         email: "candidate@example.org",
         name: "Reset Candidate",
         role: "ADMIN",
         password_hash: "old-hash",
         password_salt: "old-salt",
-        disabled_at: ""
+        disabled_at: null
       });
     }
     const tasks: Promise<unknown>[] = [];
@@ -1335,7 +1283,7 @@ describe("auth rate limiting", () => {
         headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.23" },
         body: JSON.stringify({ email: "candidate@example.org" })
       }),
-      env(db),
+      env(sqliteD1(db)),
       executionContextCapturing(tasks)
     );
 
@@ -1343,7 +1291,7 @@ describe("auth rate limiting", () => {
     await expect(response.json()).resolves.toEqual({ ok: true });
     expect(tasks).toHaveLength(1);
     await Promise.all(tasks);
-    expect(db.resetTokens).toHaveLength(active ? 1 : 0);
+    expect(storedRows(db, "password_reset_tokens")).toHaveLength(active ? 1 : 0);
   });
 });
 
@@ -1467,9 +1415,9 @@ describe("malformed stored password values", () => {
 
 describe("session logout", () => {
   it("revokes the presented bearer on the server and remains idempotent", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const rawToken = "copied-session-token";
-    db.users.push({
+    insertRow(db, "users", {
       id: "user_admin",
       email: "admin@example.org",
       name: "Admin",
@@ -1478,7 +1426,7 @@ describe("session logout", () => {
       password_salt: "salt",
       disabled_at: null
     });
-    db.sessions.push({
+    insertRow(db, "sessions", {
       id: "session_logout",
       user_id: "user_admin",
       token_hash: await sha256Hex(utf8Bytes(rawToken)),
@@ -1486,7 +1434,7 @@ describe("session logout", () => {
       created_at: "2026-07-04T12:00:00.000Z",
       revoked_at: null
     });
-    const runtime = env(db);
+    const runtime = env(sqliteD1(db));
     const authorization = { Authorization: `Bearer ${rawToken}` };
 
     const before = await worker.fetch(new Request("https://example.org/api/users", { headers: authorization }), runtime);
@@ -1503,7 +1451,7 @@ describe("session logout", () => {
 
     expect(before.status).toBe(200);
     expect(logout.status).toBe(204);
-    expect(db.sessions[0].revoked_at).toBeTruthy();
+    expect(storedRow(db, "sessions", "session_logout").revoked_at).toBeTruthy();
     expect(after.status).toBe(401);
     expect(repeated.status).toBe(204);
     expect(missing.status).toBe(401);
@@ -1515,10 +1463,10 @@ describe("owner bootstrap password policy", () => {
   // It must say WHICH rule failed; re-throwing turns it into an opaque 500 and the
   // operator has no way to know the password was the problem.
   it("rejects a weak bootstrap password with 400 and the policy reason", async () => {
-    const db = new InMemoryD1();
+    const db = databaseWithoutUsers();
     const response = await worker.fetch(
       bootstrapRequest({ token: VALID_BOOTSTRAP_TOKEN, password: "short" }),
-      env(db, { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
+      env(sqliteD1(db), { BOOTSTRAP_OWNER_TOKEN: VALID_BOOTSTRAP_TOKEN })
     );
 
     expect(response.status).toBe(400);
@@ -1526,7 +1474,7 @@ describe("owner bootstrap password policy", () => {
     expect(body.error).toBe("weak_password");
     expect(body.message).toContain("10 caracteres");
     // The failed attempt must not leave a half-created owner behind.
-    expect(db.users).toHaveLength(0);
+    expect(storedRows(db, "users")).toHaveLength(0);
   });
 });
 
@@ -1594,9 +1542,9 @@ async function releaseProviderCreationClaimForTest(
   await method.call(repo, id);
 }
 
-function providerClaimsFrom(db: InMemoryD1): Array<Record<string, unknown>> {
-  const claims = (db as unknown as { providerCreationClaims?: Array<Record<string, unknown>> })
-    .providerCreationClaims;
-  expect(claims, "the in-memory D1 mirrors provider creation claims").toBeInstanceOf(Array);
-  return claims ?? [];
+/** The migrated schema as a deployment first sees it: nobody has an account yet. */
+function databaseWithoutUsers(): DatabaseSync {
+  const db = migratedDatabase();
+  db.exec("DELETE FROM users");
+  return db;
 }
