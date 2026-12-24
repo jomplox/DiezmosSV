@@ -107,7 +107,7 @@ function seedAcceptedUnfinalizedCde(database: DatabaseSync): void {
          id, environment, codigo_generacion, numero_control, status, plain_json, signed_jws,
          sello_recibido, mh_estado, amount_cents, issued_at, accepted_at, donor_name, created_at, updated_at
        ) VALUES ('doc_1', '00', '11111111-1111-4111-8111-111111111111', 'DTE-15-M001P004-000000000000999',
-         'ACCEPTED', ?, 'signed-jws', '20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE', 'PROCESADO', 100, ?, ?, 'Example Person', ?, ?)`
+         'ACCEPTED', ?, 'signed-jws', '2026FACADE0000000000000000000000000000QE', 'PROCESADO', 100, ?, ?, 'Example Person', ?, ?)`
     )
     .run(plainJson, now, now, now, now);
 }

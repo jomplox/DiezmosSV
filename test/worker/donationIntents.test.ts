@@ -41,13 +41,13 @@ describe("donor intake refusals", () => {
   const identity = "Ingrese su documento (entre 5 y 20 caracteres).";
   const razonSocial = "Ingrese la razón social (máximo 200 caracteres).";
   const phone = "Ingrese un teléfono de 8 a 30 caracteres.";
-  const empresa = { donorDocumentType: "36", donorDocument: "0614-280390-112-1" };
+  const empresa = { donorDocumentType: "36", donorDocument: "0614-000000-112-1" };
   const foreign = { departamento: "00", municipio: "00", distrito: "00" };
 
   it.each<[string, Record<string, unknown>, string, string]>([
     ["unknown document type", { donorDocumentType: "99" }, "invalid_document_type", "Seleccione un tipo de documento válido: DUI, Empresa, Otro, Pasaporte o Carnet de Residente."],
-    ["DUI check digit", { donorDocumentType: "13", donorDocument: "04182769-0" }, "invalid_dui", "DUI inválido: revise el número y el dígito verificador."],
-    ["short NIT", { ...empresa, donorDocument: "0614280390112", donorName: "Empresa" }, "invalid_nit", "Ingrese el NIT de la empresa (14 dígitos)."],
+    ["DUI check digit", { donorDocumentType: "13", donorDocument: "90000002-0" }, "invalid_dui", "DUI inválido: revise el número y el dígito verificador."],
+    ["short NIT", { ...empresa, donorDocument: "0614000000112", donorName: "Empresa" }, "invalid_nit", "Ingrese el NIT de la empresa (14 dígitos)."],
     ["4-character passport", { donorDocument: "A123" }, "invalid_identity_document", identity],
     ["21-character passport", { donorDocument: "A".repeat(21) }, "invalid_identity_document", identity],
     ["21-character carnet", { donorDocumentType: "02", donorDocument: "A".repeat(21) }, "invalid_identity_document", identity],
@@ -150,7 +150,7 @@ describe("donation intents repository", () => {
       amountCents: 5000,
       donorName: "Empresa Ejemplo, S.A. de C.V.",
       donorDocumentType: "36",
-      donorDocument: "0614-280390-112-1",
+      donorDocument: "0614-000000-112-1",
       donorEmail: null,
       donorPhone: null,
       direccionDepartamento: "00",
@@ -168,7 +168,7 @@ describe("donation intents repository", () => {
     expect(storedIntent("di_foreign")).toMatchObject({
       donor_name: "Empresa Ejemplo, S.A. de C.V.",
       donor_document_type: "36",
-      donor_document: "0614-280390-112-1",
+      donor_document: "0614-000000-112-1",
       direccion_complemento: "742 Evergreen Terrace, Springfield",
       donor_pais: "US",
       gift_type: "DIEZMO",

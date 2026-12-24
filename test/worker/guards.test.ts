@@ -42,7 +42,7 @@ describe("UUID_V4_PATTERN", () => {
 
 describe("onlyDigits", () => {
   it("strips every non-digit character", () => {
-    expect(onlyDigits("0614-280390-112-2")).toBe("06142803901122");
+    expect(onlyDigits("0614-000000-112-2")).toBe("06140000001122");
   });
 
   it("returns the empty string for null and undefined", () => {

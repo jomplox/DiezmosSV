@@ -26,12 +26,12 @@ describe("audit entry filtering", () => {
 
   it("matches on the resolved actor name, email, and IP", () => {
     const withActor: AuditRow[] = [
-      entry({ action: "USER_UPDATED", actor_name: "Ada Admin", actor_email: "ada@example.org", actor_ip: "190.86.1.2" }),
+      entry({ action: "USER_UPDATED", actor_name: "Ada Admin", actor_email: "ada@example.org", actor_ip: "203.0.113.86" }),
       entry({ action: "LOGIN", actor_name: "Bob Viewer", actor_email: "bob@example.org", actor_ip: "10.0.0.9" })
     ];
     expect(filterAuditEntries(withActor, "ada admin")).toHaveLength(1);
     expect(filterAuditEntries(withActor, "bob@example.org")).toHaveLength(1);
-    expect(filterAuditEntries(withActor, "190.86.1.2")).toHaveLength(1);
+    expect(filterAuditEntries(withActor, "203.0.113.86")).toHaveLength(1);
   });
 });
 

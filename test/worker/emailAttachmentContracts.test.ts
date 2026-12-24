@@ -4,7 +4,7 @@ import { DEFAULT_EMAIL_TEMPLATES } from "../../src/worker/services/emailTemplate
 import type { DteDocumentRecord, Env } from "../../src/worker/types";
 import { makeDocument } from "./fixtures";
 
-const GENERATION_CODE = "6CAE5F7E-A590-4573-8EF2-FE48B14796C4";
+const GENERATION_CODE = "6CAE0000-0000-4000-8000-0000000000C4";
 
 interface AttachmentMetadata {
   filename: string;

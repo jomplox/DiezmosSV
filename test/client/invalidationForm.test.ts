@@ -17,7 +17,7 @@ describe("invalidation form", () => {
     const base = { tipoAnulacion: 1 as const, motivoAnulacion: "Nombre del donante errado" };
     expect(invalidationFormValidationMessage({ ...base, codigoGeneracionR: "" })).toMatch(/código de generación del CDE de reemplazo/);
     expect(invalidationFormValidationMessage({ ...base, codigoGeneracionR: "not-a-uuid" })).toMatch(/código de generación/);
-    expect(invalidationFormValidationMessage({ ...base, codigoGeneracionR: "9363be81-12ea-4c85-9f1f-a9821f62b72f" })).toBe("");
+    expect(invalidationFormValidationMessage({ ...base, codigoGeneracionR: "93facade-0000-4000-8000-00000000b72f" })).toBe("");
   });
 
   it("builds the request body, omitting the replacement for tipo 2 and uppercasing it for tipo 1", () => {
@@ -26,11 +26,11 @@ describe("invalidation form", () => {
       motivoAnulacion: "Donación duplicada"
     });
     expect(
-      invalidationRequestBody({ tipoAnulacion: 1, motivoAnulacion: "Nombre errado", codigoGeneracionR: "9363be81-12ea-4c85-9f1f-a9821f62b72f" })
+      invalidationRequestBody({ tipoAnulacion: 1, motivoAnulacion: "Nombre errado", codigoGeneracionR: "93facade-0000-4000-8000-00000000b72f" })
     ).toEqual({
       tipoAnulacion: 1,
       motivoAnulacion: "Nombre errado",
-      codigoGeneracionR: "9363BE81-12EA-4C85-9F1F-A9821F62B72F"
+      codigoGeneracionR: "93FACADE-0000-4000-8000-00000000B72F"
     });
   });
 });

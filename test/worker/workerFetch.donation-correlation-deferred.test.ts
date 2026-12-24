@@ -572,7 +572,7 @@ describe("donation intent correlation", () => {
     const db = migratedDatabase();
     seedIntentRow(db, {
       donor_document_type: "36",
-      donor_document: "0614-280390-112-1",
+      donor_document: "0614-000000-112-1",
       donor_name: "Empresa Ejemplo, S.A. de C.V."
     });
     const eventId = seedWompiEvent(db, correlationWebhook());
@@ -585,7 +585,7 @@ describe("donation intent correlation", () => {
     // name from the Wompi webhook. Correo still comes from the webhook.
     expect(cde.receptor).toMatchObject({
       tipoDocumento: "36",
-      numDocumento: "0614-280390-112-1",
+      numDocumento: "0614-000000-112-1",
       nombre: "Empresa Ejemplo, S.A. de C.V.",
       correo: "fallback@example.org"
     });
@@ -1500,7 +1500,7 @@ describe("deferred transmission when MH is unavailable", () => {
   it("rejects deferred issuer drift before an unsigned recovery can sign or call MH", async () => {
     const db = migratedDatabase();
     const document = advancedCdeDraft();
-    (document.emisor as Record<string, unknown>).numDocumento = "06142803901122";
+    (document.emisor as Record<string, unknown>).numDocumento = "06140000001122";
     insertDocument(db, {
       ...testDocument(),
       id: "doc_deferred_issuer_drift",

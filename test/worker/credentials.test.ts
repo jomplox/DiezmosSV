@@ -428,7 +428,7 @@ describe("credential secret patch", () => {
   it("maps entered test credentials and certificate into Cloudflare secret names", () => {
     const patch = buildCredentialSecretPatch({
       environment: "test",
-      mhUser: "06140707001011",
+      mhUser: "06140000001011",
       mhPassword: "api-password",
       certificateXml: "abcdef",
       certificatePassword: "cert-password",
@@ -437,7 +437,7 @@ describe("credential secret patch", () => {
     });
 
     expect(patch).toEqual({
-      MH_USER_TEST: { type: "secret_text", name: "MH_USER_TEST", text: "06140707001011" },
+      MH_USER_TEST: { type: "secret_text", name: "MH_USER_TEST", text: "06140000001011" },
       MH_PASSWORD_TEST: { type: "secret_text", name: "MH_PASSWORD_TEST", text: "api-password" },
       MH_CERT_XML: null,
       MH_CERT_XML_PART_1: { type: "secret_text", name: "MH_CERT_XML_PART_1", text: "abc" },
@@ -451,7 +451,7 @@ describe("credential secret patch", () => {
   it("maps production API credentials without overwriting blank fields", () => {
     const patch = buildCredentialSecretPatch({
       environment: "production",
-      mhUser: "06140707001011",
+      mhUser: "06140000001011",
       mhPassword: "prod-password",
       certificateXml: "   ",
       certificatePassword: "",
@@ -461,7 +461,7 @@ describe("credential secret patch", () => {
     });
 
     expect(patch).toEqual({
-      MH_USER_PROD: { type: "secret_text", name: "MH_USER_PROD", text: "06140707001011" },
+      MH_USER_PROD: { type: "secret_text", name: "MH_USER_PROD", text: "06140000001011" },
       MH_PASSWORD_PROD: { type: "secret_text", name: "MH_PASSWORD_PROD", text: "prod-password" },
       EMAIL_API_KEY: { type: "secret_text", name: "EMAIL_API_KEY", text: "email-key" },
       EMAIL_FROM: { type: "secret_text", name: "EMAIL_FROM", text: "dte@example.org" }
