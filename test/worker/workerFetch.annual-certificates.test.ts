@@ -60,6 +60,16 @@ describe("annual donor certificates", () => {
       issued_at: "2025-07-01T16:00:00.000Z",
       numero_control: "DTE-15-M001P004-000000000000104"
     }));
+    // Excluded: a fiscal operation is deciding on it
+    insertDocument(db, numberedDocument(6, {
+      id: "cert_under_operation",
+      donor_email: "ana@example.org",
+      donor_name: "Ana",
+      fiscal_operation_claim_id: "claim_operation",
+      amount_cents: 8888,
+      issued_at: "2025-08-01T16:00:00.000Z",
+      numero_control: "DTE-15-M001P004-000000000000106"
+    }));
     // Excluded: different year
     insertDocument(db, numberedDocument(5, {
       id: "cert_prev_year",
