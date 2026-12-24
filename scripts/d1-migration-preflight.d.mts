@@ -45,15 +45,26 @@ export function classifyEmailDeliveryEvidenceState(input: {
 }): EmailDeliveryEvidenceState;
 
 export function inspectEmailDeliveryEvidenceMigration(
-  executeQuery: (query: string) => string
-): EmailDeliveryEvidenceState;
+  executeQuery: (query: string) => string | Promise<string>
+): Promise<EmailDeliveryEvidenceState>;
 
 export function assertEmailDeliveryEvidenceMigrationSafe(
   state: EmailDeliveryEvidenceState
 ): void;
 
 export function runPreflightChecks(
-  executeQuery: (query: string) => string
-): { dteDocumentsTableExists: boolean };
+  executeQuery: (query: string) => string | Promise<string>
+): Promise<{ dteDocumentsTableExists: boolean }>;
+
+export function runPreflight(options: {
+  binding: string;
+  environment: string;
+  repositoryRoot?: string;
+  createRunner?: (options: {
+    repositoryRoot: string;
+  }) => import("./run-private-wrangler.mjs").PrivateWranglerRunner;
+  signalSource?: NodeJS.EventEmitter;
+  exit?: (code: number) => void;
+}): Promise<{ dteDocumentsTableExists: boolean }>;
 
 export function assertNoDuplicateWompiEventIds(duplicates: DuplicateWompiEventId[]): void;
