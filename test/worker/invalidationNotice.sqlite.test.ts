@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import type { DteDocumentRecord } from "../../src/worker/types";
-import { makeDocument } from "./fixtures";
+import { makeDocument, makeIntent } from "./fixtures";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
 import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
@@ -255,6 +255,123 @@ describe("the notice of an accepted invalidation", () => {
   });
 });
 
+describe("the alert that a notice waits for a person", () => {
+  const lostAnswer = () => new Error("socket hang up");
+  const undelivered = () => Object.assign(new Error("failure"), { code: "E_DELIVERY_FAILED" });
+
+  // Each way a notice ends with a person: what comes first, then the run that ends it.
+  const endings: Array<[string, (rig: Rig) => unknown, (rig: Rig) => Promise<unknown>]> = [
+    ["the request gets no clear answer", (rig) => rig.provider.failOnce(lostAnswer()), (rig) => rig.invalidate()],
+    ["the job gets no clear answer", async (rig) => {
+      rig.provider.failOnce(notSent());
+      await rig.invalidate();
+      rig.provider.failOnce(lostAnswer());
+    }, (rig) => rig.later(MINUTE)],
+    ["the job finds no recorded result", async (rig) => {
+      rig.d1.failOn(FINALIZE);
+      await rig.invalidate();
+    }, (rig) => rig.later(16 * MINUTE)],
+    ["the job finds the 24 hours over", async (rig) => {
+      rig.provider.fail(notSent());
+      await rig.invalidate();
+    }, (rig) => rig.later(25 * HOUR)]
+  ];
+
+  it.each(endings)("arrives once wherever the database fails while %s", async (_case, before, end) => {
+    /**
+     * Fails the nth statement after the invalidation is saved, or after the job lists what is
+     * owed: that one alone, or with all after it, as when the Worker stops.
+     */
+    const run = async (fault?: { nth: number; stops: boolean }) => {
+      const rig = buildRig();
+      await before(rig);
+      const earlier = rig.d1.statements.length;
+      const reached = () => {
+        const start = rig.d1.statements.findIndex(({ sql }, index) => index >= earlier && /INSERT INTO email_deliveries|AS owed/.test(sql));
+        return start < 0 ? 0 : rig.d1.statements.length - 1 - start;
+      };
+      let recovered = false;
+      if (fault) {
+        rig.d1.failOn(() => !recovered && (fault.stops ? reached() >= fault.nth : reached() === fault.nth), { times: Infinity });
+      }
+      await end(rig).catch(() => undefined);
+      recovered = true;
+      const statements = reached();
+      for (let hour = 0; hour < 3; hour += 1) await rig.later(61 * MINUTE);
+      return { statements, alerts: rig.alerts().length, notices: rig.notices().map(({ status }) => status) };
+    };
+
+    const { statements } = await run();
+    const wrong: unknown[] = [];
+    for (let nth = 1; nth <= statements; nth += 1) {
+      for (const stops of [false, true]) {
+        const { alerts, notices } = await run({ nth, stops });
+        if (alerts !== 1 || notices.join() !== "FAILED") wrong.push({ nth, stops, alerts, notices });
+      }
+    }
+    expect(wrong).toEqual([]);
+  }, 60_000);
+
+  it.each([
+    ["refuses it", notSent()],
+    ["gives no clear answer", lostAnswer()],
+    ["cannot deliver it", undelivered()]
+  ])("arrives once when the provider %s for longer than the notice is retried", async (_case, outage) => {
+    const rig = buildRig();
+    rig.provider.fail(notSent());
+    rig.alertProvider.fail(outage);
+    await rig.invalidate();
+    for (let run = 0; run < 26 * 4; run += 1) await rig.later(15 * MINUTE);
+
+    const toDonor = rig.toDonor().length;
+    expect(rig.alerts()).toEqual([]);
+    // Tried again every hour at most: one whose answer was lost may have arrived.
+    expect(rig.alertAttempts()).toBeLessThanOrEqual(3);
+
+    rig.provider.fail(undefined);
+    rig.alertProvider.fail(undefined);
+    for (let run = 0; run < 12; run += 1) await rig.later(15 * MINUTE);
+
+    expect(rig.alerts()).toEqual([expect.stringContaining("24 horas")]);
+    expect(rig.toDonor()).toHaveLength(toDonor);
+    expect(rig.audits().filter(({ action }) => action === "EMAIL_INVALIDATION_FAILED")).toHaveLength(toDonor + 1);
+  });
+
+  it("is a sign in Fallos when no address is set for alerts, until the notice is on record as sent", async () => {
+    const rig = buildRig();
+    rig.alertsGoTo("");
+    rig.provider.failOnce(notSent());
+    await rig.invalidate();
+    expect(await rig.fallos()).toEqual([]);
+
+    rig.provider.failOnce(lostAnswer());
+    await rig.later(MINUTE);
+    await rig.later(HOUR);
+
+    expect(rig.alertAttempts()).toBe(0);
+    expect(await rig.fallos()).toEqual([{ id: "doc_1", status: "INVALIDATED", invalidation_notice_review: "UNKNOWN" }]);
+
+    insertRow(rig.database, "email_deliveries", {
+      ...NOTICE, id: "email_by_hand", to_email: DONOR, provider_response_json: "{}", status: "SENT"
+    });
+    expect(await rig.fallos()).toEqual([]);
+  });
+
+  it("is sent for a notice that still waits once an address is set", async () => {
+    const rig = buildRig();
+    rig.alertsGoTo("");
+    rig.provider.failOnce(lostAnswer());
+    await rig.invalidate();
+    await rig.later(HOUR);
+    rig.alertsGoTo(ALERT_RECIPIENT);
+
+    await rig.later(15 * MINUTE);
+    await rig.later(2 * HOUR);
+
+    expect(rig.alerts()).toEqual([expect.stringContaining("no se pudo confirmar")]);
+  });
+});
+
 describe("saving an invalidation MH accepted", () => {
   it("is not blocked by a notice row that is already there", async () => {
     const first = buildRig();
@@ -361,7 +478,74 @@ describe("the scheduled job", () => {
   });
 });
 
+describe("one run of the scheduled job", () => {
+  const owe = async (rig: Rig, count: number) => {
+    for (let index = 1; index <= count; index += 1) {
+      const id = `doc_${index}`;
+      if (index > 1) {
+        insertDocument(rig.database, acceptedDocument({
+          id,
+          wompi_event_id: `wompi_${index}`,
+          codigo_generacion: `7CAE5F7E-A590-4573-8EF2-FE48B14796${String(index).padStart(2, "0")}`,
+          numero_control: `DTE-15-M001P004-0000000000001${String(index).padStart(2, "0")}`,
+          donor_email: `donor${index}@example.org`
+        }));
+      }
+      vi.setSystemTime(Date.now() + 1000);
+      await rig.invalidate(id);
+    }
+  };
+  const tried = (rig: Rig) => rig.notices().map(({ attempt_no }) => attempt_no);
+
+  it("tries a few notices, the longest waiting first, and goes on to the other jobs", async () => {
+    const rig = buildRig();
+    rig.provider.fail(notSent());
+    await owe(rig, 7);
+    insertRow(rig.database, "donation_intents", makeIntent({ id: "intent_due", status: "PENDING", wompi_id_enlace: null, expires_at: NOW }));
+
+    await rig.later(MINUTE);
+    expect(tried(rig)).toEqual([2, 2, 2, 2, 2, 1, 1]);
+    expect(storedRow(rig.database, "donation_intents", "intent_due")).toMatchObject({ status: "EXPIRED" });
+
+    // Notices that keep failing do not keep the newer ones waiting.
+    await rig.later(15 * MINUTE);
+    expect(tried(rig)).toEqual([3, 3, 3, 2, 2, 2, 2]);
+  });
+
+  it("does not let alerts that keep failing hold up the notices", async () => {
+    const rig = buildRig();
+    rig.provider.fail(new Error("socket hang up"));
+    rig.alertProvider.fail(notSent());
+    await owe(rig, 6);
+    insertDocument(rig.database, acceptedDocument({ id: "doc_late", wompi_event_id: "wompi_late", codigo_generacion: "7CAE5F7E-A590-4573-8EF2-FE48B1479699", numero_control: "DTE-15-M001P004-000000000000199", donor_email: "late@example.org" }));
+    rig.provider.fail(notSent());
+    await rig.invalidate("doc_late");
+    rig.provider.fail(undefined);
+
+    await rig.later(2 * HOUR);
+    await rig.later(15 * MINUTE);
+
+    expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_late", status: "SENT" });
+  });
+});
+
 type Message = { to: string; subject: string; text: string };
+
+function sender() {
+  let failure: unknown;
+  let once = false;
+  return {
+    onSend: undefined as (() => unknown) | undefined,
+    fail: (error: unknown) => { failure = error; once = false; },
+    failOnce: (error: unknown) => { failure = error; once = true; },
+    send: async function () {
+      await this.onSend?.();
+      const error = failure;
+      if (once) failure = undefined;
+      if (error) throw error;
+    }
+  };
+}
 type Rig = ReturnType<typeof buildRig>;
 
 function acceptedDocument(overrides: Partial<DteDocumentRecord> = {}): DteDocumentRecord {
@@ -387,13 +571,10 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
   const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
   const messages: Message[] = [];
-  let failure: unknown;
-  let once = false;
-  const provider = {
-    onSend: undefined as (() => unknown) | undefined,
-    fail: (error: unknown) => { failure = error; once = false; },
-    failOnce: (error: unknown) => { failure = error; once = true; }
-  };
+  const alertsReceived: Message[] = [];
+  // How the provider answers for the donor's e-mails, and for the operator's.
+  const provider = sender();
+  const alertProvider = sender();
   const d1 = new SqliteD1(database);
   const runtime = env(d1.database, {
     MOCK_EXTERNAL_SERVICES: "false",
@@ -408,11 +589,11 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
     EMAIL: {
       send: async (message: unknown) => {
         messages.push(message as Message);
-        if ((message as Message).to !== ALERT_RECIPIENT) {
-          await provider.onSend?.();
-          const error = failure;
-          if (once) failure = undefined;
-          if (error) throw error;
+        if ((message as Message).to === ALERT_RECIPIENT) {
+          await alertProvider.send();
+          alertsReceived.push(message as Message);
+        } else {
+          await provider.send();
         }
         return { messageId: `provider-message-${messages.length}` };
       }
@@ -428,7 +609,20 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
     mh,
     messages,
     provider,
+    alertProvider,
+    alertsGoTo: (value: string) => {
+      database.prepare("UPDATE app_settings SET value = ? WHERE key = 'alert_email'").run(value);
+    },
     runScheduledJob,
+    /** What the panel's Fallos view lists, with the sign that a notice waits for a person. */
+    fallos: async () => {
+      const response = await worker.fetch(
+        new Request("https://example.org/api/documents?attention=failures", { headers: { Authorization: "Bearer test-token" } }),
+        runtime
+      );
+      const { documents } = await response.json() as { documents: DteDocumentRecord[] };
+      return documents.map(({ id, status, invalidation_notice_review }) => ({ id, status, invalidation_notice_review }));
+    },
     invalidate: async (id = "doc_1") => {
       const response = await worker.fetch(
         new Request(`https://example.org/api/documents/${id}/invalidate`, {
@@ -448,7 +642,8 @@ function buildRig(overrides: Partial<DteDocumentRecord> = {}) {
     document: () => storedRow<DteDocumentRecord>(database, "dte_documents", "doc_1"),
     notices: () => storedRows(database, "email_deliveries").filter(({ email_type }) => email_type === "dteInvalidation"),
     toDonor: () => messages.filter(({ to }) => to === DONOR),
-    alerts: () => messages.filter(({ to }) => to === ALERT_RECIPIENT).map(({ text }) => {
+    alertAttempts: () => messages.filter(({ to }) => to === ALERT_RECIPIENT).length,
+    alerts: () => alertsReceived.map(({ text }) => {
       expect(text).toContain(CONTROL);
       return text;
     }),
