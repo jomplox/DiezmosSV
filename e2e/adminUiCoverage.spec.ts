@@ -1688,6 +1688,37 @@ test("keeps what the owner typed in Configuración between sections and forgets 
   }
 });
 
+test("keeps the year and search of both annual lanes between sections and forgets them with the account", async ({ page }) => {
+  await installOwnerAdmin(page, answerAccountSwitch);
+  const lanes = ["El Salvador — CDE", "EE. UU. — Stripe"].map((heading) => {
+    const panel = page.getByRole("heading", { name: heading }).locator("xpath=ancestor::section[1]");
+    return { year: panel.locator("select").first(), search: panel.getByPlaceholder("Buscar donante o correo") };
+  });
+  await openView(page, "Exportar");
+  const thisYear = await lanes[0].year.inputValue();
+  const lastYear = String(Number(thisYear) - 1);
+  for (const { year, search } of lanes) {
+    await year.selectOption(lastYear);
+    await search.fill("primera");
+  }
+
+  await openView(page, "Analítica");
+  await openView(page, "Exportar");
+  for (const { year, search } of lanes) {
+    await expect(year).toHaveValue(lastYear);
+    await expect(search).toHaveValue("primera");
+  }
+
+  // Exportar has fields of its own named "Correo", as the sign-in form does.
+  await openView(page, "Analítica");
+  await switchAccount(page);
+  await openView(page, "Exportar");
+  for (const { year, search } of lanes) {
+    await expect(year).toHaveValue(thisYear);
+    await expect(search).toHaveValue("");
+  }
+});
+
 test("loads Configuración while Documentos fails, and reports its own failures", async ({ page }) => {
   let documentsFail = false;
   let alertStatus = 200;

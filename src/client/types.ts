@@ -284,19 +284,6 @@ export interface StripeAnnualStatementPreview {
   nextCursor: string | null;
 }
 
-export interface StripeAnnualStatementSendResult {
-  year: number;
-  livemode: boolean;
-  mode: "bulk" | "single";
-  processed: number;
-  sent: number;
-  skipped: number;
-  failed: number;
-  review: number;
-  hasMore: boolean;
-  nextCursor: string | null;
-}
-
 export interface EmailTemplateValue {
   subject: string;
   body: string;
