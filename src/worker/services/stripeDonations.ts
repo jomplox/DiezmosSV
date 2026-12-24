@@ -11,6 +11,7 @@ import {
 } from "../domain/usOrganizationRules";
 import type { StripeGiftFrequency, StripeGiftType } from "../storage/repository/stripeDonations";
 import { sha256Hex, utf8Bytes } from "../utils/encoding";
+import type { MockStripeAccount } from "./stripeClient";
 
 export const MIN_AMOUNT_CENTS = 100;
 export const MAX_AMOUNT_CENTS = 2_500_000;
@@ -56,6 +57,7 @@ export interface StripeRuntimeConfiguration {
   signerTitle: string;
   livemode: boolean;
   mock: boolean;
+  mockAccount?: MockStripeAccount;
 }
 
 export interface StripeConfigurationEnv {
@@ -75,6 +77,7 @@ export interface StripeConfigurationEnv {
   STRIPE_US_SIGNER_NAME?: string;
   STRIPE_US_SIGNER_TITLE?: string;
   STRIPE_MOCK_MODE?: string;
+  STRIPE_MOCK_ACCOUNT?: MockStripeAccount;
 }
 
 export function validateStripeCheckoutInput(body: unknown): ValidatedStripeCheckoutInput {
@@ -255,7 +258,8 @@ export function resolveStripeConfiguration(
       signerName: "Authorized Representative",
       signerTitle: "Treasurer",
       livemode: false,
-      mock: true
+      mock: true,
+      mockAccount: env.STRIPE_MOCK_ACCOUNT
     };
   }
 

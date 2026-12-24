@@ -120,7 +120,7 @@ export function createStripeGateway(configuration: StripeRuntimeConfiguration): 
     } : {})
   });
   return configuration.mock
-    ? new MockStripeGateway(stripe, webhookSecrets(configuration))
+    ? new MockStripeGateway(stripe, webhookSecrets(configuration), configuration.mockAccount)
     : new ApiStripeGateway(stripe, webhookSecrets(configuration));
 }
 
@@ -261,24 +261,68 @@ class ApiStripeGateway implements StripeGateway {
   }
 }
 
-class MockStripeGateway extends ApiStripeGateway {
-  private readonly sessions = new Map<string, StripeCheckoutSnapshot>();
+export type MockStripeFailure = "rejected" | "unavailable" | "timeout" | "rate_limited";
 
-  async createCheckoutSession(
-    params: Stripe.Checkout.SessionCreateParams,
-    _idempotencyKey: string
-  ): Promise<StripeCheckoutSnapshot> {
+/**
+ * The Stripe account behind a mock gateway. The Worker makes a gateway per request, so
+ * tests that need Stripe to remember a session, or to fail, pass one account to every
+ * request as `STRIPE_MOCK_ACCOUNT`. Without it each mock gateway starts empty and never fails.
+ */
+export class MockStripeAccount {
+  /** Every session opened. An idempotency key opens one at most. */
+  readonly sessions: StripeCheckoutSnapshot[] = [];
+  /** The idempotency key of every create that reached Stripe, failed ones included. */
+  readonly createKeys: string[] = [];
+
+  private readonly openedByKey = new Map<string, { request: string; session: StripeCheckoutSnapshot }>();
+  private readonly createFailures: Array<{ failure: MockStripeFailure; afterOpening: boolean }> = [];
+  private readonly retrieveFailures: MockStripeFailure[] = [];
+
+  /** Fails the next create not already planned for. `afterOpening` loses only the answer: the session exists. */
+  failNextCreate(failure: MockStripeFailure, { afterOpening = false } = {}): void {
+    this.createFailures.push({ failure, afterOpening });
+  }
+
+  failNextRetrieve(failure: MockStripeFailure): void {
+    this.retrieveFailures.push(failure);
+  }
+
+  create(params: Stripe.Checkout.SessionCreateParams, idempotencyKey: string): StripeCheckoutSnapshot {
+    this.createKeys.push(idempotencyKey);
+    const planned = this.createFailures.shift();
+    if (planned && !planned.afterOpening) throw mockStripeError(planned.failure);
+    const request = JSON.stringify(params);
+    let opened = this.openedByKey.get(idempotencyKey);
+    if (opened && opened.request !== request) {
+      throw new Stripe.errors.StripeIdempotencyError({
+        type: "idempotency_error",
+        message: "Mock Stripe idempotency key was used with other parameters",
+        statusCode: 400
+      });
+    }
+    if (!opened) {
+      opened = { request, session: this.open(params) };
+      this.openedByKey.set(idempotencyKey, opened);
+    }
+    if (planned) throw mockStripeError(planned.failure);
+    return opened.session;
+  }
+
+  retrieve(sessionId: string): StripeCheckoutSnapshot | null {
+    const planned = this.retrieveFailures.shift();
+    if (planned) throw mockStripeError(planned);
+    return this.sessions.find((session) => session.id === sessionId) ?? null;
+  }
+
+  private open(params: Stripe.Checkout.SessionCreateParams): StripeCheckoutSnapshot {
     const checkoutId = params.client_reference_id;
     if (!checkoutId) {
       throw new Error("Mock Stripe Checkout requires a client reference");
     }
-    const id = `cs_test_${checkoutId}`;
-    const existing = this.sessions.get(id);
-    if (existing) {
-      return existing;
-    }
+    const earlier = this.sessions.filter((session) => session.clientReferenceId === checkoutId).length;
+    const id = `cs_test_${checkoutId}${earlier === 0 ? "" : `_${earlier + 1}`}`;
     const firstLineItem = params.line_items?.[0];
-    const snapshot: StripeCheckoutSnapshot = {
+    const session: StripeCheckoutSnapshot = {
       id,
       clientReferenceId: checkoutId,
       url: null,
@@ -297,16 +341,50 @@ class MockStripeGateway extends ApiStripeGateway {
       metadata: stringMetadata(params.metadata),
       expiresAt: MOCK_EXPIRES_AT
     };
-    this.sessions.set(id, snapshot);
-    return snapshot;
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+function mockStripeError(failure: MockStripeFailure): Error {
+  const message = `Mock Stripe failure: ${failure}`;
+  switch (failure) {
+    case "rejected":
+      return new Stripe.errors.StripeInvalidRequestError({ type: "invalid_request_error", message, statusCode: 400 });
+    case "unavailable":
+      return new Stripe.errors.StripeAPIError({ type: "api_error", message, statusCode: 500 });
+    case "rate_limited":
+      return new Stripe.errors.StripeRateLimitError({ type: "rate_limit_error", message, statusCode: 429 });
+    case "timeout":
+      return new Stripe.errors.StripeConnectionError({ type: "api_error", message });
+  }
+}
+
+class MockStripeGateway extends ApiStripeGateway {
+  private readonly account: MockStripeAccount;
+
+  constructor(
+    stripe: Stripe,
+    webhookSecrets: StripeWebhookSecretCandidate[],
+    private readonly sharedAccount: MockStripeAccount | undefined
+  ) {
+    super(stripe, webhookSecrets);
+    this.account = sharedAccount ?? new MockStripeAccount();
+  }
+
+  async createCheckoutSession(
+    params: Stripe.Checkout.SessionCreateParams,
+    idempotencyKey: string
+  ): Promise<StripeCheckoutSnapshot> {
+    return this.account.create(params, idempotencyKey);
   }
 
   async retrieveCheckoutSession(sessionId: string): Promise<StripeCheckoutSnapshot> {
-    const existing = this.sessions.get(sessionId);
+    const existing = this.account.retrieve(sessionId);
     if (existing) {
       return existing;
     }
-    if (!/^cs_test_stripe_checkout_[A-Za-z0-9_-]+$/.test(sessionId)) {
+    if (this.sharedAccount || !/^cs_test_stripe_checkout_[A-Za-z0-9_-]+$/.test(sessionId)) {
       throw new Error("Mock Stripe Checkout Session was not found");
     }
     return {
