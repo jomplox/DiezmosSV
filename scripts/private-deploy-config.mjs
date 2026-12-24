@@ -225,12 +225,14 @@ function optionalGivebutterAboutUrl(parsed) {
     return null;
   }
   const value = parsed[GIVEBUTTER_ABOUT_KEY]?.trim() ?? "";
-  if (!URL.canParse(value) || new URL(value).protocol !== "https:") {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  if (url?.protocol !== "https:") {
     throw sanitizedError(
       `The private deploy config setting ${GIVEBUTTER_ABOUT_KEY} must be an https address or be omitted`
     );
   }
-  return value;
+  // The parsed address, because a browser reads "https:host/about" as a page of this site.
+  return url.href;
 }
 
 // The conversion a confirmed gift reports to Google Ads. Optional: without it the

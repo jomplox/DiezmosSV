@@ -2768,11 +2768,14 @@ test("SV quick amounts preserve the previously verified donor anchors", async ({
   }
 });
 
-for (const [configuration, value] of [
-  ["unset", ""],
-  ["not an https address", "http://campaign.example.org/about"]
-]) {
-  test(`the U.S. organization is named without a link when its campaign page is ${configuration}`, async ({ page }) => {
+for (const [outcome, value, links] of [
+  ["named without a link when its campaign page is unset", "", []],
+  ["named without a link when its campaign page is not an https address", "http://campaign.example.org/about", []],
+  // An https site opens "https:host/about" as one of its own pages. This suite runs on http, so the
+  // test reads the written address, not the one the browser resolves.
+  ["linked to its campaign page when the address is missing its slashes", "https:campaign.example.org/about", [GIVEBUTTER_ABOUT_URL]]
+] as const) {
+  test(`the U.S. organization is ${outcome}`, async ({ page }) => {
     // The suite serves one build, so the compiled value is swapped on its way to the browser.
     let swapped = 0;
     await page.route("**/assets/*.js", async (route) => {
@@ -2814,7 +2817,8 @@ for (const [configuration, value] of [
     const intro = page.locator(".donar-intro");
     await expect(intro).toHaveText(`Procesado en EE. UU. por Friends of ${BRANDING_DISPLAY_NAME} (501c3).`);
     await expect(intro.getByText(`Friends of ${BRANDING_DISPLAY_NAME}`)).toBeVisible();
-    await expect(intro.locator("a")).toHaveCount(0);
+    expect(await intro.locator("a").evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute("href"))))
+      .toEqual(links);
     expect(swapped).toBeGreaterThan(0);
   });
 }

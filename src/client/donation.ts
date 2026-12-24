@@ -136,7 +136,9 @@ export const GIVEBUTTER_EMBED_BASE_URL =
 export const GIVEBUTTER_ABOUT_URL = (() => {
   const value = buildEnv.VITE_GIVEBUTTER_ABOUT_URL?.trim() ?? "";
   try {
-    return new URL(value).protocol === "https:" ? value : null;
+    // The parsed address, because a browser reads "https:host/about" as a page of this site.
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.href : null;
   } catch {
     return null;
   }

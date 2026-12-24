@@ -27,6 +27,11 @@ export async function runPrivateBuild({
   // credentials remain runtime-only.
   const config = loadPrivateDeployConfig({ target, env, repositoryRoot });
   assertProvenanceImpl({ target, env, repositoryRoot, selectedConfig: config });
+  if (!config.givebutterAboutUrl) {
+    process.stderr.write(
+      `VITE_GIVEBUTTER_ABOUT_URL is not set in the private ${target} deploy config: the campaign link will not be shown.\n`
+    );
+  }
   const buildEnv = createBuildEnvironment(env, config);
   const invocation = buildInvocation(platform, buildEnv);
 

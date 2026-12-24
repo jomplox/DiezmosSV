@@ -400,8 +400,8 @@ identifiers compiled into the browser only after validation; never guess them fr
 
 The campaign page address is optional and separate from the Fund IDs. Set `VITE_GIVEBUTTER_ABOUT_URL` to the
 https address of the page that presents the U.S. organization, and its name in the U.S. giving step links
-there in a new tab. Omit the key and the same sentence shows the name as plain text. The private build
-rejects a blank value or anything that is not an https address.
+there in a new tab. Omit the key and the same sentence shows the name as plain text; the private build
+says so in one line and continues. It rejects a blank value or anything that is not an https address.
 
 The Google Ads donation conversion is optional too. Set `VITE_GOOGLE_ADS_DONATION_SEND_TO` to the
 `AW-<conversion ID>/<label>` target of a Google Ads conversion action, and the browser reports each gift
