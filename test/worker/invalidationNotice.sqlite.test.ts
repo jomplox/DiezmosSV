@@ -659,7 +659,10 @@ describe("an operator's resend for an invalidated CDE", () => {
       fiscal_operation_claim_id: "fiscal_1", fiscal_operation_claimed_at: NOW, fiscal_operation_kind: "INVALIDATION"
     }));
 
-    expect(await rig.resend()).toMatchObject({ status: 409, body: { error: "receipt_superseded" } });
+    // Another press would be refused now, and would send a second notice once MH answers.
+    const message = "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto.";
+    expect(await rig.resend()).toEqual({ status: 409, body: { error: "receipt_superseded", message } });
+    expect(await rig.resend()).toEqual({ status: 409, body: { error: "fiscal_outcome_pending_reconciliation", message } });
 
     expect(rig.messages).toEqual([]);
     expect(storedRows(rig.database, "email_deliveries")).toEqual([]);
@@ -832,11 +835,14 @@ describe("one run of the scheduled job", () => {
     expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_6", status: "SENT" });
   });
 
-  it("still retries the notice of a CDE whose receipt bounced", async () => {
+  it.each([
+    ["bounced", { status: "FAILED", outcome_class: "NOT_DELIVERED", retry_safe: 0 }],
+    ["was sent", { status: "SENT" }]
+  ])("still retries the notice of a CDE whose receipt %s", async (_case, receipt) => {
     const rig = buildRig();
     insertRow(rig.database, "email_deliveries", {
-      id: "email_receipt", document_id: "doc_1", to_email: DONOR, status: "FAILED", provider_response_json: "{}",
-      email_type: "dteReceipt", document_status_at_send: "ACCEPTED", outcome_class: "NOT_DELIVERED", retry_safe: 0
+      id: "email_receipt", document_id: "doc_1", to_email: DONOR, provider_response_json: "{}",
+      email_type: "dteReceipt", document_status_at_send: "ACCEPTED", ...receipt
     });
     rig.provider.failOnce(notSent());
     await rig.invalidate();
