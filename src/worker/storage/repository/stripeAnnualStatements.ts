@@ -16,6 +16,50 @@ export interface StripeAnnualStatementDonorTarget {
 
 const SEARCH_CANDIDATE_PAGE_SIZE = 100;
 
+// Which U.S. gifts count toward an annual statement. The preview, the search, the dossier
+// read and the check before sending all select from this, because a gift that one of them
+// counts and another does not becomes a wrong or refused statement. Its placeholders are
+// bound by statementGiftsBindings.
+const STATEMENT_GIFTS_SQL = `FROM stripe_gifts AS gift
+         JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
+        WHERE gift.settled_at >= ? AND gift.settled_at < ?
+          AND checkout.livemode = ?
+          AND gift.status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED')`;
+
+function statementGiftsBindings(
+  range: { startIso: string; endIso: string },
+  livemode: boolean
+): Array<string | number> {
+  return [range.startIso, range.endIso, livemode ? 1 : 0];
+}
+
+// Who a statement recipient is: the email in lower case, or the gift itself when it has
+// no email, so that two donors who share a name are never merged.
+const DONOR_KEY_SQL = `CASE
+                WHEN NULLIF(TRIM(gift.donor_email), '') IS NULL THEN 'gift:' || gift.id
+                ELSE LOWER(TRIM(gift.donor_email))
+              END`;
+const DONOR_EMAIL_SQL = "NULLIF(LOWER(TRIM(gift.donor_email)), '')";
+const DONOR_NAME_SQL = "NULLIF(TRIM(gift.donor_name), '')";
+
+// The statement gifts with their donor key, numbered from each donor's first gift, which
+// is the one that names the donor.
+const RANKED_STATEMENT_GIFTS_CTES = `filtered AS (
+       SELECT gift.id,
+              ${DONOR_EMAIL_SQL} AS normalized_email,
+              ${DONOR_NAME_SQL} AS normalized_name,
+              gift.amount_cents,
+              gift.refunded_amount_cents,
+              gift.settled_at,
+              ${DONOR_KEY_SQL} AS donor_key
+         ${STATEMENT_GIFTS_SQL}
+     ),
+     ranked AS (
+       SELECT filtered.*,
+              ROW_NUMBER() OVER (PARTITION BY donor_key ORDER BY settled_at, id) AS donor_row
+         FROM filtered
+     )`;
+
 interface StripeAnnualStatementTargetRow {
   donor_key: string;
   donor_name: string;
@@ -40,14 +84,10 @@ export async function listStripeAnnualStatementDonorTargets(
   }
   const impossibleNet = await db.prepare(
     `SELECT gift.id
-       FROM stripe_gifts AS gift
-       JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
-      WHERE gift.settled_at >= ? AND gift.settled_at < ?
-        AND checkout.livemode = ?
-        AND gift.status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED')
+       ${STATEMENT_GIFTS_SQL}
         AND gift.amount_cents - gift.refunded_amount_cents < 0
       LIMIT 1`
-  ).bind(range.startIso, range.endIso, options.livemode ? 1 : 0).first<{ id: string }>();
+  ).bind(...statementGiftsBindings(range, options.livemode)).first<{ id: string }>();
   if (impossibleNet) {
     throw new Error("Stripe annual statement contains a negative net amount");
   }
@@ -56,7 +96,7 @@ export async function listStripeAnnualStatementDonorTargets(
   if (query) {
     return listSearchTargets(db, range, options, pageSize, query);
   }
-  const bindings: Array<string | number> = [range.startIso, range.endIso, options.livemode ? 1 : 0];
+  const bindings: Array<string | number> = statementGiftsBindings(range, options.livemode);
   let targetFilter = "";
   if (options.donorKey) {
     targetFilter = "WHERE donor_key = ?";
@@ -67,28 +107,7 @@ export async function listStripeAnnualStatementDonorTargets(
   }
   const rows = await db.prepare(
     `/* stripe_annual_statement_targets */
-     WITH filtered AS (
-       SELECT gift.id,
-              NULLIF(LOWER(TRIM(gift.donor_email)), '') AS normalized_email,
-              NULLIF(TRIM(gift.donor_name), '') AS normalized_name,
-              gift.amount_cents,
-              gift.refunded_amount_cents,
-              gift.settled_at,
-              CASE
-                WHEN NULLIF(TRIM(gift.donor_email), '') IS NULL THEN 'gift:' || gift.id
-                ELSE LOWER(TRIM(gift.donor_email))
-              END AS donor_key
-         FROM stripe_gifts AS gift
-         JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
-        WHERE gift.settled_at >= ? AND gift.settled_at < ?
-          AND checkout.livemode = ?
-          AND gift.status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED')
-     ),
-     ranked AS (
-       SELECT filtered.*,
-              ROW_NUMBER() OVER (PARTITION BY donor_key ORDER BY settled_at, id) AS donor_row
-         FROM filtered
-     ),
+     WITH ${RANKED_STATEMENT_GIFTS_CTES},
      grouped AS (
        SELECT donor_key,
               MAX(CASE WHEN donor_row = 1
@@ -121,7 +140,7 @@ async function listSearchTargets(
   const targets: StripeAnnualStatementDonorTarget[] = [];
   let afterDonorKey = options.donorKey ? null : options.afterDonorKey;
   do {
-    const bindings: Array<string | number> = [range.startIso, range.endIso, options.livemode ? 1 : 0];
+    const bindings: Array<string | number> = statementGiftsBindings(range, options.livemode);
     const targetFilter = options.donorKey
       ? "WHERE donor_key = ?"
       : afterDonorKey
@@ -131,28 +150,7 @@ async function listSearchTargets(
     else if (afterDonorKey) bindings.push(afterDonorKey);
     const rows = await db.prepare(
       `/* stripe_annual_statement_search_targets */
-       WITH filtered AS (
-         SELECT gift.id,
-                NULLIF(LOWER(TRIM(gift.donor_email)), '') AS normalized_email,
-                NULLIF(TRIM(gift.donor_name), '') AS normalized_name,
-                gift.amount_cents,
-                gift.refunded_amount_cents,
-                gift.settled_at,
-                CASE
-                  WHEN NULLIF(TRIM(gift.donor_email), '') IS NULL THEN 'gift:' || gift.id
-                  ELSE LOWER(TRIM(gift.donor_email))
-                END AS donor_key
-           FROM stripe_gifts AS gift
-           JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
-          WHERE gift.settled_at >= ? AND gift.settled_at < ?
-            AND checkout.livemode = ?
-            AND gift.status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED')
-       ),
-       ranked AS (
-         SELECT filtered.*,
-                ROW_NUMBER() OVER (PARTITION BY donor_key ORDER BY settled_at, id) AS donor_row
-           FROM filtered
-       ),
+       WITH ${RANKED_STATEMENT_GIFTS_CTES},
        grouped AS (
          SELECT donor_key,
                 MAX(CASE WHEN donor_row = 1
@@ -223,17 +221,10 @@ export async function listStripeAnnualStatementDonorGifts(
   const rows = await db.prepare(
     `/* stripe_annual_statement_gifts */
      SELECT gift.*, gift.amount_cents - gift.refunded_amount_cents AS net_amount_cents
-       FROM stripe_gifts AS gift
-       JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
-      WHERE gift.settled_at >= ? AND gift.settled_at < ?
-        AND checkout.livemode = ?
-        AND gift.status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED')
-        AND CASE
-              WHEN NULLIF(TRIM(gift.donor_email), '') IS NULL THEN 'gift:' || gift.id
-              ELSE LOWER(TRIM(gift.donor_email))
-            END = ?
+       ${STATEMENT_GIFTS_SQL}
+        AND ${DONOR_KEY_SQL} = ?
       ORDER BY gift.settled_at, gift.id`
-  ).bind(range.startIso, range.endIso, livemode ? 1 : 0, donorKey)
+  ).bind(...statementGiftsBindings(range, livemode), donorKey)
     .all<StripeAnnualStatementGift>();
   const gifts = rows.results ?? [];
   if (gifts.some((gift) => Number(gift.net_amount_cents) < 0)) {
@@ -516,15 +507,8 @@ export async function markStripeAnnualStatementDispatchStarted(
        SELECT gift.id, gift.source_id, gift.frequency, gift.gift_type,
               gift.amount_cents, gift.refunded_amount_cents,
               gift.donor_name, gift.donor_email, gift.settled_at
-         FROM stripe_gifts AS gift
-         JOIN stripe_checkout_sessions AS checkout ON checkout.id = gift.checkout_id
-        WHERE gift.settled_at >= ? AND gift.settled_at < ?
-          AND checkout.livemode = ?
-          AND gift.status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED')
-          AND CASE
-                WHEN NULLIF(TRIM(gift.donor_email), '') IS NULL THEN 'gift:' || gift.id
-                ELSE LOWER(TRIM(gift.donor_email))
-              END = ?
+         ${STATEMENT_GIFTS_SQL}
+          AND ${DONOR_KEY_SQL} = ?
      )
      UPDATE stripe_annual_statement_deliveries
         SET dispatch_started_at = ?, lease_expires_at = ?, updated_at = ?
@@ -535,12 +519,12 @@ export async function markStripeAnnualStatementDispatchStarted(
         AND donor_key = ?
         AND donor_key IS json_extract(snapshot_json, '$.donor.key')
         AND (SELECT COALESCE(
-               NULLIF(TRIM(gift.donor_name), ''),
-               NULLIF(LOWER(TRIM(gift.donor_email)), ''),
+               ${DONOR_NAME_SQL},
+               ${DONOR_EMAIL_SQL},
                'Donante'
              ) FROM current_gifts AS gift ORDER BY gift.settled_at, gift.id LIMIT 1)
             IS json_extract(snapshot_json, '$.donor.name')
-        AND (SELECT NULLIF(LOWER(TRIM(gift.donor_email)), '')
+        AND (SELECT ${DONOR_EMAIL_SQL}
                FROM current_gifts AS gift ORDER BY gift.settled_at, gift.id LIMIT 1)
             IS json_extract(snapshot_json, '$.donor.email')
         AND (SELECT COUNT(*) FROM current_gifts)
@@ -573,9 +557,7 @@ export async function markStripeAnnualStatementDispatchStarted(
         AND (SELECT value FROM app_settings WHERE key = 'email_reply_to')
             IS json_extract(snapshot_json, '$.document.settings.emailReplyTo')`
   ).bind(
-    input.range.startIso,
-    input.range.endIso,
-    input.livemode ? 1 : 0,
+    ...statementGiftsBindings(input.range, input.livemode),
     input.donorKey,
     input.now,
     processingLeaseExpiresAt(input.now),
