@@ -171,6 +171,11 @@ export function fiscalCorrectionSubmissionMessage(
   return messages[response.status];
 }
 
+// The correction did not end well and waits for the operator.
+export function fiscalCorrectionNeedsOperator(status: FiscalCorrectionStatus): boolean {
+  return status === "REJECTED" || status === "FAILED" || status === "REVIEW_REQUIRED";
+}
+
 export function FiscalCorrectionDialog({
   open,
   data,

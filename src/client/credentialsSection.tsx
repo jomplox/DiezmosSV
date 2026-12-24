@@ -41,6 +41,7 @@ interface CredentialsSectionProps {
   onEmissionEnvironment: (state: EmissionEnvironmentState) => void;
   onBranding: (branding: Branding) => void;
   onNotice: (message: string) => void;
+  onFailureNotice: (message: string) => void;
   onError: (error: unknown) => void;
 }
 
@@ -75,6 +76,7 @@ export function CredentialsSection({
   onEmissionEnvironment,
   onBranding,
   onNotice,
+  onFailureNotice,
   onError
 }: CredentialsSectionProps) {
   const [busyActions, setBusyActions] = useState<ReadonlySet<SettingsAction>>(() => new Set());
@@ -249,7 +251,7 @@ export function CredentialsSection({
       ]);
     } catch (error) {
       if (isSessionExpired(error) || error instanceof StaleAccountStateError) throw error;
-      onNotice(failureNotice);
+      onFailureNotice(failureNotice);
       return false;
     }
     const [credentialResult, stripeRefresh] = results;
@@ -265,7 +267,7 @@ export function CredentialsSection({
       const organization = stripeOrganizationFromCredentialInput(credentialInput);
       const organizationBaseline = stripeOrganizationBaselineRef.current;
       if (!organizationBaseline) {
-        onNotice("Actualice la configuración de Stripe antes de guardar cambios.");
+        onFailureNotice("Actualice la configuración de Stripe antes de guardar cambios.");
         return;
       }
       const organizationPatch = stripeOrganizationDirtyPatch(organization, organizationBaseline);
