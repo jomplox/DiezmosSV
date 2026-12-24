@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { bytesToBase64, utf8Bytes } from "../../src/worker/utils/encoding";
+import { validateStripeCheckoutInput } from "../../src/worker/services/stripeDonations";
 import type { Env } from "../../src/worker/types";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
 import { env, InMemoryD1 } from "./support/inMemoryD1";
@@ -580,6 +581,39 @@ describe("n1co secondary provider", () => {
         error: "invalid_amount",
         message: "El monto debe estar entre $1.00 y $20,000.00."
       });
+    });
+
+    // The wizard refuses at Paso 1 what this read states, so it must be exactly what the
+    // create enforces: the stated maximum is accepted and one cent more is refused.
+    it.each([
+      ["with n1co", {}, 2_000_000],
+      ["without n1co", { N1CO_CHECKOUT_SECRET_KEY: undefined }, 100_000]
+    ])("states publicly the maximum it enforces %s", async (_case, values, svMaxCents) => {
+      stubFetch(
+        wompiToken,
+        n1coCreate,
+        (url, init) => url === "https://api.wompi.sv/EnlacePago" && init?.method === "POST"
+          ? json({ idEnlace: 987654, urlEnlace: "https://s.wompi.sv/abc", urlEnlaceLargo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=abc" })
+          : undefined,
+        (url) => url.startsWith("https://api.wompi.sv/") ? json({}) : undefined
+      );
+      const workerEnv = await realModeEnv(h, values);
+
+      const branding = await worker.fetch(new Request("https://donar.example.org/api/branding"), workerEnv);
+      const { giftLimits } = (await branding.json()) as { giftLimits: { svMaxCents: number; usMaxCents: number } };
+
+      expect(giftLimits.svMaxCents).toBe(svMaxCents);
+      expect((await worker.fetch(createRequest((giftLimits.svMaxCents / 100).toFixed(2)), workerEnv)).status).toBe(201);
+      expect((await worker.fetch(createRequest(((giftLimits.svMaxCents + 1) / 100).toFixed(2)), workerEnv)).status).toBe(400);
+
+      const usGift = (cents: number) => () => validateStripeCheckoutInput({
+        requestId: "11111111-1111-4111-8111-111111111111",
+        amount: (cents / 100).toFixed(2),
+        frequency: "once",
+        giftType: "tithe"
+      });
+      expect(usGift(giftLimits.usMaxCents)).not.toThrow();
+      expect(usGift(giftLimits.usMaxCents + 1)).toThrow("El monto debe estar entre $1.00 y $25,000.00.");
     });
 
     it("keeps the Wompi-only draft create within the cap", async () => {

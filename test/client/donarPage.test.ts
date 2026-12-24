@@ -53,6 +53,7 @@ import {
   donationFormValidationMessage,
   donationIntentBody,
   donationStep1FieldErrors,
+  giftLimitsFrom,
   donationStep1ValidationMessage,
   donationStep2FieldErrors,
   donationStep2ValidationMessage,
@@ -230,6 +231,27 @@ describe("donar form validation", () => {
       expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "20000.01" })).toEqual({
         amount: "El monto debe estar entre $1.00 y $20,000.00."
       });
+    });
+
+    it("step 1 refuses an amount above the maximum the Worker states is active", () => {
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "1000.00" }, 100_000)).toEqual({});
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "1000.01" }, 100_000)).toEqual({
+        amount: "El monto debe estar entre $1.00 y $1,000.00."
+      });
+    });
+
+    it("the U.S. Paso 1 refuses an amount above the U.S. maximum the Worker states", () => {
+      expect(donationAmountValidationMessage("25000.00", 2_500_000)).toBe("");
+      expect(donationAmountValidationMessage("25000.01", 2_500_000)).toBe("El monto debe estar entre $1.00 y $25,000.00.");
+      expect(donationAmountValidationMessage("0.99", 2_500_000)).toBe("El monto mínimo de donación es $1.00.");
+    });
+
+    it("reads the gift limits from the branding payload, or none when they are absent or malformed", () => {
+      const giftLimits = { svMaxCents: 100_000, usMaxCents: 2_500_000 };
+      expect(giftLimitsFrom({ displayName: "Iglesia Central", giftLimits })).toEqual(giftLimits);
+      for (const malformed of [null, {}, { giftLimits: null }, { giftLimits: { svMaxCents: 100_000 } }, { giftLimits: { svMaxCents: "100000", usMaxCents: 0 } }]) {
+        expect(giftLimitsFrom(malformed)).toBeNull();
+      }
     });
 
     it("the U.S. Paso 1 keeps its own amount rule: the El Salvador maximum does not apply", () => {
@@ -1285,7 +1307,7 @@ describe("donar n1co alternative", () => {
     const n1coOnly = svEntrega.slice(svEntrega.indexOf('intent.paymentProvider === "N1CO" ? ('));
     expect(n1coOnly.length).toBeLessThan(svEntrega.length);
     const n1coBranch = n1coOnly.slice(0, n1coOnly.indexOf(") : ("));
-    expect(n1coBranch).toContain("Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.");
+    expect(n1coBranch).toContain("Por el monto de su entrega, complétela de forma segura con n1co.");
     expect(n1coBranch).not.toContain("<iframe");
     expect(n1coBranch).not.toContain("donar-wompi-hint");
     // The Wompi form lives only in the other branch, and the dock follows both.

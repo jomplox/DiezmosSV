@@ -4,7 +4,8 @@ import {
   readDonorData,
   readGiftAmount,
   type DonorDataProblem,
-  type DonorDocumentType
+  type DonorDocumentType,
+  type GiftLimits
 } from "../shared/donorIntake";
 import { formatCents } from "../shared/money";
 
@@ -433,7 +434,7 @@ export function isDonarGraciasPath(pathname: string): boolean {
 
 // The U.S. door's Paso 1 amount rule. It stays apart from the El Salvador rule in
 // src/shared/donorIntake.ts: the Stripe lane has its own bounds and its own parsing.
-export function donationAmountValidationMessage(amount: string): string {
+export function donationAmountValidationMessage(amount: string, maxCents?: number): string {
   const parsed = Number.parseFloat(amount.trim());
   if (!amount.trim() || !Number.isFinite(parsed)) {
     return "Ingrese un monto válido en dólares.";
@@ -441,7 +442,27 @@ export function donationAmountValidationMessage(amount: string): string {
   if (parsed < DONAR_MIN_AMOUNT) {
     return "El monto mínimo de donación es $1.00.";
   }
+  if (maxCents !== undefined && Math.round(parsed * 100) > maxCents) {
+    return donationAmountRangeMessage(DONAR_MIN_AMOUNT * 100, maxCents);
+  }
   return "";
+}
+
+function donationAmountRangeMessage(minCents: number, maxCents: number): string {
+  return `El monto debe estar entre ${formatCents(minCents)} y ${formatCents(maxCents)}.`;
+}
+
+// The gift limits inside the /api/branding payload. Null when they are absent or
+// malformed: Paso 1 then skips the active maximum and the Worker refuses on submit.
+export function giftLimitsFrom(data: unknown): GiftLimits | null {
+  const limits = (data as { giftLimits?: Partial<GiftLimits> | null } | null)?.giftLimits;
+  const svMaxCents = limits?.svMaxCents;
+  const usMaxCents = limits?.usMaxCents;
+  return isCents(svMaxCents) && isCents(usMaxCents) ? { svMaxCents, usMaxCents } : null;
+}
+
+function isCents(value: unknown): value is number {
+  return Number.isInteger(value) && Number(value) > 0;
 }
 
 // ── Per-field validation ────────────────────────────────────────────────────
@@ -490,7 +511,10 @@ export function firstDonationFieldError(
 
 // Paso 1 (SV door): diezmo/ofrenda choice + amount. The U.S. door uses its own
 // Stripe gift type state and donationAmountValidationMessage for its amount.
-export function donationStep1FieldErrors(input: Pick<DonationFormInput, "giftType" | "amount">): DonationFieldErrors {
+export function donationStep1FieldErrors(
+  input: Pick<DonationFormInput, "giftType" | "amount">,
+  maxCents?: number
+): DonationFieldErrors {
   const errors: DonationFieldErrors = {};
   // The SV form requires the donor to state whether the gift is a diezmo or an
   // ofrenda before anything else. (The US/Stripe path renders no fiscal form and
@@ -498,14 +522,14 @@ export function donationStep1FieldErrors(input: Pick<DonationFormInput, "giftTyp
   if (input.giftType !== "DIEZMO" && input.giftType !== "OFRENDA") {
     errors.giftType = "Seleccione si es diezmo u ofrenda.";
   }
-  const amount = readGiftAmount(input.amount);
+  const amount = readGiftAmount(input.amount, maxCents);
   if (!amount.ok) {
-    const { reason, minCents, maxCents } = amount.problem;
+    const { reason, minCents } = amount.problem;
     errors.amount =
       reason === "not_a_number"
         ? "Ingrese un monto válido en dólares."
         : reason === "above_maximum"
-          ? `El monto debe estar entre ${formatCents(minCents)} y ${formatCents(maxCents)}.`
+          ? donationAmountRangeMessage(minCents, amount.problem.maxCents)
           : `El monto mínimo de donación es ${formatCents(minCents)}.`;
   }
   return errors;

@@ -5,6 +5,7 @@ import { GIVEBUTTER_ICON_DATA_URI } from "./assets/givebutterIcon";
 import { N1CO_ICON_DATA_URI } from "./assets/n1coIcon";
 import { AlertCircle, CheckCircle2, ShieldCheck, SquareArrowOutUpRight } from "lucide-react";
 import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   DONAR_ALL_COUNTRIES_GROUP_LABEL,
   DONAR_AMOUNT_CHIPS,
@@ -67,6 +68,7 @@ import {
   donationStep1FieldErrors,
   donationStep2FieldErrors,
   firstDonationFieldError,
+  giftLimitsFrom,
   doorFromSearch,
   givebutterEmbedUrl,
   givebutterHostedUrl,
@@ -96,6 +98,7 @@ import {
 } from "./branding";
 import { ORG_LOGO_PATHS, ORG_LOGO_VIEW_BOX } from "../worker/services/orgLogo";
 import { getCat008Districts, getCat013Municipalities, type CatalogOption } from "../shared/catalogs";
+import type { GiftLimits } from "../shared/donorIntake";
 import { formatDui, isValidDui } from "../shared/dui";
 import { formatUsdAmount } from "../shared/money";
 import { formatNit, isValidNitFormat } from "../shared/nit";
@@ -470,6 +473,9 @@ export function DonarPage() {
   // Branding begins identity-neutral. Once resolved, it either supplies a decoded donor
   // logo or explicitly selects the stock/fixed-space fallback.
   const [branding, setBranding] = useState<DonorBrandingState>(unresolvedDonorBranding);
+  // The maximum each door enforces right now, stated on the same read. Null until it
+  // arrives, or if it fails: the Worker then refuses on submit.
+  const [giftLimits, setGiftLimits] = useState<GiftLimits | null>(null);
   // US-donor (Stripe) path state: gift type + frequency (stacked segmented
   // control), the stable identifier for one amount/frequency/gift-type attempt, and the
   // promise that initializes Stripe Embedded Checkout inside Paso 2.
@@ -617,6 +623,7 @@ export function DonarPage() {
     let cancelled = false;
     void donarApi<unknown>("/api/branding")
       .then(async (data) => {
+        if (!cancelled) setGiftLimits(giftLimitsFrom(data));
         const nextBranding = await resolveDonorBranding(data);
         if (!cancelled) setBranding(nextBranding);
       })
@@ -872,12 +879,12 @@ export function DonarPage() {
   // is always an explicit state choice and travels in the Stripe request.
   function continueFromMonto(event: FormEvent) {
     event.preventDefault();
-    const amountMessage = donationAmountValidationMessage(form.amount);
+    const amountMessage = donationAmountValidationMessage(form.amount, giftLimits?.usMaxCents);
     const errors: DonationFieldErrors = usDonation
       ? amountMessage
         ? { amount: amountMessage }
         : {}
-      : donationStep1FieldErrors(form);
+      : donationStep1FieldErrors(form, giftLimits?.svMaxCents);
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       focusFirstInvalidField(errors, DONATION_STEP1_FIELD_ORDER);
@@ -892,6 +899,19 @@ export function DonarPage() {
       }
     }
     setStep(2);
+  }
+
+  // The Worker refused an amount Paso 1 let through, because the limits were unread or
+  // had changed since: take the donor back to the field that has to change.
+  function returnToRefusedAmount(message: string) {
+    const errors: DonationFieldErrors = { amount: message };
+    flushSync(() => {
+      editAmount();
+      stripeAttemptRef.current = null;
+      setStripeSessionAttempt(null);
+      setFieldErrors(errors);
+    });
+    focusFirstInvalidField(errors, DONATION_STEP1_FIELD_ORDER);
   }
 
   async function continueToPago(event: FormEvent) {
@@ -918,6 +938,10 @@ export function DonarPage() {
       setStage("widget");
       setStep(3);
     } catch (err) {
+      if (err instanceof DonarApiError && err.code === "invalid_amount") {
+        returnToRefusedAmount(err.message);
+        return;
+      }
       setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
     } finally {
       setSubmitting(false);
@@ -986,6 +1010,9 @@ export function DonarPage() {
           && stripeAttemptRef.current.fingerprint === ownedAttempt.fingerprint
         ) {
           stripeAttemptRef.current = null;
+        }
+        if (err instanceof DonarApiError && err.code === "invalid_amount" && stripeAttemptRef.current === ownedAttempt) {
+          returnToRefusedAmount(err.message);
         }
         throw new Error(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
       });
@@ -1611,7 +1638,7 @@ export function DonarPage() {
                         the over-tope explanation says why n1co replaced Wompi. */}
                     <p className={intent.paymentProvider === "N1CO" ? "donar-intro" : "donar-intro donar-provider-intro"}>
                       {intent.paymentProvider === "N1CO"
-                        ? "Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co."
+                        ? "Por el monto de su entrega, complétela de forma segura con n1co."
                         : "Complete su entrega de forma segura con n1co. Al finalizar, verá aquí la confirmación."}
                     </p>
                     {!n1coFrameLoaded && (
@@ -1635,7 +1662,7 @@ export function DonarPage() {
                     </a>
                   </>
                 ) : intent.paymentProvider === "N1CO" ? (
-                  <p className="donar-intro">Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.</p>
+                  <p className="donar-intro">Por el monto de su entrega, complétela de forma segura con n1co.</p>
                 ) : (
                 <>
                 <p className="donar-intro donar-provider-intro">Complete su entrega de forma segura con Wompi. Al finalizar, verá aquí la confirmación.</p>

@@ -999,7 +999,7 @@ test("hands a gift above Wompi's tope to n1co alone, embedded on Paso 3", async 
   await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
 
   // No Wompi form to decline the gift: n1co's page loads in its place, unprompted.
-  await expect(page.getByText("Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.")).toBeVisible();
+  await expect(page.getByText("Por el monto de su entrega, complétela de forma segura con n1co.")).toBeVisible();
   await expect(page.locator('iframe[title="Entrega segura con Wompi"]')).toHaveCount(0);
   const n1coEmbed = page.locator("iframe.donar-n1co-embed");
   await expect(n1coEmbed).toHaveAttribute("src", "https://pay-sandbox.n1co.shop/mock-e2e-only");
@@ -1197,6 +1197,85 @@ test("Paso 2 refuses a passport longer than the CDE can carry before anything is
   await expect(documento).toHaveAccessibleDescription("Ingrese su documento (entre 5 y 20 caracteres).");
   await expect(documento).toBeFocused();
   expect(intentRequests).toBe(0);
+});
+
+async function stubGiftLimits(page: Page, giftLimits?: { svMaxCents: number; usMaxCents: number }): Promise<void> {
+  await page.route("**/api/branding", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ displayName: BRANDING_DISPLAY_NAME, giftLimits }) })
+  );
+}
+
+async function expectRefusedAmount(page: Page, message: string): Promise<void> {
+  const monto = page.getByLabel("Monto");
+  await expect(monto).toHaveAttribute("aria-invalid", "true");
+  await expect(monto).toHaveAccessibleDescription(message);
+  await expect(monto).toBeFocused();
+}
+
+test("Paso 1 refuses an amount above the maximum the server states for each door", async ({ page }) => {
+  const creates: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") creates.push(request.url());
+  });
+  await stubGiftLimits(page, { svMaxCents: 100_000, usMaxCents: 2_500_000 });
+
+  const limitsRead = page.waitForResponse("**/api/branding");
+  await page.goto("/donar?ruta=sv");
+  await limitsRead;
+  await page.getByLabel("Monto").fill("1000.01");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $1,000.00.");
+  await page.getByLabel("Monto").fill("1000.00");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expect(page.getByLabel("Número de documento")).toBeVisible();
+
+  const usLimitsRead = page.waitForResponse("**/api/branding");
+  await page.goto("/donar?ruta=eeuu");
+  await usLimitsRead;
+  await page.getByLabel("Monto").fill("25000.01");
+  await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $25,000.00.");
+  expect(creates).toEqual([]);
+});
+
+test("an amount only the server refuses brings the donor back to the marked amount on both doors", async ({ page }) => {
+  // The limits never arrive, so Paso 1 lets the amount through and the server refuses it.
+  await stubGiftLimits(page);
+  const refusal = (message: string) => ({
+    status: 400,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "invalid_amount", message })
+  });
+  await page.route("**/api/donations/intent", (route) =>
+    route.fulfill(refusal("El monto debe estar entre $1.00 y $1,000.00."))
+  );
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill("1500");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Número de documento").fill(DONOR.dui);
+  await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+  await page.getByLabel("Municipio").selectOption({ index: 1 });
+  await page.getByLabel("Distrito").selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Continuar con su diezmo" }).click();
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $1,000.00.");
+  // The data already typed on Paso 2 is still there once the amount is corrected.
+  await page.getByLabel("Monto").fill("1000");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await expect(page.getByLabel("Número de documento")).toHaveValue(DONOR.dui);
+
+  let checkouts = 0;
+  await page.route("**/api/donations/stripe/checkout", (route) => {
+    checkouts += 1;
+    return route.fulfill(refusal("El monto debe estar entre $1.00 y $25,000.00."));
+  });
+  await page.goto("/donar?ruta=eeuu");
+  await page.getByLabel("Monto").fill("25000.01");
+  await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $25,000.00.");
+  // Continuing again asks the server again instead of showing the refused attempt.
+  await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
+  await expect.poll(() => checkouts).toBe(2);
+  await expectRefusedAmount(page, "El monto debe estar entre $1.00 y $25,000.00.");
 });
 
 test("the EE. UU. door mounts one idempotent monthly Stripe form in Spanish", async ({ page }) => {
