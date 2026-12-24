@@ -907,7 +907,9 @@ describe("runRetentionExport", () => {
       row({ id: "dte_1", created_at: "2026-06-01T06:00:00.000Z" }), // June 1 00:00 El Salvador -> in June window
       row({ id: "dte_2", created_at: "2026-06-30T05:59:59.000Z" }), // June 29 23:59:59 El Salvador -> in June window
       row({ id: "dte_3", created_at: "2026-06-30T06:00:00.000Z" }), // June 30 00:00 El Salvador -> in June window
-      row({ id: "dte_4", created_at: "2026-07-01T06:00:00.000Z" }) // July 1 00:00 El Salvador -> excluded (current month)
+      row({ id: "dte_4", created_at: "2026-07-01T06:00:00.000Z" }), // July 1 00:00 El Salvador -> excluded (current month)
+      row({ id: "dte_0", created_at: "2026-06-01T05:59:59.999Z" }), // last ms of May -> excluded
+      row({ id: "dte_5", created_at: "2026-07-01T05:59:59.999Z" }) // last ms of June -> in June window
     );
     const archive = new FakeArchiveBucket();
     const env = envWithArchive(db, archive);
@@ -923,8 +925,8 @@ describe("runRetentionExport", () => {
     expect(dteObject).toBeDefined();
     const body = new TextDecoder().decode(dteObject!.body);
     const lines = body.split("\n").filter(Boolean);
-    expect(lines).toHaveLength(3);
-    expect(lines.map((line) => JSON.parse(line).id)).toEqual(["dte_1", "dte_2", "dte_3"]);
+    expect(lines).toHaveLength(4);
+    expect(lines.map((line) => JSON.parse(line).id).sort()).toEqual(["dte_1", "dte_2", "dte_3", "dte_5"]);
   });
 
   it("writes a manifest last with per-table row counts and matching SHA-256 hashes", async () => {
