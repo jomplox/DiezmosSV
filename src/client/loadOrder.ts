@@ -2,16 +2,21 @@
 // An answer lands unless a newer one already has, so a newer load that fails does not cost
 // the older one's good answer. Only the newest load reports its failure.
 export function createLoadOrder() {
-  let started = 0;
+  let asked = 0;
+  let newestLoad = 0;
   let landed = 0;
   const edits = new Map<string, number>();
-  const saves = new Map<string, number>();
+  // The first answer that can hold each field's current value.
+  const current = new Map<string, number>();
+  const predates = (field: string, version: number): boolean => version < (current.get(field) ?? 0);
+  const fills = (field: string, version: number): boolean =>
+    !predates(field, version) && (edits.get(field) ?? 0) < version;
 
   return {
     start() {
-      started += 1;
-      const version = started;
-      const predatesSave = (field: string): boolean => version <= (saves.get(field) ?? 0);
+      asked += 1;
+      const version = asked;
+      newestLoad = version;
       return {
         version,
         land(): boolean {
@@ -20,29 +25,44 @@ export function createLoadOrder() {
           return true;
         },
         // A load fills every field but those the operator has edited since it was asked for.
-        fills: (field: string): boolean => !predatesSave(field) && (edits.get(field) ?? 0) < version,
-        // Its answer can hold what the field had before the last save.
-        predatesSave,
-        reportsFailure: () => version === started
+        fills: (field: string) => fills(field, version),
+        // Its answer can hold what the field had before the last save, or before a newer reread.
+        predatesSave: (field: string) => predates(field, version),
+        reportsFailure: () => version === newestLoad
+      };
+    },
+    // Asks again for some fields only, after a save elsewhere that can change them. The answer
+    // obeys the same order, and the loads go on reporting their own failures.
+    reread(...fields: string[]) {
+      asked += 1;
+      const version = asked;
+      return {
+        land(): boolean {
+          if (version < landed || fields.some((field) => predates(field, version))) return false;
+          for (const field of fields) current.set(field, version);
+          return true;
+        },
+        fills: (field: string) => fills(field, version)
       };
     },
     // A page added to the list on screen starts no load: it only stops reporting once one starts.
     follow() {
-      const version = started;
-      return { reportsFailure: () => version === started };
+      const version = newestLoad;
+      return { reportsFailure: () => version === newestLoad };
     },
     // Putting a field back to the value it loaded with is no edit.
     edited(field: string, isLoadedValue: boolean) {
       if (isLoadedValue) edits.delete(field);
-      else edits.set(field, started);
+      else edits.set(field, asked);
     },
     // A save was answered. No load asked for before that may bring the field's old value back.
     saved(field: string) {
-      saves.set(field, started);
+      current.set(field, asked + 1);
     },
     // After the operator leaves the section, no failure of the loads so far is reported.
     leave() {
-      started += 1;
+      asked += 1;
+      newestLoad = asked;
     }
   };
 }

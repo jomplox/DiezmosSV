@@ -15,7 +15,7 @@ import { campaignEmailTemplates } from "./giftPurpose";
 export type ReceiptDelivery =
   | { outcome: "sent"; evidence: ReturnType<typeof emailDeliveryAuditEvidence> }
   | { outcome: "failed"; failure: EmailDispatchError }
-  // "En trámite" was no longer true: the CDE now has `status`. Nothing was sent, and the claim is gone.
+  // The receipt no longer fits the CDE, which now has `status`. Nothing was sent, and the claim is gone.
   | { outcome: "superseded"; status: string | undefined };
 
 /**
@@ -63,14 +63,20 @@ export async function deliverReceipt(
         if (!(await repo.markEmailDeliveryDispatchStarted(claim.id, claim.claimToken))) {
           throw new Error("La reserva de correo perdió propiedad antes del envío");
         }
-        if (emailType === "dteReceiptTransitorio") {
-          // The scheduled job may have finished the CDE while this e-mail was being
-          // prepared; "en trámite" must not reach the donor after the final receipt.
+        // The scheduled job may have finished the CDE while this e-mail was being prepared;
+        // "en trámite" must not reach the donor after the final receipt. Nor may the receipt of
+        // a finished CDE, which only a resend sends, once it is invalidated or MH is being asked.
+        const finished = Boolean(document.post_accept_finalized_at);
+        if (!notice && (emailType === "dteReceiptTransitorio" || finished)) {
           const current = await repo.getDteDocument(document.id);
-          if (!current || receiptEmailType(current) !== emailType) {
+          if (
+            !current ||
+            receiptEmailType(current) !== emailType ||
+            (finished && (current.status !== "ACCEPTED" || current.fiscal_operation_claim_id))
+          ) {
             stage = "superseded";
             currentStatus = current?.status;
-            throw new Error("El comprobante en trámite ya no corresponde al estado del CDE");
+            throw new Error("El comprobante ya no corresponde al estado del CDE");
           }
         }
         stage = "dispatched";

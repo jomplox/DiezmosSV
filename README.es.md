@@ -1192,9 +1192,15 @@ stateDiagram-v2
     QUEUED --> PROCESSING: el token de claim coincide
     PROCESSING --> ACCEPTED: MH aceptó el CDE corregido
     PROCESSING --> REJECTED: MH lo rechazó de nuevo
-    PROCESSING --> FAILED: falló antes del envío a MH
+    PROCESSING --> FAILED: no se envió a MH
     PROCESSING --> REVIEW_REQUIRED: resultado de MH desconocido tras el envío
 ```
+
+Cuando el inicio de sesión de MH está caído, es seguro que el CDE corregido no se envió, así que se
+[difiere](#-ciclo-de-vida-del-documento) como cualquier otro: en un solo paso atómico la corrección
+termina en `FAILED` (`MH_PRE_DISPATCH_ERROR`) y el CDE queda "En trámite", con el mismo número y la
+misma firma. El donante recibe el comprobante transitorio y el barrido de 15 minutos envía el CDE.
+Nadie tiene que reintentarlo.
 
 El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de reparación:
 

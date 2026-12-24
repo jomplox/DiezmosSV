@@ -9,7 +9,7 @@ import { normalizeAuditIp, serializeAuditContext, type AuditRequestContext } fro
 import { nowIso } from "../../utils/dates";
 import { sha256Hex, utf8Bytes } from "../../utils/encoding";
 import { controlSeriesKey, newId, normalizeControlPrefix } from "../../utils/ids";
-import { indexDteDocument, openControlSeries } from "./dteDocuments";
+import { deferTransmissionStatement, indexDteDocument, openControlSeries } from "./dteDocuments";
 
 export interface FailedWompiFiscalCorrectionSummary {
   id: string;
@@ -96,6 +96,11 @@ const FISCAL_CORRECTION_AUDIT_SUMMARIES: Record<
   FAILED: "Corrección fiscal fallida",
   REVIEW_REQUIRED: "Corrección fiscal requiere revisión"
 };
+
+/** The failure of a correction whose CDE is deferred: signed, not sent, and left to the scheduled job. */
+export const CORRECTION_DEFERRED = "MH_PRE_DISPATCH_ERROR";
+const CORRECTION_DEFERRED_MESSAGE =
+  "El CDE corregido no se pudo enviar a Hacienda. Quedó «En trámite» y el sistema lo enviará automáticamente.";
 
 function fiscalCorrectionAuditFields(changedFieldsJson: string): string[] {
   let parsedFields: unknown;
@@ -549,7 +554,9 @@ function fiscalCorrectionAuditInsertStatement(
     actorType,
     input.actorId ?? null,
     `FISCAL_CORRECTION_${input.transition}`,
-    FISCAL_CORRECTION_AUDIT_SUMMARIES[input.transition],
+    input.outcomeCode === CORRECTION_DEFERRED
+      ? CORRECTION_DEFERRED_MESSAGE
+      : FISCAL_CORRECTION_AUDIT_SUMMARIES[input.transition],
     input.requestIdHash,
     JSON.stringify(input.changedFields),
     input.outcomeCode,
@@ -1433,6 +1440,51 @@ export async function finalizeFiscalCorrection(
     ...auditStatements
   ]);
   return Number(results[0]?.meta?.changes ?? 0) === 1;
+}
+
+/**
+ * Defers the CDE of a correction and closes the correction, both or neither. The caller must hold
+ * the correction's dispatch mark and know that MH never got the CDE.
+ *
+ * In two steps, a second delivery of the same message could send the CDE between them, under the
+ * same claim that the second step then releases. It may also have closed the correction meanwhile,
+ * seeing only a mark whose outcome it could not know; the one who holds the mark does know it.
+ */
+export async function deferFiscalCorrectionTransmission(
+  db: D1Database,
+  auditContext: AuditRequestContext | undefined,
+  input: { correction: FiscalCorrectionRecord; documentId: string; documentClaimId: string; reason: string }
+): Promise<boolean> {
+  const { correction, documentId } = input;
+  const at = nowIso();
+  const unsent = `id = ? AND processing_claim_id = ? AND mh_dispatch_started_at IS NOT NULL
+    AND (status = 'PROCESSING' OR (status = 'REVIEW_REQUIRED' AND failure_code = 'MH_DISPATCH_UNCERTAIN'))`;
+  const [, closed] = await db.batch([
+    deferTransmissionStatement(
+      db,
+      { documentId, claimId: input.documentClaimId, reason: input.reason, deferredAt: at },
+      {
+        sql: `AND EXISTS (SELECT 1 FROM fiscal_corrections WHERE ${unsent})`,
+        bindings: [correction.id, correction.processing_claim_id]
+      }
+    ),
+    db.prepare(
+      `UPDATE fiscal_corrections
+          SET status = 'FAILED', failure_code = ?, failure_message = ?, mh_dispatch_started_at = NULL,
+              completed_at = ?, updated_at = ?
+        WHERE ${unsent}
+          AND EXISTS (
+            SELECT 1 FROM dte_documents
+             WHERE id = ? AND status = 'SIGNED' AND transmission_deferred_at = ? AND fiscal_operation_claim_id IS NULL
+          )`
+    ).bind(CORRECTION_DEFERRED, CORRECTION_DEFERRED_MESSAGE, at, at, correction.id, correction.processing_claim_id, documentId, at),
+    ...await fiscalCorrectionAuditStatements(db, auditContext, correction, [
+      { transition: "QUEUED", outcomeCode: "QUEUED" },
+      { transition: "STARTED", outcomeCode: "PROCESSING" },
+      { transition: "FAILED", outcomeCode: CORRECTION_DEFERRED }
+    ])
+  ]);
+  return Number(closed?.meta?.changes ?? 0) === 1;
 }
 
 export async function claimWompiFiscalCorrectionDocument(

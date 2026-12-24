@@ -732,6 +732,7 @@ async function handleFiscalCorrectionQueueMessage(
     if (["ACCEPTED", "REJECTED", "FAILED", "REVIEW_REQUIRED"].includes(correction.status)) {
       try {
         await repo.reconcileFiscalCorrectionAudits(correction);
+        await pipeline.announceDeferredFiscalCorrection(correction);
         message.ack();
       } catch (auditError) {
         logWorkerError(env, "fiscal_correction_audit_reconciliation_failed", auditError);
@@ -4251,7 +4252,9 @@ const FINALIZATION_PENDING_MESSAGE = "El comprobante aceptado aún está complet
 const RESEND_REFUSAL_MESSAGES: Record<ResendRefusal, string> = {
   document_finalization_pending: FINALIZATION_PENDING_MESSAGE,
   fiscal_outcome_pending_reconciliation:
-    "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto."
+    "El resultado fiscal está pendiente de conciliación; no se puede reenviar un comprobante potencialmente incorrecto.",
+  document_without_seal: "Hacienda no ha aceptado este CDE, así que todavía no hay un comprobante que enviar.",
+  missing_email: "Ingrese un correo válido."
 };
 
 const RETRY_REFUSAL_MESSAGES: Record<RetryRefusal, string> = {
@@ -5198,14 +5201,19 @@ async function handleDocumentRoute(
   }
 
   if (action === "resend" && request.method === "POST") {
-    const refusal = resendRefusal(document);
-    if (refusal) {
-      return jsonResponse({ error: refusal, message: RESEND_REFUSAL_MESSAGES[refusal] }, { status: 409 });
-    }
     const body = (await readJsonObject(request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as {
       email?: string;
       resendRequestId?: string;
     };
+    const toEmail = normalizeEmail(body.email ?? document.donor_email);
+    const refusal = resendRefusal({ ...document, donor_email: toEmail });
+    if (refusal || !toEmail) {
+      const error = refusal ?? "missing_email";
+      return jsonResponse(
+        { error, message: RESEND_REFUSAL_MESSAGES[error] },
+        { status: error === "missing_email" ? 400 : 409 }
+      );
+    }
     const resendRequestId = normalizeResendRequestId(body.resendRequestId);
     if (!resendRequestId) {
       return jsonResponse(
@@ -5216,14 +5224,12 @@ async function handleDocumentRoute(
         { status: 400 }
       );
     }
-    const toEmail = normalizeEmail(body.email ?? document.donor_email);
-    if (!toEmail) {
-      return jsonResponse({ error: "missing_email", message: "Ingrese un correo válido." }, { status: 400 });
-    }
+    // The donor of an invalidated CDE is owed the notice, not the receipt.
+    const notice = document.status === "INVALIDATED" ? "dteInvalidation" : undefined;
     const claim = await repo.claimManualEmailDelivery({
       documentId: document.id,
       toEmail,
-      emailType: receiptEmailType(document),
+      emailType: notice ?? receiptEmailType(document),
       documentStatusAtSend: document.status,
       resendRequestId
     });
@@ -5261,7 +5267,7 @@ async function handleDocumentRoute(
       );
     }
 
-    const delivery = await deliverReceipt(env, repo, { document, toEmail, claim });
+    const delivery = await deliverReceipt(env, repo, { document, toEmail, claim, notice });
     if (delivery.outcome === "superseded") {
       // Only an accepted CDE has the seal its final receipt speaks of.
       let message = "El CDE cambió de estado mientras se preparaba el correo. El comprobante no se envió; revise el estado del CDE.";
@@ -5296,11 +5302,12 @@ async function handleDocumentRoute(
       });
       await sendOperationalAlert(env, repo, {
         kind: "EMAIL_FAILED",
-        title: "Fallo al reenviar comprobante",
-        detail: `El comprobante ${document.numero_control} no pudo reenviarse: ${failure.message}`,
+        title: notice ? "Fallo al reenviar aviso de invalidación" : "Fallo al reenviar comprobante",
+        detail: `${notice ? "El aviso de invalidación del CDE" : "El comprobante"} ${document.numero_control} no pudo reenviarse: ${failure.message}`,
         entityType: "dte_document",
         entityId: document.id,
-        incidentId: claim.claimToken
+        // The scheduled job alerts about a closed notice under its id, unless that was done.
+        incidentId: notice && !failure.retrySafe ? claim.id : claim.claimToken
       });
       return jsonResponse(
         {
@@ -5321,7 +5328,7 @@ async function handleDocumentRoute(
         action: "EMAIL_RESENT",
         entityType: "dte_document",
         entityId: document.id,
-        summary: "Comprobante reenviado al correo registrado.",
+        summary: `${notice ? "Aviso de invalidación" : "Comprobante"} reenviado al correo registrado.`,
         metadata: {
           ...delivery.evidence,
           resendRequestId,

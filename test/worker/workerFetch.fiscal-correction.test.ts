@@ -2102,7 +2102,7 @@ describe("guarded fiscal correction API", () => {
     }
   );
 
-  it("marks a proven MH pre-dispatch correction failure FAILED and clears claims", async () => {
+  it("marks a proven MH pre-dispatch correction failure FAILED and defers its CDE", async () => {
     const db = await correctionDb();
     const correction = correctionRecord({
       id: "fiscal_correction_pre_dispatch",
@@ -2141,7 +2141,8 @@ describe("guarded fiscal correction API", () => {
       failure_code: "MH_PRE_DISPATCH_ERROR"
     });
     expect(onlyDocument(db)).toMatchObject({
-      status: "FAILED",
+      status: "SIGNED",
+      transmission_deferred_at: expect.any(String),
       fiscal_operation_claim_id: null
     });
     expectCorrectionAudits(db, correction.id, "FAILED");

@@ -351,15 +351,13 @@ describe("an operator's choice of what to resend", () => {
     expect(rig.deliveries()).toEqual([expect.objectContaining({ to_email: "corrected@example.org", status: "SENT" })]);
   });
 
-  it.each(["REJECTED", "FAILED", "INVALIDATED"])("is not limited by the CDE being %s", async (status) => {
-    const rig = buildRig("resend", "final", { status });
+  it("may type an address for a CDE that has none, but not an invalid one", async () => {
+    const rig = buildRig("resend", "final", { donor_email: null });
 
-    expect((await rig.send()).status).toBe(200);
+    expect(await rig.send({ email: "corrected@" })).toMatchObject({ status: 400, body: { error: "missing_email" } });
+    expect((await rig.send({ email: "corrected@example.org" })).status).toBe(200);
 
-    expect(rig.messages.map(({ subject }) => subject)).toEqual([FINAL_SUBJECT]);
-    expect(rig.deliveries()).toEqual([
-      expect.objectContaining({ email_type: "dteReceipt", document_status_at_send: status, status: "SENT" })
-    ]);
+    expect(rig.messages.map(({ to }) => to)).toEqual(["corrected@example.org"]);
   });
 });
 

@@ -170,6 +170,18 @@ it("leaves alone an undelivered statement that a corrected one replaced", async 
   expect(resolve(ONE_MORE_SEND, id)).toEqual([]);
 });
 
+// The sender closes such a row under another code, so this one is written by hand: the table allows it.
+it("leaves alone an undelivered statement whose same figures were already sent", async () => {
+  expect(await send()).toEqual(outcome("sent"));
+  const [sent] = storedRows(database, TABLE);
+  insertRow(database, TABLE, {
+    ...sent, id: EXAMPLE_ID, revision: 2, status: "FAILED", failure_code: "E_DELIVERY_FAILED",
+    provider_id_hash: null, sent_at: null
+  });
+  expect(stuck()).toEqual([]);
+  expect(resolve(ONE_MORE_SEND, EXAMPLE_ID)).toEqual([]);
+});
+
 it("shows every statement of one donor and year", async () => {
   await send();
   const lookup = commands()[4];

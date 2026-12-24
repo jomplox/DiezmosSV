@@ -56,6 +56,8 @@ import {
 const REFUSAL_HINTS: Record<ResendRefusal | RetryRefusal | InvalidateRefusal, string | undefined> = {
   fiscal_outcome_pending_reconciliation: "Requiere conciliación fiscal",
   document_finalization_pending: "Finalización local en curso",
+  document_without_seal: "Disponible cuando Hacienda acepte el CDE",
+  missing_email: "Agregue primero el correo de envío",
   document_not_retryable: "Disponible solo para DTE con fallos o contingencia",
   document_correction_required: undefined,
   document_not_accepted: undefined,
@@ -239,7 +241,7 @@ export function DocumentTable({
               <td role="cell" className="document-col-status">
                 <span className="document-status-stack">
                   <StatusPill status={documentDisplayStatus(document)} />
-                  {(document.receipt_email_status === "FAILED" || document.receipt_email_requires_review === 1) && (
+                  {document.status !== "INVALIDATED" && (document.receipt_email_status === "FAILED" || document.receipt_email_requires_review === 1) && (
                     <span className="receipt-email-failure">
                       {document.receipt_email_requires_review === 1
                         ? "Correo por revisar"
@@ -312,9 +314,9 @@ export function StackedCell({ primary, secondary }: { primary: string; secondary
 }
 
 const INVALIDATION_NOTICE_GUIDANCE = {
-  UNKNOWN: "No se pudo confirmar si el aviso llegó al donante. Revise la entrega con el proveedor de correo antes de enviarlo otra vez.",
-  NOT_DELIVERED: "El aviso no pudo entregarse a ese correo. Avise al donante por otro medio.",
-  NOT_SENT: "El aviso no pudo enviarse en 24 horas y el sistema dejó de intentarlo. Envíelo una sola vez."
+  UNKNOWN: "No se pudo confirmar si el aviso llegó al donante. Revise la entrega con el proveedor de correo. Reenviar aviso queda bloqueado para no enviarlo dos veces.",
+  NOT_DELIVERED: "El aviso no pudo entregarse a ese correo. Avise al donante por otro medio, o corrija el correo de envío y pulse Reenviar aviso.",
+  NOT_SENT: "El aviso no pudo enviarse en 24 horas y el sistema dejó de intentarlo. Envíelo una sola vez con Reenviar aviso."
 };
 
 export function DetailPanel({
@@ -364,8 +366,10 @@ export function DetailPanel({
   const plain = JSON.parse(selected.plain_json);
   const invalidationWindow = invalidationWindowInfo(selected, now);
   const rejectionDetail = rejectionDetailForDocument(selected, audit);
+  // What is resent for an invalidated CDE is its notice, so an old failed receipt no longer matters.
+  const invalidated = selected.status === "INVALIDATED";
   const emailAttention =
-    receiptEmailDelivery?.status === "FAILED" || receiptEmailDelivery?.requiresReview
+    !invalidated && (receiptEmailDelivery?.status === "FAILED" || receiptEmailDelivery?.requiresReview)
     ? receiptEmailDelivery
     : null;
   const emailEditing = emailEditingId === selected.id;
@@ -374,6 +378,13 @@ export function DetailPanel({
     fiscalCorrectionData?.activeCorrection?.status ?? null;
   const postAcceptFinalizationPending = selected.status === "ACCEPTED" && !selected.post_accept_finalized_at;
   const refusals = { resend: resendRefusal(selected), retry: retryRefusal(selected), invalidate: invalidateRefusal(selected, now) };
+  // The delivery claim refuses this one: the notice may have arrived.
+  const noticeUnconfirmed = selected.invalidation_notice_review === "UNKNOWN";
+  const resendHint = refusals.resend
+    ? REFUSAL_HINTS[refusals.resend]
+    : noticeUnconfirmed
+      ? "Requiere revisión de soporte"
+      : `Reenviar el ${invalidated ? "aviso de invalidación" : "comprobante"} al correo del donante`;
   const LegalIcon = invalidationWindow.tone === "expired" || invalidationWindow.tone === "warning" ? AlertTriangle : CheckCircle2;
   return (
     <aside className="detail-panel">
@@ -448,8 +459,7 @@ export function DetailPanel({
           <div>
             <strong>Aviso de invalidación pendiente de revisión</strong>
             <span>{INVALIDATION_NOTICE_GUIDANCE[selected.invalidation_notice_review]}</span>
-            <small>El sistema ya no lo enviará. Reenviar correo manda el comprobante, no este aviso.</small>
-            <small>Esta señal se quita cuando soporte registra el aviso como enviado.</small>
+            <small>El sistema ya no lo enviará por su cuenta. Esta señal se quita cuando el aviso queda registrado como enviado.</small>
           </div>
         </div>
       )}
@@ -482,6 +492,7 @@ export function DetailPanel({
                 refusals.resend !== null ||
                 busy === "resend"
               }
+              title={refusals.resend ? REFUSAL_HINTS[refusals.resend] : undefined}
               onClick={() => onAction("resend")}
             >
               <Mail size={16} />
@@ -534,7 +545,7 @@ export function DetailPanel({
       </div>
       <div className="actions">
         {!emailAttention && (
-          <button disabled={refusals.resend !== null || busy === "resend"} title={refusals.resend ? REFUSAL_HINTS[refusals.resend] : "Reenviar el comprobante al correo del donante"} onClick={() => onAction("resend")}><Mail size={16} />Reenviar correo</button>
+          <button disabled={refusals.resend !== null || noticeUnconfirmed || busy === "resend"} title={resendHint} onClick={() => onAction("resend")}><Mail size={16} />{invalidated ? "Reenviar aviso" : "Reenviar correo"}</button>
         )}
         {selected.status === "REJECTED" ? (
           <button
