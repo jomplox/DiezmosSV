@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -30,7 +29,7 @@ import {
   X,
   Users
 } from "lucide-react";
-import { Fragment, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import type { AlertEmailState, AuditRow, BackupMonth, BackupsGrid, BackupVerifyResult, CredentialStatus, DocumentListPage, DonationLedgerPage, DteDocument, EmailSenderState, EmailTemplateScope, EmailTemplateSettings, EmailTemplateValue, EmissionEnvironmentState, FiscalCorrectionData, FiscalCorrectionProtectedContext, FiscalReconciliationState, ReceiptEmailDeliveryState, StripeAcknowledgmentReconciliationItem, StripeAnnualStatementPreview, StripeAnnualStatementPreviewDonor, StripeAnnualStatementSendResult, StripeSettingsState, User, WompiIssuanceFailureItem, WompiNotificationSettings } from "./types";
 import {
   resolveAuthBootstrapStatus,
@@ -40,7 +39,6 @@ import {
 import { AccountStateGuard, StaleAccountStateError } from "./accountState";
 import { createAdminRequest, isApiError, isSessionExpired, type JsonRequestOptions } from "./adminRequest";
 import { applyBranding, brandingDonorLogoSrc, brandingLogoSrc, CLIENT_BRANDING_DEFAULTS, parseBrandingResponse, type Branding } from "./branding";
-import { filterAuditEntries } from "./auditFilter";
 import { createLatestRequestGate, filterPreCdeFailures } from "./preCdeFailures";
 import { defaultInvalidationForm, invalidationFormValidationMessage, invalidationRequestBody, type InvalidationFormInput } from "./invalidationForm";
 import { passwordResetConfirmValidationMessage } from "./passwordReset";
@@ -62,10 +60,11 @@ import {
   type StripeOrganizationPendingWrite
 } from "./credentialSettings";
 import { AnalyticsSection } from "./analyticsSection";
+import { AuditSection } from "./auditSection";
 import { DonorsView } from "./donorsView";
 import type { DonorExplorerPage } from "./donors";
 import { DonationsView } from "./donationsView";
-import { auditActionLabel, auditActorLabel, auditLocationLabel, auditProtocolLabel, AUDIT_CONTEXT_LABELS, auditSummaryLabel, catalogOptionLabel, documentDisplayStatus, entityLabel, environmentLabel, parseAuditContext, roleLabel, statusLabel, userFacingErrorMessage } from "./displayText";
+import { catalogOptionLabel, documentDisplayStatus, environmentLabel, roleLabel, statusLabel, userFacingErrorMessage } from "./displayText";
 import {
   FiscalCorrectionDialog,
   fiscalCorrectionDraftForTarget,
@@ -377,10 +376,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [preCdeFailuresLoading, setPreCdeFailuresLoading] = useState(false);
   const preCdeFailureRequests = useRef(createLatestRequestGate());
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [audit, setAudit] = useState<AuditRow[]>([]);
-  // Keyset cursor for the audit trail ("<created_at>|<id>"); null = no older pages.
-  const [auditCursor, setAuditCursor] = useState<string | null>(null);
-  const [auditLoadingMore, setAuditLoadingMore] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [credentials, setCredentials] = useState<CredentialStatus | null>(null);
   const [stripeSettings, setStripeSettings] = useState<StripeSettingsState | null>(null);
@@ -406,7 +401,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [documentsHasMore, setDocumentsHasMore] = useState(false);
   const [documentsLoadingMore, setDocumentsLoadingMore] = useState(false);
   const [toast, setToast] = useState("");
-  const [auditQuery, setAuditQuery] = useState("");
   const [authNotice, setAuthNotice] = useState("");
   const [authBootstrapStatus, setAuthBootstrapStatus] = useState<AuthBootstrapStatus | null>(null);
   const [busy, setBusy] = useState("");
@@ -922,13 +916,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     if (control && !control.isOwner()) {
       return;
     }
-    if (view === "audit") {
-      const auditPage = await accountApi<{ audit: AuditRow[]; nextCursor: string | null }>("/api/audit?limit=50");
-      commitRefreshState(control, () => {
-        setAudit(auditPage.audit);
-        setAuditCursor(auditPage.nextCursor);
-      });
-    }
     if (view === "users" && can(user, "ADMIN")) {
       const result = await accountApi<{ users: User[] }>("/api/users");
       commitRefreshState(control, () => setUsers(result.users));
@@ -1154,9 +1141,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setDocuments([]);
     clearPreCdeFailures();
     setSelectedId(null);
-    setAudit([]);
-    setAuditCursor(null);
-    setAuditLoadingMore(false);
     setUsers([]);
     setCredentials(null);
     setStripeSettings(null);
@@ -1176,7 +1160,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setDocumentsHasMore(false);
     setDocumentsLoadingMore(false);
     setToast("");
-    setAuditQuery("");
     setBusy("");
     setActionBusyDomains(new Set());
     setAnnualReportAction("");
@@ -2732,26 +2715,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     }
   }
 
-  // Appends the next audit page (keyset cursor); the text filter keeps operating
-  // over everything loaded so far.
-  async function loadMoreAudit() {
-    if (!auditCursor || auditLoadingMore) {
-      return;
-    }
-    setAuditLoadingMore(true);
-    try {
-      const pageResult = await accountApi<{ audit: AuditRow[]; nextCursor: string | null }>(
-        `/api/audit?limit=50&cursor=${encodeURIComponent(auditCursor)}`
-      );
-      setAudit((current) => [...current, ...pageResult.audit]);
-      setAuditCursor(pageResult.nextCursor);
-    } catch (err) {
-      handleApiFailure(err);
-    } finally {
-      if (accountStateGuardRef.current.isCurrent(renderAccountStateVersion)) setAuditLoadingMore(false);
-    }
-  }
-
   if (!brandingReady) {
     return <StartupShell />;
   }
@@ -3010,38 +2973,7 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           <ContingencyPanel />
         )}
 
-        {view === "audit" && (
-          <section className="single-panel">
-            <div className="toolbar">
-              <label className="search">
-                <Search size={16} />
-                <input
-                  placeholder="Filtrar por acción, documento o usuario"
-                  value={auditQuery}
-                  onChange={(event) => setAuditQuery(event.target.value)}
-                  aria-label="Filtrar auditoría"
-                />
-              </label>
-              <button onClick={() => void refresh()}>
-                <RefreshCw size={16} />
-                Actualizar
-              </button>
-            </div>
-            <AuditTable rows={filterAuditEntries(audit, auditQuery)} />
-            <div className="audit-pagination">
-              <small>
-                {auditQuery.trim()
-                  ? `${filterAuditEntries(audit, auditQuery).length} de ${audit.length} registros cargados coinciden con el filtro.`
-                  : `${audit.length} registros cargados.`}
-              </small>
-              {auditCursor && (
-                <button type="button" disabled={auditLoadingMore} onClick={() => void loadMoreAudit()}>
-                  {auditLoadingMore ? "Cargando…" : "Cargar más"}
-                </button>
-              )}
-            </div>
-          </section>
-        )}
+        <AuditSection active={view === "audit"} request={accountRequest} onError={handleApiFailure} />
 
         <AnalyticsSection
           active={view === "analytics"}
@@ -4002,81 +3934,6 @@ function AuthScreen({
         )}
       </form>
     </div>
-  );
-}
-
-function AuditTable({ rows }: { rows: AuditRow[] }) {
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  return (
-    <div className="table-scroll">
-      <table>
-        <thead><tr><th></th><th>Usuario</th><th>Acción</th><th>Entidad</th><th>Resumen</th><th>IP</th><th className="numeric">Fecha</th></tr></thead>
-        <tbody>
-          {rows.map((row) => {
-            const context = parseAuditContext(row.actor_context);
-            const hasDetail = Boolean(context || row.actor_ip);
-            const expanded = expandedId === row.id;
-            return (
-              <Fragment key={row.id}>
-                <tr className={hasDetail ? "audit-row audit-row-expandable" : "audit-row"}>
-                  <td className="audit-expand-cell">
-                    {hasDetail && (
-                      <button
-                        type="button"
-                        className={expanded ? "audit-expand-toggle expanded" : "audit-expand-toggle"}
-                        aria-label={expanded ? "Ocultar contexto" : "Ver contexto"}
-                        aria-expanded={expanded}
-                        onClick={() => setExpandedId(expanded ? null : row.id)}
-                      >
-                        <ChevronDown size={16} />
-                      </button>
-                    )}
-                  </td>
-                  <td className="audit-actor" title={row.actor_email ?? undefined}>{auditActorLabel(row)}</td>
-                  <td>{auditActionLabel(row.action)}</td>
-                  <td>{entityLabel(row.entity_type)}</td>
-                  <td>{auditSummaryLabel(row.summary)}</td>
-                  <td className="audit-ip">{row.actor_ip ?? "—"}</td>
-                  <td className="numeric">{formatElSalvadorDateTime(row.created_at)}</td>
-                </tr>
-                {expanded && hasDetail && (
-                  <tr className="audit-detail-row">
-                    <td></td>
-                    <td colSpan={6}>
-                      <AuditContextDetail ip={row.actor_ip ?? null} context={context} />
-                    </td>
-                  </tr>
-                )}
-              </Fragment>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function AuditContextDetail({ ip, context }: { ip: string | null; context: ReturnType<typeof parseAuditContext> }) {
-  const location = auditLocationLabel(context);
-  const protocol = auditProtocolLabel(context);
-  const items: Array<{ label: string; value: string; title?: string }> = [];
-  if (ip) items.push({ label: AUDIT_CONTEXT_LABELS.ip, value: ip });
-  if (location) items.push({ label: AUDIT_CONTEXT_LABELS.location, value: location });
-  if (context?.asOrganization) items.push({ label: AUDIT_CONTEXT_LABELS.isp, value: context.asOrganization });
-  if (context?.userAgent) items.push({ label: AUDIT_CONTEXT_LABELS.browser, value: context.userAgent, title: context.userAgent });
-  if (protocol) items.push({ label: AUDIT_CONTEXT_LABELS.protocol, value: protocol });
-  if (items.length === 0) {
-    return <span className="audit-detail-empty">Sin contexto registrado.</span>;
-  }
-  return (
-    <dl className="audit-context-grid">
-      {items.map((item) => (
-        <div key={item.label} className="audit-context-item">
-          <dt>{item.label}</dt>
-          <dd className="audit-context-value" title={item.title}>{item.value}</dd>
-        </div>
-      ))}
-    </dl>
   );
 }
 

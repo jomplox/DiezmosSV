@@ -267,6 +267,11 @@ async function switchAccount(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Documentos", exact: true })).toBeVisible();
 }
 
+// Gives a late answer the frames it would need to reach the screen.
+async function settleFrames(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
 test("covers every owner navigation surface with accessible filters and no app runtime errors", async ({ page }) => {
   const runtimeErrors: string[] = [];
   page.on("pageerror", (error) => runtimeErrors.push(error.message));
@@ -550,8 +555,7 @@ test("drops an Analítica answer that arrives after the period changed", async (
     releaseFirst();
     await (await late).finished();
     await expect.poll(() => answered).toBe(2);
-    // Give a late answer the frames it would need to reach the screen.
-    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await settleFrames(page);
     await expect(gifts.locator("dd").first()).toHaveText("222");
   } finally {
     releaseFirst();
@@ -1134,6 +1138,156 @@ test("lists each CDE as a card on a phone, without sideways scrolling", async ({
   const filter = await page.getByLabel("Estado del documento").boundingBox();
   const refresh = await page.getByTitle("Actualizar").boundingBox();
   expect(Math.abs((filter?.y ?? 0) + (filter?.height ?? 0) / 2 - ((refresh?.y ?? 100) + (refresh?.height ?? 0) / 2))).toBeLessThanOrEqual(2);
+});
+
+function auditEntry(id: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    actor_type: "USER",
+    actor_id: "owner",
+    action: "DTE_ACCEPTED",
+    entity_type: "dte_document",
+    entity_id: id,
+    summary: `Registro ${id}`,
+    metadata_json: "{}",
+    created_at: "2026-08-01T15:00:00.000Z",
+    actor_name: "Propietario Ejemplo",
+    actor_email: "owner@example.org",
+    actor_ip: null,
+    actor_context: null,
+    ...overrides
+  };
+}
+
+test("pages and filters Auditoría, and shows who acted and from where", async ({ page }) => {
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    if (url.searchParams.get("cursor") === "2026-08-01|audit_2") {
+      await fulfillJson(route, { audit: [auditEntry("audit_3")], nextCursor: null });
+      return true;
+    }
+    await fulfillJson(route, {
+      audit: [
+        auditEntry("audit_1", {
+          actor_ip: "203.0.113.7",
+          actor_context: JSON.stringify({ city: "San Salvador", asOrganization: "Proveedor Ejemplo", userAgent: "Navegador de prueba" })
+        }),
+        auditEntry("audit_2", { actor_type: "SYSTEM", actor_id: null, actor_name: null, actor_email: null })
+      ],
+      nextCursor: "2026-08-01|audit_2"
+    });
+    return true;
+  });
+  await openView(page, "Auditoría");
+
+  const first = page.getByRole("row").filter({ hasText: "Registro audit_1" });
+  await expect(first).toContainText("Propietario Ejemplo");
+  await expect(first).toContainText("203.0.113.7");
+  await first.getByRole("button", { name: "Ver contexto" }).click();
+  const context = page.locator(".audit-context-grid");
+  await expect(context).toContainText("San Salvador");
+  await expect(context).toContainText("Proveedor Ejemplo");
+  await expect(context.getByTitle("Navegador de prueba")).toBeVisible();
+
+  await page.getByRole("button", { name: "Cargar más" }).click();
+  await expect(page.getByText("3 registros cargados.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cargar más" })).toHaveCount(0);
+  await page.getByLabel("Filtrar auditoría").fill("audit_3");
+  await expect(page.getByText("1 de 3 registros cargados coinciden con el filtro.")).toBeVisible();
+  await expect(first).toHaveCount(0);
+});
+
+test("drops an older Auditoría page that arrives after a refresh", async ({ page }) => {
+  let releaseOlder = () => {};
+  const older = new Promise<void>((resolve) => { releaseOlder = resolve; });
+  let firstPages = 0;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/audit") return false;
+    if (url.searchParams.get("cursor")) {
+      await older;
+      await fulfillJson(route, { audit: [auditEntry("audit_old")], nextCursor: null });
+      return true;
+    }
+    firstPages += 1;
+    await fulfillJson(route, { audit: [auditEntry(`audit_page_${firstPages}`)], nextCursor: "older" });
+    return true;
+  });
+  try {
+    await openView(page, "Auditoría");
+    await page.getByRole("button", { name: "Cargar más" }).click();
+    await page.getByRole("button", { name: "Actualizar" }).click();
+    await expect(page.getByText("Registro audit_page_2")).toBeVisible();
+    const late = page.waitForResponse((response) => response.url().includes("cursor=older"));
+    releaseOlder();
+    await (await late).finished();
+    await settleFrames(page);
+    await expect(page.getByText("1 registros cargados.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cargar más" })).toBeEnabled();
+  } finally {
+    releaseOlder();
+  }
+});
+
+test("loads Auditoría while Documentos fails, and reports its own failures", async ({ page }) => {
+  let auditStatus = 200;
+  let documentsFail = false;
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/documents" && documentsFail) {
+      await fulfillJson(route, { error: "Documentos no disponible" }, 503);
+      return true;
+    }
+    if (url.pathname !== "/api/audit") return false;
+    await fulfillJson(
+      route,
+      auditStatus === 200 ? { audit: [auditEntry("audit_1")], nextCursor: null } : { error: "Auditoría no disponible" },
+      auditStatus
+    );
+    return true;
+  });
+  documentsFail = true;
+  await openView(page, "Auditoría");
+  await expect(page.getByText("Registro audit_1")).toBeVisible();
+
+  auditStatus = 500;
+  await page.getByRole("button", { name: "Actualizar" }).click();
+  await expect(page.locator(".toast")).toContainText("Auditoría no disponible");
+  await expect(page.getByText("Registro audit_1")).toBeVisible();
+
+  auditStatus = 401;
+  await page.getByRole("button", { name: "Actualizar" }).click();
+  await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+});
+
+test("keeps the Auditoría filter between sections and forgets the section with the account", async ({ page }) => {
+  let secondAccount = false;
+  let releaseNext = () => {};
+  const nextAnswer = new Promise<void>((resolve) => { releaseNext = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (await answerAccountSwitch(route, url)) return true;
+    if (url.pathname !== "/api/audit") return false;
+    if (secondAccount) await nextAnswer;
+    await fulfillJson(route, { audit: [auditEntry("audit_1")], nextCursor: null });
+    return true;
+  });
+  const filter = page.getByLabel("Filtrar auditoría");
+  try {
+    await openView(page, "Auditoría");
+    await filter.fill("audit_1");
+    await openView(page, "Analítica");
+    await openView(page, "Auditoría");
+    await expect(filter).toHaveValue("audit_1");
+    await expect(page.getByText("Registro audit_1")).toBeVisible();
+
+    secondAccount = true;
+    await switchAccount(page);
+    await openView(page, "Auditoría");
+    await expect(filter).toHaveValue("");
+    await expect(page.getByText("0 registros cargados.")).toBeVisible();
+    releaseNext();
+    await expect(page.getByText("Registro audit_1")).toBeVisible();
+  } finally {
+    releaseNext();
+  }
 });
 
 test("keeps Auditoría rows even and the pointer for rows that open something", async ({ page }) => {

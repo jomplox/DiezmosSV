@@ -15,7 +15,6 @@ describe("authenticated account state boundary", () => {
 
     for (const reset of [
       "setDocuments([])",
-      "setAudit([])",
       "setUsers([])",
       "setCredentials(null)",
       "setEmailTemplates(null)",
