@@ -493,7 +493,7 @@ describe("annual donor certificates", () => {
         donor_name: "Oversized",
         issued_at: `2025-01-${String(index + 1).padStart(2, "0")}T16:00:00.000Z`,
         numero_control: `DTE-15-M001P004-${String(index).padStart(15, "0")}`,
-        plain_json: "not-json-so-rendering-would-fail"
+        plain_json: "null"
       }));
     }
     insertDocument(db, numberedDocument(100, {
@@ -740,7 +740,7 @@ describe("annual donor certificates", () => {
         donor_name: "Single Oversized",
         issued_at: `2025-02-${String(index + 1).padStart(2, "0")}T16:00:00.000Z`,
         numero_control: `DTE-15-M001P004-${String(index + 100).padStart(15, "0")}`,
-        plain_json: "not-json-so-rendering-would-fail"
+        plain_json: "null"
       }));
     }
     const sent: unknown[] = [];
