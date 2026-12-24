@@ -193,7 +193,7 @@ Cada CDE muestra una etiqueta de color con su estado:
 
 ## 6. Cuando aparece algo en Fallos
 
-La sección **Fallos** reúne dos situaciones distintas:
+La sección **Fallos** reúne varias situaciones distintas:
 
 - Una tarjeta **CDE NO CREADO** significa que el pago de Wompi sí llegó, pero el error
   ocurrió antes de crear el CDE. No es un CDE **Fallido** ni **Rechazado**: todavía no
@@ -205,6 +205,12 @@ La sección **Fallos** reúne dos situaciones distintas:
   seleccione el documento en la lista y use el panel de detalle a la derecha. Cuando el
   rechazo corresponde a datos del receptor, **Corregir y reintentar** preserva el CDE
   rechazado como evidencia y crea un nuevo intento fiscal con identificadores nuevos.
+- Un CDE **Firmado** o **Pendiente** aparece aquí cuando su mensaje agotó los reintentos
+  automáticos antes de empezar a enviarlo a Hacienda. El sistema ya no lo enviará solo. Si está
+  **Firmado**, pulse una sola vez **Reintentar DTE**; si está **Pendiente**, o si vuelve a
+  aparecer, anote el código de generación y contacte a soporte técnico. Los pasos de soporte para
+  uno **Pendiente** están en
+  [Sending a CDE that is still PENDING](fiscal-claim-reconciliation.md#sending-a-cde-that-is-still-pending).
 - Un CDE **Aceptado** también aparece aquí cuando el comprobante fiscal quedó correcto
   pero su correo falló o quedó con resultado incierto. La fila muestra **Correo fallido**
   cuando el proveedor confirmó un fallo y **Correo por revisar** cuando el sistema no
@@ -297,6 +303,14 @@ una segunda operación legal o un comprobante incorrecto. Anote el código de ge
 contacte a la persona que despliega la aplicación; debe seguir el procedimiento técnico
 de [conciliación fiscal](fiscal-claim-reconciliation.md) con evidencia oficial de MH.
 
+Si pasa una hora sin resultado, el CDE aparece en **Fallos** con la etiqueta **Resultado por
+conciliar**, o **Corrección por conciliar** si se enviaba una corrección, y llega un correo de
+alerta, que se repite una vez al día hasta conciliarlo.
+
+Si Hacienda confirma que no recibió el CDE, quien hizo la conciliación le avisará que ya puede
+enviarlo. El CDE ya no aparece en **Fallos**: búsquelo por su código de generación y pulse una sola
+vez **Reintentar DTE**. Si está **En trámite**, no haga nada: el sistema lo envía solo.
+
 ---
 
 ## 8. Cómo y cuándo invalidar un CDE
@@ -341,6 +355,8 @@ recibirá automáticamente avisos cuando algo necesite atención:
 | Alerta | Qué significa |
 |---|---|
 | **Hacienda no disponible** | Hay CDE **En trámite** desde hace más de una hora porque Hacienda no responde. Los donantes ya tienen su comprobante transitorio; el sistema sigue reintentando cada 15 minutos. |
+| **CDE sin resultado de Hacienda** | Un CDE se empezó a enviar a Hacienda hace más de una hora y no hay un resultado registrado; Hacienda pudo haberlo recibido. El sistema no lo reenvía. Siga **Resultado fiscal pendiente de conciliación** (sección 7). |
+| **Corrección de CDE sin enviar a Hacienda** | Una corrección lleva más de una hora sin terminar y todavía no se ha enviado a Hacienda. No la repita: anote el código de generación y contacte a la persona que despliega la aplicación. |
 | **Mensaje de emisión agotó reintentos** | El caso agotó sus intentos automáticos. Si corresponde a un evento o pago de Wompi sin documento, abra **Fallos → CDE NO CREADO**, revise el error exacto guardado (sin datos sensibles) y pulse **Reintentar creación**. Si corresponde a un CDE avanzado o ya existente, abra ese CDE fallido en **Fallos** y revise el error del documento. En ambos casos, si el mismo error de validación se repite, contacte a soporte en vez de seguir reintentando. |
 | **Evento Wompi sin procesar** | Un pago de Wompi quedó estancado; el sistema intenta recuperarlo, pero conviene revisarlo. |
 | **Certificado del firmador por vencer** | El certificado de firma de Hacienda está por vencer (avisos a 30, 14 y 3 días). Coordine su renovación con soporte técnico. |

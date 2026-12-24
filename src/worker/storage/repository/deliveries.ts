@@ -12,7 +12,7 @@ export interface ReceiptEmailDeliveryState {
   occurredAt: string;
 }
 
-const EMAIL_DELIVERY_CLAIM_LEASE_MS = 15 * 60 * 1000;
+export const EMAIL_DELIVERY_CLAIM_LEASE_MS = 15 * 60 * 1000;
 
 export type EmailDeliveryOutcomeClass = "NOT_SENT" | "NOT_DELIVERED" | "UNKNOWN";
 
@@ -37,7 +37,7 @@ export type ManualEmailDeliveryClaim =
 export type OperationalAlertDeliveryClaim =
   | { kind: "claimed"; id: string; claimToken: string }
   | { kind: "already_sent"; id: string }
-  | { kind: "in_progress"; id: string }
+  | { kind: "in_progress"; id: string; dispatchStarted: boolean }
   | {
       kind: "manual_review";
       id: string;
@@ -750,7 +750,7 @@ export async function claimOperationalAlertDelivery(
   }
   const existing = await db
     .prepare(
-      `SELECT id, status, outcome_class
+      `SELECT id, status, outcome_class, provider_dispatch_started_at
            FROM operational_alert_deliveries
           WHERE kind = ?
             AND entity_type = ?
@@ -771,6 +771,7 @@ export async function claimOperationalAlertDelivery(
       id: string;
       status: "PENDING" | "SENT" | "FAILED";
       outcome_class: EmailDeliveryOutcomeClass | null;
+      provider_dispatch_started_at: string | null;
     }>();
   if (!existing) {
     throw new Error("No se pudo recuperar la reserva de alerta");
@@ -779,7 +780,11 @@ export async function claimOperationalAlertDelivery(
     return { kind: "already_sent", id: existing.id };
   }
   if (existing.status === "PENDING") {
-    return { kind: "in_progress", id: existing.id };
+    return {
+      kind: "in_progress",
+      id: existing.id,
+      dispatchStarted: existing.provider_dispatch_started_at !== null
+    };
   }
   return {
     kind: "manual_review",

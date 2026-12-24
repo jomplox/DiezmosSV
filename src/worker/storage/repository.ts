@@ -209,6 +209,7 @@ import {
   type DonationLedgerPage
 } from "./repository/donationsLedger";
 import {
+  auditDeadLetter as auditDeadLetterRepository,
   claimCorrectedWompiEventIssuance as claimCorrectedWompiEventIssuanceRepository,
   claimInitialWompiIssuanceAttempt as claimInitialWompiIssuanceAttemptRepository,
   claimStalledWompiIssuanceAttempt as claimStalledWompiIssuanceAttemptRepository,
@@ -228,6 +229,7 @@ import {
   recordWompiIssuanceFailure as recordWompiIssuanceFailureRepository,
   releaseWompiEventIssuance as releaseWompiEventIssuanceRepository,
   reserveWompiDocumentIdentifiers as reserveWompiDocumentIdentifiersRepository,
+  type DeadLetterTarget,
   type WompiEventInsertResult
 } from "./repository/wompiIssuance";
 import {
@@ -249,6 +251,7 @@ import {
   listAcceptedWompiDocumentsMissingFinalization as listAcceptedWompiDocumentsMissingFinalizationRepository,
   listDeferredTransmissionDocuments as listDeferredTransmissionDocumentsRepository,
   listDteDocuments as listDteDocumentsRepository,
+  listOldTransmissionClaims as listOldTransmissionClaimsRepository,
   listPendingPostAcceptFinalizations as listPendingPostAcceptFinalizationsRepository,
   markDocumentFailed as markDocumentFailedRepository,
   markDocumentPostAcceptEmailDispatchStarted as markDocumentPostAcceptEmailDispatchStartedRepository,
@@ -265,7 +268,8 @@ import {
   updateDocumentDonorEmail as updateDocumentDonorEmailRepository,
   updateDocumentSigned as updateDocumentSignedRepository,
   type DteDocumentHost,
-  type DteDocumentListPage
+  type DteDocumentListPage,
+  type OldTransmissionClaim
 } from "./repository/dteDocuments";
 
 import {
@@ -1004,13 +1008,17 @@ export class Repository {
     wompiEventId: string,
     attemptId: string,
     legacyMessage = false
-  ): Promise<boolean> {
+  ): Promise<DeadLetterTarget | null> {
     return markWompiIssuanceDeadLetteredRepository(
       this.db,
       wompiEventId,
       attemptId,
       legacyMessage
     );
+  }
+
+  async auditDeadLetter(entityType: string, entityId: string, attemptId: string): Promise<boolean> {
+    return auditDeadLetterRepository(this.db, entityType, entityId, attemptId);
   }
 
   async markWompiIssuanceIgnored(wompiEventId: string): Promise<void> {
@@ -1483,6 +1491,10 @@ export class Repository {
 
   async listDeferredTransmissionDocuments(limit = 100): Promise<DteDocumentRecord[]> {
     return listDeferredTransmissionDocumentsRepository(this.db, limit);
+  }
+
+  async listOldTransmissionClaims(environment: Ambiente): Promise<OldTransmissionClaim[]> {
+    return listOldTransmissionClaimsRepository(this.db, environment);
   }
 
   async listAcceptedWompiDocumentsMissingFinalization(limit = 100): Promise<DteDocumentRecord[]> {
