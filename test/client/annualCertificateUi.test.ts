@@ -117,7 +117,7 @@ describe("annual certificate UI contract", () => {
     expect(debounceSource).toContain("setSettledCertificateSearchRevision(inputGeneration)");
 
     const refreshEffectStart = appSource.indexOf("const refreshKey = JSON.stringify");
-    const refreshEffectEnd = appSource.indexOf("// Effective analytics range", refreshEffectStart);
+    const refreshEffectEnd = appSource.indexOf("// The header badge names", refreshEffectStart);
     expect(appSource.slice(refreshEffectStart, refreshEffectEnd)).toContain(
       "settledCertificateSearchRevision"
     );
@@ -126,7 +126,7 @@ describe("annual certificate UI contract", () => {
   it("coalesces one pending automatic refresh and queues only one current follower", () => {
     const keyStart = appSource.indexOf("const refreshKey = JSON.stringify");
     const keyEnd = appSource.indexOf("]);", keyStart) + 3;
-    const effectEnd = appSource.indexOf("// Effective analytics range", keyStart);
+    const effectEnd = appSource.indexOf("// The header badge names", keyStart);
     const keySource = appSource.slice(keyStart, keyEnd);
     const refreshSource = appSource.slice(keyStart, effectEnd);
 
