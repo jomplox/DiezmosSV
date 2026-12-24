@@ -601,6 +601,23 @@ describe("an operator's resend for an invalidated CDE", () => {
     expect(rig.toDonor()).toHaveLength(2);
   });
 
+  it.each([
+    ["was not sent", (rig: Rig) => rig.provider.failOnce(notSent()), 1],
+    ["stopped before it reached the provider", stopBeforeSending, 0]
+  ])("is not sent by the job when it %s and staff then sent the notice by hand", async (_case, fault, left) => {
+    const rig = buildRig({ status: "INVALIDATED" });
+    fault(rig);
+    await rig.resend();
+    // The row docs/fiscal-claim-reconciliation.md asks for says nothing of the CDE's state.
+    insertRow(rig.database, "email_deliveries", {
+      ...NOTICE, id: "email_by_hand", to_email: DONOR, provider_response_json: "{}", status: "SENT", document_status_at_send: null
+    });
+
+    for (const wait of [16 * MINUTE, 25 * HOUR]) await rig.later(wait);
+
+    expect(rig.toDonor()).toHaveLength(left);
+  });
+
   it("does not stay in progress when it stopped and the CDE has no address of its own", async () => {
     const rig = buildRig({ status: "INVALIDATED", donor_email: null });
     stopBeforeSending(rig);
@@ -609,6 +626,7 @@ describe("an operator's resend for an invalidated CDE", () => {
     await rig.later(16 * MINUTE);
 
     expect(rig.toDonor()).toEqual([]);
+    expect(await rig.fallos()).toEqual([]);
     expect(await rig.resend(SECOND_REQUEST, "doc_1", DONOR)).toMatchObject({ status: 200 });
   });
 
@@ -788,27 +806,23 @@ describe("one run of the scheduled job", () => {
     expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_25", status: "SENT" });
   });
 
-  it("reaches a new notice behind closed ones whose resend did not leave either", async () => {
+  it.each<[string, (rig: Rig) => unknown]>([
+    ["notices that wait for a person", async (rig) => {
+      rig.provider.fail(notSent());
+      await owe(rig, 5);
+      for (let day = 0; day < 2; day += 1) await rig.later(25 * HOUR);
+    }],
+    ["notices that were sent", (rig) => owe(rig, 5)],
+    ["invalidations without an address", async (rig) => {
+      await owe(rig, 5);
+      rig.database.exec("DELETE FROM email_deliveries; UPDATE dte_documents SET donor_email = NULL;");
+    }]
+  ])("reaches a new notice behind resends that did not leave after %s", async (_case, before) => {
     const rig = buildRig();
+    await before(rig);
     rig.provider.fail(notSent());
-    await owe(rig, 5);
-    for (let day = 0; day < 2; day += 1) await rig.later(25 * HOUR);
-    for (let index = 1; index <= 5; index += 1) await rig.resend(`${index}1111111-1111-4111-8111-111111111111`, `doc_${index}`);
-    await owe(rig, 6, 6);
-    rig.provider.fail(undefined);
-
-    for (let run = 0; run < 3; run += 1) await rig.later(15 * MINUTE);
-
-    expect(rig.notices().at(-1)).toMatchObject({ document_id: "doc_6", status: "SENT" });
-  });
-
-  it("reaches a new notice behind resends to typed addresses that did not leave", async () => {
-    const rig = buildRig();
-    rig.provider.fail(notSent());
-    await owe(rig, 5);
-    rig.database.exec("DELETE FROM email_deliveries; UPDATE dte_documents SET donor_email = NULL;");
     for (let index = 1; index <= 5; index += 1) {
-      await rig.resend(`${index}1111111-1111-4111-8111-111111111111`, `doc_${index}`, "typed@example.org");
+      expect(await rig.resend(`${index}1111111-1111-4111-8111-111111111111`, `doc_${index}`, "typed@example.org")).toMatchObject({ status: 502 });
     }
     await owe(rig, 6, 6);
     rig.provider.fail(undefined);
