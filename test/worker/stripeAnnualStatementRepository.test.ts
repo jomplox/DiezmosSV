@@ -19,7 +19,7 @@ interface ExpectedStatement {
   key: string;
   name: string;
   email: string | null;
-  gifts: Array<{ id: string; settledAt: string; gross: number; refunded: number; net: number }>;
+  gifts: Array<{ id: string; settledAt: string; giftType: "TITHE" | "OFFERING"; gross: number; refunded: number; net: number }>;
 }
 
 // What seedPopulation's donors are owed for 2025. Preview, search, dossier read and
@@ -30,29 +30,29 @@ const STATEMENTS: ExpectedStatement[] = [
     name: "Mismo Nombre",
     email: "ana@example.org",
     gifts: [
-      { id: "first_instant", settledAt: "2025-01-01T05:00:00.000Z", gross: 40_000, refunded: 0, net: 40_000 },
-      { id: "partly_refunded", settledAt: "2025-03-01T12:00:00.000Z", gross: 20_000, refunded: 3_000, net: 17_000 },
-      { id: "refunded", settledAt: "2025-07-01T12:00:00.000Z", gross: 30_000, refunded: 30_000, net: 0 },
-      { id: "last_instant", settledAt: "2026-01-01T04:59:59.999Z", gross: 10_000, refunded: 0, net: 10_000 }
+      { id: "first_instant", settledAt: "2025-01-01T05:00:00.000Z", giftType: "TITHE", gross: 40_000, refunded: 0, net: 40_000 },
+      { id: "partly_refunded", settledAt: "2025-03-01T12:00:00.000Z", giftType: "OFFERING", gross: 20_000, refunded: 3_000, net: 17_000 },
+      { id: "refunded", settledAt: "2025-07-01T12:00:00.000Z", giftType: "TITHE", gross: 30_000, refunded: 30_000, net: 0 },
+      { id: "last_instant", settledAt: "2026-01-01T04:59:59.999Z", giftType: "TITHE", gross: 10_000, refunded: 0, net: 10_000 }
     ]
   },
   {
     key: "ana2@example.org",
     name: "Mismo Nombre",
     email: "ana2@example.org",
-    gifts: [{ id: "other_donor", settledAt: "2025-06-01T12:00:00.000Z", gross: 1_000, refunded: 0, net: 1_000 }]
+    gifts: [{ id: "other_donor", settledAt: "2025-06-01T12:00:00.000Z", giftType: "TITHE", gross: 1_000, refunded: 0, net: 1_000 }]
   },
   {
     key: "gift:no_email",
     name: "Mismo Nombre",
     email: null,
-    gifts: [{ id: "no_email", settledAt: "2025-06-01T12:00:00.000Z", gross: 1_000, refunded: 0, net: 1_000 }]
+    gifts: [{ id: "no_email", settledAt: "2025-06-01T12:00:00.000Z", giftType: "TITHE", gross: 1_000, refunded: 0, net: 1_000 }]
   },
   {
     key: "gift:blank_email",
     name: "Mismo Nombre",
     email: null,
-    gifts: [{ id: "blank_email", settledAt: "2025-06-01T12:00:00.000Z", gross: 1_000, refunded: 0, net: 1_000 }]
+    gifts: [{ id: "blank_email", settledAt: "2025-06-01T12:00:00.000Z", giftType: "TITHE", gross: 1_000, refunded: 0, net: 1_000 }]
   }
 ];
 
@@ -92,6 +92,7 @@ describe("Stripe annual statement repository", () => {
       expect(rows.map((row) => ({
         id: row.id,
         settledAt: row.settled_at,
+        giftType: row.gift_type,
         gross: row.amount_cents,
         refunded: row.refunded_amount_cents,
         net: row.net_amount_cents
@@ -758,7 +759,7 @@ function repositorySnapshotJson(giftId: string): string {
     key: "ana@example.org",
     name: "Ana",
     email: "ana@example.org",
-    gifts: [{ id: giftId, settledAt: "2025-06-01T12:00:00.000Z", gross: 1_000, refunded: 0, net: 1_000 }]
+    gifts: [{ id: giftId, settledAt: "2025-06-01T12:00:00.000Z", giftType: "TITHE", gross: 1_000, refunded: 0, net: 1_000 }]
   });
 }
 
@@ -780,7 +781,7 @@ function statementSnapshotJson(statement: ExpectedStatement): string {
     items: statement.gifts.map((gift) => ({
       sourceId: `pi_${gift.id}`,
       settledAt: gift.settledAt,
-      giftType: "TITHE",
+      giftType: gift.giftType,
       frequency: "ONCE",
       grossAmountCents: gift.gross,
       refundedAmountCents: gift.refunded,
@@ -823,13 +824,14 @@ function ignoringCheckConstraints(database: ReturnType<typeof migratedDatabase>,
 // The gifts of STATEMENTS plus one gift for each way of falling outside the population.
 // Every outsider belongs to the first donor by email, so letting one in changes that
 // donor's statement, and has a negative net, so letting one in also trips the net check.
+// The first donor gave under another name after the first gift, which is the one that names them.
 function seedPopulation(database: ReturnType<typeof migratedDatabase>): void {
   const donorName = " Mismo Nombre ";
   const ana = { donorEmail: "ana@example.org", donorName };
   seedGift(database, { ...ana, id: "first_instant", donorEmail: " Ana@Example.ORG ", amountCents: 40_000, settledAt: "2025-01-01T05:00:00.000Z" });
-  seedGift(database, { ...ana, id: "partly_refunded", amountCents: 20_000, refundedAmountCents: 3_000, status: "PARTIALLY_REFUNDED", settledAt: "2025-03-01T12:00:00.000Z" });
-  seedGift(database, { ...ana, id: "refunded", amountCents: 30_000, refundedAmountCents: 30_000, status: "REFUNDED", settledAt: "2025-07-01T12:00:00.000Z" });
-  seedGift(database, { ...ana, id: "last_instant", amountCents: 10_000, settledAt: "2026-01-01T04:59:59.999Z" });
+  seedGift(database, { ...ana, id: "partly_refunded", donorName: "Nombre Posterior", giftType: "OFFERING", amountCents: 20_000, refundedAmountCents: 3_000, status: "PARTIALLY_REFUNDED", settledAt: "2025-03-01T12:00:00.000Z" });
+  seedGift(database, { ...ana, id: "refunded", donorName: "Nombre Posterior", amountCents: 30_000, refundedAmountCents: 30_000, status: "REFUNDED", settledAt: "2025-07-01T12:00:00.000Z" });
+  seedGift(database, { ...ana, id: "last_instant", donorName: "Nombre Posterior", amountCents: 10_000, settledAt: "2026-01-01T04:59:59.999Z" });
   seedGift(database, { id: "other_donor", donorEmail: "ana2@example.org", donorName, settledAt: "2025-06-01T12:00:00.000Z" });
   seedGift(database, { id: "no_email", donorEmail: null, donorName, settledAt: "2025-06-01T12:00:00.000Z" });
   seedGift(database, { id: "blank_email", donorEmail: "  ", donorName, settledAt: "2025-06-01T12:00:00.000Z" });
@@ -923,6 +925,7 @@ function seedGift(
     donorEmail: string | null;
     donorName?: string;
     livemode?: boolean;
+    giftType?: "TITHE" | "OFFERING";
     amountCents?: number;
     refundedAmountCents?: number;
     status?: "PAID" | "PARTIALLY_REFUNDED" | "REFUNDED" | "DISPUTED";
@@ -934,19 +937,20 @@ function seedGift(
     `INSERT INTO stripe_checkout_sessions (
        id, request_id, request_fingerprint, frequency, gift_type, amount_cents,
        livemode, status, payment_status
-     ) VALUES (?, ?, ?, 'ONCE', 'TITHE', ?, ?, 'COMPLETE', 'PAID')`
-  ).run(checkoutId, `request_${input.id}`, `fingerprint_${input.id}`, input.amountCents ?? 1_000, input.livemode ? 1 : 0);
+     ) VALUES (?, ?, ?, 'ONCE', ?, ?, ?, 'COMPLETE', 'PAID')`
+  ).run(checkoutId, `request_${input.id}`, `fingerprint_${input.id}`, input.giftType ?? "TITHE", input.amountCents ?? 1_000, input.livemode ? 1 : 0);
   database.prepare(
     `INSERT INTO stripe_gifts (
        id, source_type, source_id, checkout_id, stripe_payment_intent_id,
        frequency, gift_type, amount_cents, donor_name, donor_email, settled_at,
        status, refunded_amount_cents
-     ) VALUES (?, 'PAYMENT_INTENT', ?, ?, ?, 'ONCE', 'TITHE', ?, ?, ?, ?, ?, ?)`
+     ) VALUES (?, 'PAYMENT_INTENT', ?, ?, ?, 'ONCE', ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     input.id,
     `pi_${input.id}`,
     checkoutId,
     `pi_${input.id}`,
+    input.giftType ?? "TITHE",
     input.amountCents ?? 1_000,
     input.donorName ?? "Donante",
     input.donorEmail,
