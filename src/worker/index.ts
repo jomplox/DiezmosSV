@@ -128,7 +128,6 @@ import {
   findCatalogOption,
   getCat013Municipalities
 } from "../shared/catalogs";
-import { stripeUsConfiguredLegalNameForDisplay } from "../shared/stripeUsConfiguration";
 import { aggregateDonorContacts, buildContactsCsv, resolveContactColumns, contactsCsvFilename } from "./services/contacts";
 import { buildDonorExplorerCsv, donorExplorerCsvFilename } from "./services/donorExport";
 import { buildF960Csv, buildF960Selection, buildF960Xlsx, XLSX_MIME, type F960Selection } from "./services/f960";
@@ -3859,14 +3858,17 @@ async function handleTestDte(ctx: ApiRouteContext): Promise<Response> {
       }, { status: 409 });
     }
   }
-  let document: Record<string, unknown>;
-  try {
-    const sequence = await ctx.repo.nextControlSequence(environment, config.controlPrefix);
-    document = buildDirectCdeDocument({ ...input, ...donorFields }, config, {
+  const buildWithSequence = (sequence: number) =>
+    buildDirectCdeDocument({ ...input, ...donorFields }, config, {
       sequence,
       environment,
       payment: payment.value ?? undefined
     });
+  let document: Record<string, unknown>;
+  try {
+    // Trial build: data that cannot become a CDE must fail before a control number is taken.
+    buildWithSequence(1);
+    document = buildWithSequence(await ctx.repo.nextControlSequence(environment, config.controlPrefix));
   } catch (error) {
     return jsonResponse({ error: "invalid_test_payload", message: error instanceof Error ? error.message : String(error) }, { status: 400 });
   }
@@ -4894,7 +4896,7 @@ async function handleStripeSettings(ctx: ApiRouteContext): Promise<Response> {
         credentials: status.groups.stripe,
         operational: status.stripeOperational,
         configuration: {
-          legalName: stripeUsConfiguredLegalNameForDisplay(ctx.env.STRIPE_US_LEGAL_NAME),
+          legalName: ctx.env.STRIPE_US_LEGAL_NAME?.trim() ?? "",
           ein: ctx.env.STRIPE_US_EIN?.trim() ?? "",
           timeZone: ctx.env.STRIPE_US_TIME_ZONE?.trim() ?? "",
           organizationPhone: ctx.env.STRIPE_US_PHONE?.trim() ?? "",
@@ -4912,12 +4914,7 @@ async function handleStripeSettings(ctx: ApiRouteContext): Promise<Response> {
     malformed: "throw"
   })) as StripeCredentialUpdateInput;
   try {
-    const configuredLegalName = ctx.env.STRIPE_US_LEGAL_NAME;
-    const submittedLegalName = input.legalName?.trim();
-    const credentialInput = submittedLegalName === stripeUsConfiguredLegalNameForDisplay(configuredLegalName)
-      ? { ...input, legalName: configuredLegalName }
-      : input;
-    const patch = buildStripeCredentialSecretPatch(credentialInput, ctx.env);
+    const patch = buildStripeCredentialSecretPatch(input, ctx.env);
     if (Object.keys(patch).length === 0) {
       return jsonResponse({ error: "no_stripe_credentials_supplied" }, { status: 400 });
     }
@@ -5993,6 +5990,12 @@ async function handleDocumentRoute(
     }
     if (document.status !== "ACCEPTED" || !document.sello_recibido || !document.accepted_at) {
       return jsonResponse({ error: "document_not_accepted" }, { status: 409 });
+    }
+    if (!document.post_accept_finalized_at) {
+      return jsonResponse(
+        { error: "document_finalization_pending", message: "El comprobante aceptado aún está completando su registro y envío definitivo." },
+        { status: 409 }
+      );
     }
     const deadline = cdeInvalidationDeadline(document.accepted_at);
     if (!isWithinDeadline(deadline)) {

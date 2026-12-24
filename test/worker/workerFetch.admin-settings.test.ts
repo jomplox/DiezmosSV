@@ -4,6 +4,8 @@ import {
   env,
   InMemoryD1
 } from "./support/inMemoryD1";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { sha256Hex, utf8Bytes } from "../../src/worker/utils/encoding";
 import { DEFAULT_EMAIL_TEMPLATES } from "../../src/worker/services/emailTemplates";
@@ -167,24 +169,24 @@ describe("credential administration", () => {
 });
 
 describe("Stripe owner settings", () => {
-  it("trims but does not alias a whitespace-padded FMCE-like binding or rewrite it on round-trip", async () => {
+  it("trims a whitespace-padded legal name and does not rewrite it on an unchanged save", async () => {
     const db = new InMemoryD1();
     db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    const rawLegalName = "  FRIENDS OF MISION CRISTIANA ELIM  ";
+    const rawLegalName = "  FRIENDS OF MISION EJEMPLO NORTE  ";
     const configuredEnv = env(db, {
       APP_ENV: "staging",
       CLOUDFLARE_ACCOUNT_ID: "account",
       CLOUDFLARE_API_TOKEN: "writer-token",
       CLOUDFLARE_SCRIPT_NAME: "worker",
       STRIPE_US_LEGAL_NAME: rawLegalName,
-      STRIPE_US_EIN: "82-0889012",
+      STRIPE_US_EIN: "98-7654321",
       STRIPE_US_TIME_ZONE: "America/New_York",
-      STRIPE_US_PHONE: "+1 (786) 505-8446",
-      STRIPE_US_WEBSITE: "https://www.elim.click",
-      STRIPE_US_MAILING_ADDRESS: "2885 Sanford Ave SW, PMB 41357\nGrandville, MI 49418, USA",
-      STRIPE_US_SIGNER_NAME: "Mathieu Guély",
+      STRIPE_US_PHONE: "+1 (555) 010-0100",
+      STRIPE_US_WEBSITE: "https://www.example.org",
+      STRIPE_US_MAILING_ADDRESS: "100 Example Ave SW, PMB 10000\nExample City, NY 10001, USA",
+      STRIPE_US_SIGNER_NAME: "María Ejemplo",
       STRIPE_US_SIGNER_TITLE: "Treasurer"
     });
     try {
@@ -198,7 +200,7 @@ describe("Stripe owner settings", () => {
       const body = await read.json() as {
         stripe: { configuration: Record<string, string> };
       };
-      expect(body.stripe.configuration.legalName).toBe("FRIENDS OF MISION CRISTIANA ELIM");
+      expect(body.stripe.configuration.legalName).toBe("FRIENDS OF MISION EJEMPLO NORTE");
 
       const unchangedSave = await worker.fetch(
         new Request("https://example.org/api/settings/stripe", {
@@ -219,52 +221,68 @@ describe("Stripe owner settings", () => {
     }
   });
 
-  it("displays the live-shaped FMCE legal name without rewriting the stored secret on an unchanged save", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
-    const fetchMock = vi.fn();
+  it("shows the stored legal name as written and saves a new spelling of it", async () => {
+    const database = migratedDatabase();
+    database.prepare(
+      `INSERT INTO users (id, email, name, role, password_hash, password_salt)
+       VALUES ('user_owner', 'owner@example.org', 'Owner', 'OWNER', 'hash', 'salt')`
+    ).run();
+    database.prepare(
+      `INSERT INTO sessions (id, user_id, token_hash, expires_at)
+       VALUES ('session_owner', 'user_owner', ?, '2030-01-01T00:00:00.000Z')`
+    ).run(await sha256Hex(utf8Bytes("test-token")));
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ success: true }), {
+      headers: { "Content-Type": "application/json" }
+    }));
     vi.stubGlobal("fetch", fetchMock);
-    const configuredEnv = env(db, {
-      APP_ENV: "staging",
-      CLOUDFLARE_ACCOUNT_ID: "account",
-      CLOUDFLARE_API_TOKEN: "writer-token",
-      CLOUDFLARE_SCRIPT_NAME: "worker",
-      STRIPE_US_LEGAL_NAME: "FRIENDS OF MISION CRISTIANA ELIM",
-      STRIPE_US_EIN: "82-0889012",
-      STRIPE_US_TIME_ZONE: "America/New_York",
-      STRIPE_US_PHONE: "+1 (786) 505-8446",
-      STRIPE_US_WEBSITE: "https://www.elim.click",
-      STRIPE_US_MAILING_ADDRESS: "2885 Sanford Ave SW, PMB 41357\nGrandville, MI 49418, USA",
-      STRIPE_US_SIGNER_NAME: "Mathieu Guély",
-      STRIPE_US_SIGNER_TITLE: "Treasurer"
-    });
-    try {
-      const read = await worker.fetch(
+    const configuredEnv = {
+      ...env(new InMemoryD1(), {
+        APP_ENV: "staging",
+        CLOUDFLARE_ACCOUNT_ID: "account",
+        CLOUDFLARE_API_TOKEN: "writer-token",
+        CLOUDFLARE_SCRIPT_NAME: "worker",
+        STRIPE_US_LEGAL_NAME: "FRIENDS OF MISION EJEMPLO NORTE",
+        STRIPE_US_EIN: "98-7654321"
+      }),
+      DB: sqliteD1(database)
+    };
+    const read = async () => {
+      const response = await worker.fetch(
         new Request("https://example.org/api/settings/stripe", {
           headers: { Authorization: "Bearer test-token" }
         }),
         configuredEnv
       );
-      expect(read.status).toBe(200);
-      const body = await read.json() as {
-        stripe: { configuration: Record<string, string> };
-      };
-      expect(body.stripe.configuration.legalName).toBe("Friends of Misión Cristiana Elim");
-
-      const unchangedSave = await worker.fetch(
-        new Request("https://example.org/api/settings/stripe", {
-          method: "POST",
-          headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
-          body: JSON.stringify(body.stripe.configuration)
-        }),
-        configuredEnv
-      );
-      expect(unchangedSave.status).toBe(400);
-      await expect(unchangedSave.json()).resolves.toMatchObject({
-        error: "no_stripe_credentials_supplied"
+      const body = await response.json() as { stripe: { configuration: Record<string, string> } };
+      return body.stripe.configuration;
+    };
+    const save = (configuration: Record<string, string>) => worker.fetch(
+      new Request("https://example.org/api/settings/stripe", {
+        method: "POST",
+        headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
+        body: JSON.stringify(configuration)
+      }),
+      configuredEnv
+    );
+    try {
+      const shown = await read();
+      expect(shown.legalName).toBe("FRIENDS OF MISION EJEMPLO NORTE");
+      const saved = await save({ ...shown, legalName: "Friends of Misión Ejemplo Norte" });
+      expect(saved.status).toBe(200);
+      await expect(saved.json()).resolves.toMatchObject({ updated: ["STRIPE_US_LEGAL_NAME"], deleted: [] });
+      expect(JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body)).secrets).toEqual({
+        STRIPE_US_LEGAL_NAME: {
+          type: "secret_text",
+          name: "STRIPE_US_LEGAL_NAME",
+          text: "Friends of Misión Ejemplo Norte"
+        }
       });
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(configuredEnv.STRIPE_US_LEGAL_NAME).toBe("FRIENDS OF MISION CRISTIANA ELIM");
+
+      configuredEnv.STRIPE_US_LEGAL_NAME = "Friends of Misión Ejemplo Norte";
+      const reread = await read();
+      expect(reread.legalName).toBe("Friends of Misión Ejemplo Norte");
+      expect((await save(reread)).status).toBe(400);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
     }

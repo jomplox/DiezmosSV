@@ -4,16 +4,18 @@ import {
   buildContactsCsv,
   contactsCsvFilename,
   CONTACT_CSV_HEADERS,
-  resolveContactColumns,
-  type ContactSourceRow
+  resolveContactColumns
 } from "../../src/worker/services/contacts";
 import { Repository } from "../../src/worker/storage/repository";
+import type { DonationGiftType } from "../../src/worker/types";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { seedCde, seedDonationIntent } from "./support/seed";
+import { sqliteD1 } from "./support/sqliteD1";
 
 describe("aggregateDonorContacts", () => {
   it("groups Wompi-lane donations per donor by lowercased email, sums dollars, counts docs, and enriches from the most recent intent", async () => {
-    const db = new FakeContactsDb([
-      row({
-        id: "d1",
+    const db = await donationsD1([
+      {
         donorEmail: "Ana@Example.org",
         donorName: "Ana",
         amountCents: 2500,
@@ -24,9 +26,8 @@ describe("aggregateDonorContacts", () => {
         donorPais: null,
         giftType: "DIEZMO",
         intentCreatedAt: "2026-02-01T18:00:00.000Z"
-      }),
-      row({
-        id: "d2",
+      },
+      {
         donorEmail: "ana@example.org",
         donorName: "Ana Lopez",
         amountCents: 7501,
@@ -37,10 +38,10 @@ describe("aggregateDonorContacts", () => {
         donorPais: null,
         giftType: "DIEZMO",
         intentCreatedAt: "2026-05-10T18:00:00.000Z"
-      })
+      }
     ]);
 
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01");
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
 
     expect(contacts).toHaveLength(1);
     const ana = contacts[0];
@@ -60,18 +61,17 @@ describe("aggregateDonorContacts", () => {
   });
 
   it("falls back to donor_name identity when email is missing, blanks enrichment without an intent", async () => {
-    const db = new FakeContactsDb([
-      row({
-        id: "n1",
+    const db = await donationsD1([
+      {
         donorEmail: null,
         donorName: "Sin Correo",
         amountCents: 500,
         issuedAt: "2026-03-01T18:00:00.000Z",
         intentCreatedAt: null
-      })
+      }
     ]);
 
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01");
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
 
     expect(contacts).toHaveLength(1);
     expect(contacts[0].nombre).toBe("Sin Correo");
@@ -85,9 +85,8 @@ describe("aggregateDonorContacts", () => {
   });
 
   it("labels the foreign path as Extranjero with its CAT-020 country", async () => {
-    const db = new FakeContactsDb([
-      row({
-        id: "f1",
+    const db = await donationsD1([
+      {
         donorEmail: "usa@example.org",
         donorName: "US Donor",
         amountCents: 10000,
@@ -95,54 +94,72 @@ describe("aggregateDonorContacts", () => {
         direccionDepartamento: "00",
         donorPais: "US",
         intentCreatedAt: "2026-04-01T18:00:00.000Z"
-      })
+      }
     ]);
 
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01");
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
 
     expect(contacts[0].departamento).toBe("Extranjero");
     expect(contacts[0].pais).toBe("Estados Unidos");
   });
 
   it("picks tipo_preferido by majority and blanks a tie", async () => {
-    const tie = new FakeContactsDb([
-      row({ id: "t1", donorEmail: "tie@example.org", donorName: "Tie", amountCents: 100, issuedAt: "2026-01-01T18:00:00.000Z", giftType: "DIEZMO", intentCreatedAt: "2026-01-01T18:00:00.000Z" }),
-      row({ id: "t2", donorEmail: "tie@example.org", donorName: "Tie", amountCents: 100, issuedAt: "2026-01-02T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2026-01-02T18:00:00.000Z" })
+    const tie = await donationsD1([
+      { donorEmail: "tie@example.org", donorName: "Tie", amountCents: 100, issuedAt: "2026-01-01T18:00:00.000Z", giftType: "DIEZMO", intentCreatedAt: "2026-01-01T18:00:00.000Z" },
+      { donorEmail: "tie@example.org", donorName: "Tie", amountCents: 100, issuedAt: "2026-01-02T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2026-01-02T18:00:00.000Z" }
     ]);
-    const majority = new FakeContactsDb([
-      row({ id: "m1", donorEmail: "maj@example.org", donorName: "Maj", amountCents: 100, issuedAt: "2026-01-01T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2026-01-01T18:00:00.000Z" }),
-      row({ id: "m2", donorEmail: "maj@example.org", donorName: "Maj", amountCents: 100, issuedAt: "2026-01-02T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2026-01-02T18:00:00.000Z" }),
-      row({ id: "m3", donorEmail: "maj@example.org", donorName: "Maj", amountCents: 100, issuedAt: "2026-01-03T18:00:00.000Z", giftType: "DIEZMO", intentCreatedAt: "2026-01-03T18:00:00.000Z" })
+    const majority = await donationsD1([
+      { donorEmail: "maj@example.org", donorName: "Maj", amountCents: 100, issuedAt: "2026-01-01T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2026-01-01T18:00:00.000Z" },
+      { donorEmail: "maj@example.org", donorName: "Maj", amountCents: 100, issuedAt: "2026-01-02T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2026-01-02T18:00:00.000Z" },
+      { donorEmail: "maj@example.org", donorName: "Maj", amountCents: 100, issuedAt: "2026-01-03T18:00:00.000Z", giftType: "DIEZMO", intentCreatedAt: "2026-01-03T18:00:00.000Z" }
     ]);
 
-    const tieContacts = await aggregateDonorContacts(new Repository(tie as unknown as D1Database), "01");
-    const majorityContacts = await aggregateDonorContacts(new Repository(majority as unknown as D1Database), "01");
+    const tieContacts = await aggregateDonorContacts(new Repository(tie), "01");
+    const majorityContacts = await aggregateDonorContacts(new Repository(majority), "01");
 
     expect(tieContacts[0].tipoPreferido).toBe("");
     expect(majorityContacts[0].tipoPreferido).toBe("Ofrenda");
   });
 
   it("sorts contacts by nombre", async () => {
-    const db = new FakeContactsDb([
-      row({ id: "z", donorEmail: "z@example.org", donorName: "Zoe", amountCents: 100, issuedAt: "2026-01-01T18:00:00.000Z", intentCreatedAt: "2026-01-01T18:00:00.000Z" }),
-      row({ id: "a", donorEmail: "a@example.org", donorName: "Abel", amountCents: 100, issuedAt: "2026-01-01T18:00:00.000Z", intentCreatedAt: "2026-01-01T18:00:00.000Z" })
+    const db = await donationsD1([
+      { donorEmail: "z@example.org", donorName: "Zoe", amountCents: 100, issuedAt: "2026-01-01T18:00:00.000Z", intentCreatedAt: "2026-01-01T18:00:00.000Z" },
+      { donorEmail: "a@example.org", donorName: "Abel", amountCents: 100, issuedAt: "2026-01-01T18:00:00.000Z", intentCreatedAt: "2026-01-01T18:00:00.000Z" }
     ]);
 
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01");
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
 
     expect(contacts.map((contact) => contact.nombre)).toEqual(["Abel", "Zoe"]);
   });
 
+  it("counts only accepted CDEs of the ambiente that came from a Wompi payment", async () => {
+    const db = sqliteD1(migratedDatabase());
+    await seedCde(db, { status: "ACCEPTED", environment: "01", donorName: "Ana" });
+    await seedCde(db, { status: "ACCEPTED", environment: "00", donorName: "Pruebas", donorEmail: "a@example.org" });
+    await seedCde(db, { status: "REJECTED", environment: "01", donorName: "Rechazada", donorEmail: "b@example.org" });
+    await seedCde(db, {
+      status: "ACCEPTED",
+      environment: "01",
+      donorName: "Manual",
+      donorEmail: "c@example.org",
+      quickCdePayment: { providerLabel: "Wompi", reference: "paid-1", authorization: "000123" }
+    });
+
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
+
+    expect(contacts.map((contact) => contact.nombre)).toEqual(["Ana"]);
+  });
+
   it("restricts aggregates to a [startIso, endIso) issued_at window", async () => {
-    const db = new FakeContactsDb([
-      row({ id: "old", donorEmail: "ana@example.org", donorName: "Ana", amountCents: 1000, issuedAt: "2024-12-31T18:00:00.000Z", intentCreatedAt: "2024-12-31T18:00:00.000Z" }),
-      row({ id: "in1", donorEmail: "ana@example.org", donorName: "Ana", amountCents: 2500, issuedAt: "2025-03-01T18:00:00.000Z", intentCreatedAt: "2025-03-01T18:00:00.000Z" }),
-      row({ id: "in2", donorEmail: "ana@example.org", donorName: "Ana", amountCents: 2500, issuedAt: "2025-11-01T18:00:00.000Z", intentCreatedAt: "2025-11-01T18:00:00.000Z" }),
+    const db = await donationsD1([
+      { donorEmail: "ana@example.org", donorName: "Ana", amountCents: 1000, issuedAt: "2024-12-31T18:00:00.000Z", intentCreatedAt: "2024-12-31T18:00:00.000Z" },
+      { donorEmail: "ana@example.org", donorName: "Ana", amountCents: 2500, issuedAt: "2025-03-01T18:00:00.000Z", intentCreatedAt: "2025-03-01T18:00:00.000Z" },
+      { donorEmail: "ana@example.org", donorName: "Ana", amountCents: 2500, issuedAt: "2025-11-01T18:00:00.000Z", intentCreatedAt: "2025-11-01T18:00:00.000Z" },
       // Exactly at endIso: excluded by the half-open window.
-      row({ id: "edge", donorEmail: "ana@example.org", donorName: "Ana", amountCents: 9999, issuedAt: "2026-01-01T06:00:00.000Z", intentCreatedAt: "2026-01-01T06:00:00.000Z" })
+      { donorEmail: "ana@example.org", donorName: "Ana", amountCents: 9999, issuedAt: "2026-01-01T06:00:00.000Z", intentCreatedAt: "2026-01-01T06:00:00.000Z" }
     ]);
 
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01", {
+    const contacts = await aggregateDonorContacts(new Repository(db), "01", {
       window: { startIso: "2025-01-01T06:00:00.000Z", endIso: "2026-01-01T06:00:00.000Z" }
     });
 
@@ -155,15 +172,15 @@ describe("aggregateDonorContacts", () => {
   });
 
   it("counts only donations of the requested giftType and drops donors with none", async () => {
-    const db = new FakeContactsDb([
+    const db = await donationsD1([
       // Ana: one DIEZMO + one OFRENDA.
-      row({ id: "a1", donorEmail: "ana@example.org", donorName: "Ana", amountCents: 3000, issuedAt: "2025-02-01T18:00:00.000Z", giftType: "DIEZMO", intentCreatedAt: "2025-02-01T18:00:00.000Z" }),
-      row({ id: "a2", donorEmail: "ana@example.org", donorName: "Ana", amountCents: 1000, issuedAt: "2025-03-01T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2025-03-01T18:00:00.000Z" }),
+      { donorEmail: "ana@example.org", donorName: "Ana", amountCents: 3000, issuedAt: "2025-02-01T18:00:00.000Z", giftType: "DIEZMO", intentCreatedAt: "2025-02-01T18:00:00.000Z" },
+      { donorEmail: "ana@example.org", donorName: "Ana", amountCents: 1000, issuedAt: "2025-03-01T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2025-03-01T18:00:00.000Z" },
       // Beto: only OFRENDA — must disappear entirely under a DIEZMO filter.
-      row({ id: "b1", donorEmail: "beto@example.org", donorName: "Beto", amountCents: 5000, issuedAt: "2025-04-01T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2025-04-01T18:00:00.000Z" })
+      { donorEmail: "beto@example.org", donorName: "Beto", amountCents: 5000, issuedAt: "2025-04-01T18:00:00.000Z", giftType: "OFRENDA", intentCreatedAt: "2025-04-01T18:00:00.000Z" }
     ]);
 
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01", { giftType: "DIEZMO" });
+    const contacts = await aggregateDonorContacts(new Repository(db), "01", { giftType: "DIEZMO" });
 
     expect(contacts).toHaveLength(1);
     expect(contacts[0].nombre).toBe("Ana");
@@ -196,9 +213,8 @@ describe("resolveContactColumns", () => {
 
 describe("buildContactsCsv", () => {
   it("prefixes a UTF-8 BOM, emits the Spanish headers, uses CRLF, and escapes fields", async () => {
-    const db = new FakeContactsDb([
-      row({
-        id: "d1",
+    const db = await donationsD1([
+      {
         donorEmail: "quote@example.org",
         donorName: 'Ana "La" Vega',
         amountCents: 12345,
@@ -208,9 +224,9 @@ describe("buildContactsCsv", () => {
         direccionDepartamento: "06",
         giftType: "DIEZMO",
         intentCreatedAt: "2026-02-01T18:00:00.000Z"
-      })
+      }
     ]);
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01");
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
 
     const csv = buildContactsCsv(contacts);
 
@@ -224,9 +240,8 @@ describe("buildContactsCsv", () => {
   });
 
   it("neutralizes spreadsheet formulas in donor-controlled fields, leaving benign values bare", async () => {
-    const db = new FakeContactsDb([
-      row({
-        id: "d1",
+    const db = await donationsD1([
+      {
         donorEmail: "donor@example.org",
         donorName: '=HYPERLINK("http://evil.example",A1)',
         amountCents: 5000,
@@ -234,9 +249,9 @@ describe("buildContactsCsv", () => {
         donorPhone: "70000001",
         giftType: "DIEZMO",
         intentCreatedAt: "2026-02-01T18:00:00.000Z"
-      })
+      }
     ]);
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01");
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
 
     const csv = buildContactsCsv(contacts);
 
@@ -259,9 +274,8 @@ describe("buildContactsCsv", () => {
   });
 
   it("emits only the selected columns in header order when given a subset", async () => {
-    const db = new FakeContactsDb([
-      row({
-        id: "d1",
+    const db = await donationsD1([
+      {
         donorEmail: "ana@example.org",
         donorName: "Ana",
         amountCents: 5000,
@@ -269,9 +283,9 @@ describe("buildContactsCsv", () => {
         donorPhone: "70000001",
         giftType: "DIEZMO",
         intentCreatedAt: "2026-02-01T18:00:00.000Z"
-      })
+      }
     ]);
-    const contacts = await aggregateDonorContacts(new Repository(db as unknown as D1Database), "01");
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
 
     const csv = buildContactsCsv(contacts, ["nombre", "correo", "total_donado_usd"]);
     const [header, firstRow] = csv.slice(1).split("\r\n");
@@ -280,71 +294,27 @@ describe("buildContactsCsv", () => {
   });
 });
 
-function row(overrides: Partial<ContactSourceRow> & Pick<ContactSourceRow, "id" | "issuedAt" | "amountCents">): ContactSourceRow {
-  return {
-    donorEmail: null,
-    donorName: null,
-    donorPhone: null,
-    direccionComplemento: null,
-    direccionDepartamento: null,
-    donorPais: null,
-    giftType: null,
-    intentCreatedAt: null,
-    ...overrides
-  };
+interface SeededDonation {
+  donorEmail: string | null;
+  donorName: string;
+  amountCents: number;
+  issuedAt: string;
+  // Null leaves the CDE without a correlated intent.
+  intentCreatedAt: string | null;
+  donorPhone?: string;
+  direccionComplemento?: string;
+  direccionDepartamento?: string;
+  donorPais?: string | null;
+  giftType?: DonationGiftType;
 }
 
-// Minimal D1 fake that only answers the keyset-paged Wompi-lane contacts query,
-// returning the raw snake_case join columns the repository maps.
-class FakeContactsDb {
-  constructor(private readonly rows: ContactSourceRow[]) {}
-
-  prepare(sql: string) {
-    const rows = this.rows;
-    let args: unknown[] = [];
-    return {
-      bind(...bound: unknown[]) {
-        args = bound;
-        return this;
-      },
-      async all<T>(): Promise<{ results: T[] }> {
-        if (!sql.includes("FROM dte_documents") || !sql.includes("LEFT JOIN donation_intents")) {
-          return { results: [] };
-        }
-        let filtered = [...rows];
-        // args: [environment, startIso, (endIso if windowed), (cursor issued, cursor id if cursor), limit].
-        // The service always binds a lower bound at args[1] ("" matches all when no window).
-        const startIso = String(args[1]);
-        filtered = filtered.filter((candidate) => candidate.issuedAt >= startIso);
-        let cursorBase = 2;
-        if (sql.includes("dte_documents.issued_at < ?")) {
-          const endIso = String(args[2]);
-          filtered = filtered.filter((candidate) => candidate.issuedAt < endIso);
-          cursorBase = 3;
-        }
-        if (sql.includes("(dte_documents.issued_at, dte_documents.id) > (?, ?)")) {
-          const [afterIssued, afterId] = [String(args[cursorBase]), String(args[cursorBase + 1])];
-          filtered = filtered.filter(
-            (candidate) => candidate.issuedAt > afterIssued || (candidate.issuedAt === afterIssued && candidate.id > afterId)
-          );
-        }
-        filtered.sort((left, right) => left.issuedAt.localeCompare(right.issuedAt) || left.id.localeCompare(right.id));
-        const limit = Number(args.at(-1) ?? 500);
-        const mapped = filtered.slice(0, limit).map((candidate) => ({
-          id: candidate.id,
-          donor_email: candidate.donorEmail,
-          donor_name: candidate.donorName,
-          amount_cents: candidate.amountCents,
-          issued_at: candidate.issuedAt,
-          intent_donor_phone: candidate.donorPhone,
-          intent_direccion_complemento: candidate.direccionComplemento,
-          intent_direccion_departamento: candidate.direccionDepartamento,
-          intent_donor_pais: candidate.donorPais,
-          intent_gift_type: candidate.giftType,
-          intent_created_at: candidate.intentCreatedAt
-        }));
-        return { results: mapped as T[] };
-      }
-    };
+async function donationsD1(donations: SeededDonation[]): Promise<D1Database> {
+  const db = sqliteD1(migratedDatabase());
+  for (const { donorEmail, donorName, amountCents, issuedAt, intentCreatedAt, ...intent } of donations) {
+    const { id } = await seedCde(db, { status: "ACCEPTED", environment: "01", donorEmail, donorName, amountCents, issuedAt });
+    if (intentCreatedAt) {
+      await seedDonationIntent(db, { ...intent, amountCents, documentId: id, createdAt: intentCreatedAt });
+    }
   }
+  return db;
 }

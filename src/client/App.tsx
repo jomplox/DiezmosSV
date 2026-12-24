@@ -61,12 +61,10 @@ import {
   type StripeOrganizationConfiguration,
   type StripeOrganizationPendingWrite
 } from "./credentialSettings";
-import { AnalyticsView } from "./analyticsView";
-import { analyticsRangePresets, type AnalyticsRangePreset, type AttentionCounts, type GiftTypeFilter } from "./analytics";
+import { AnalyticsSection } from "./analyticsSection";
 import { DonorsView } from "./donorsView";
 import type { DonorExplorerPage } from "./donors";
 import { DonationsView } from "./donationsView";
-import type { AnalyticsResponse } from "./types";
 import { auditActionLabel, auditActorLabel, auditLocationLabel, auditProtocolLabel, AUDIT_CONTEXT_LABELS, auditSummaryLabel, catalogOptionLabel, documentDisplayStatus, entityLabel, environmentLabel, parseAuditContext, roleLabel, statusLabel, userFacingErrorMessage } from "./displayText";
 import {
   FiscalCorrectionDialog,
@@ -141,7 +139,7 @@ export type FiscalCorrectionTarget =
   | { kind: "WOMPI_EVENT"; id: string }
   | { kind: "DTE_DOCUMENT"; id: string };
 
-const DOCUMENT_PAGE_SIZE = 50;
+export const DOCUMENT_PAGE_SIZE = 50;
 const DOCUMENT_SEARCH_DEBOUNCE_MS = 300;
 const TOAST_DISMISS_MS = 6000;
 
@@ -515,19 +513,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
   const [credentialInput, setCredentialInput] = useState<CredentialFormInput>(emptyCredentialInput("test"));
   const [branding, setBranding] = useState<Branding>({ ...CLIENT_BRANDING_DEFAULTS, logoVersion: null, donorLogoVersion: null });
   const [brandingReady, setBrandingReady] = useState(false);
-  // Analítica (carril Wompi): the view defaults its ambiente selector to the ACTIVE
-  // emission environment, loaded lazily the first time the view is opened. Presets are
-  // computed against `now` so "Este mes" tracks the calendar; the custom range seeds
-  // from the "Personalizado" preset (last 90 days).
-  const analyticsPresets = useMemo(() => analyticsRangePresets(now), [now]);
-  const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
-  const [analyticsLoading, setAnalyticsLoading] = useState(false);
-  const [analyticsEnvironment, setAnalyticsEnvironment] = useState<"00" | "01" | null>(null);
-  const [analyticsAttention, setAnalyticsAttention] = useState<AttentionCounts | null>(null);
-  const [analyticsPresetId, setAnalyticsPresetId] = useState<AnalyticsRangePreset["id"]>("trimestre");
-  const [analyticsFrom, setAnalyticsFrom] = useState(() => analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!.from);
-  const [analyticsTo, setAnalyticsTo] = useState(() => analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!.to);
-  const [analyticsGiftFilter, setAnalyticsGiftFilter] = useState<GiftTypeFilter>("todos");
 
   const selected = useMemo(() => documents.find((document) => document.id === selectedId) ?? documents[0], [documents, selectedId]);
   const selectedUser = useMemo(() => users.find((candidate) => candidate.id === selectedUserId) ?? null, [users, selectedUserId]);
@@ -708,16 +693,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     dispatchAutomaticRefresh(refreshKey, false);
   }, [token, status, debouncedQuery, view, exportStartDate, exportEndDate, certificateYear, debouncedCertificateSearch, settledCertificateSearchRevision, stripeStatementYear, debouncedStripeStatementSearch, settledStripeStatementSearchRevision]);
 
-  // Effective analytics range: a non-custom preset supplies its own bounds; the custom
-  // preset uses the two date inputs. Keeps the fetch effect independent of which mode.
-  const analyticsRange = useMemo(() => {
-    if (analyticsPresetId === "personalizado") {
-      return { from: analyticsFrom, to: analyticsTo };
-    }
-    const preset = analyticsPresets.find((candidate) => candidate.id === analyticsPresetId);
-    return preset ? { from: preset.from, to: preset.to } : { from: analyticsFrom, to: analyticsTo };
-  }, [analyticsPresetId, analyticsPresets, analyticsFrom, analyticsTo]);
-
   // The header badge names the active emission environment on every view, so it loads
   // once per session. Best-effort: on failure the badge is simply not shown.
   useEffect(() => {
@@ -734,84 +709,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
       cancelled = true;
     };
   }, [token, emissionEnvironment]);
-
-  // Default the ambiente selector to the ACTIVE emission environment the first time the
-  // Analítica view is opened (loaded lazily so the rest of the app never pays for it).
-  useEffect(() => {
-    if (view !== "analytics" || !token || analyticsEnvironment) {
-      return;
-    }
-    let cancelled = false;
-    void accountApi<{ emissionEnvironment: EmissionEnvironmentState }>("/api/settings/emission-environment")
-      .then((result) => {
-        if (!cancelled) setAnalyticsEnvironment(result.emissionEnvironment.environment);
-      })
-      .catch((error) => {
-        if (!cancelled && !(error instanceof StaleAccountStateError)) setAnalyticsEnvironment("00");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [view, token, analyticsEnvironment]);
-
-  // Fetch analytics whenever the view is active and the ambiente or range changes. A
-  // stale-guard drops out-of-order responses so quick filter changes never flicker.
-  useEffect(() => {
-    if (view !== "analytics" || !token || !analyticsEnvironment) {
-      return;
-    }
-    if (analyticsRange.from > analyticsRange.to) {
-      return;
-    }
-    let cancelled = false;
-    setAnalyticsLoading(true);
-    const params = new URLSearchParams({ from: analyticsRange.from, to: analyticsRange.to, environment: analyticsEnvironment });
-    void accountApi<{ analytics: AnalyticsResponse }>(`/api/analytics?${params.toString()}`)
-      .then((result) => {
-        if (!cancelled) setAnalytics(result.analytics);
-      })
-      .catch((error) => {
-        if (!cancelled && !(error instanceof StaleAccountStateError)) {
-          setAnalytics(null);
-          handleApiFailure(error);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setAnalyticsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [view, token, analyticsEnvironment, analyticsRange.from, analyticsRange.to]);
-
-  // Operator strip in Analítica: the same two requests the Fallos view makes, so the two
-  // cannot disagree about what is pending. Re-read every time the view is opened; on
-  // failure the strip stays hidden rather than claiming that all is well.
-  useEffect(() => {
-    if (view !== "analytics" || !token) {
-      return;
-    }
-    let cancelled = false;
-    void Promise.all([
-      accountApi<DocumentListPage>(`/api/documents?attention=failures&limit=${DOCUMENT_PAGE_SIZE}`),
-      accountApi<{ failures: WompiIssuanceFailureItem[] }>("/api/wompi-events/issuance-failures")
-    ])
-      .then(([page, result]) => {
-        if (!cancelled) {
-          setAnalyticsAttention({
-            failedDocuments: page.documents.length,
-            moreFailedDocuments: page.hasMore,
-            paymentsWithoutCde: result.failures.length
-          });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setAnalyticsAttention(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [view, token]);
 
   // The document list does not carry the donor-data-verified flag (it is a per-CDE
   // indexed lookup on the server), so fetch the selected document's detail to learn it.
@@ -1324,14 +1221,6 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
     setSelectedUserId(null);
     setUserSettings(emptyUserSettings());
     setCredentialInput(emptyCredentialInput("test"));
-    setAnalytics(null);
-    setAnalyticsLoading(false);
-    setAnalyticsEnvironment(null);
-    setAnalyticsPresetId("trimestre");
-    const analyticsDefaults = analyticsRangePresets(new Date()).find((preset) => preset.id === "personalizado")!;
-    setAnalyticsFrom(analyticsDefaults.from);
-    setAnalyticsTo(analyticsDefaults.to);
-    setAnalyticsGiftFilter("todos");
   }
 
   async function loadMoreDocuments() {
@@ -3155,35 +3044,14 @@ export function App({ initialResetToken = null }: { initialResetToken?: string |
           </section>
         )}
 
-        {view === "analytics" && (
-          <AnalyticsView
-            analytics={analytics}
-            loading={analyticsLoading}
-            environment={analyticsEnvironment ?? "00"}
-            activeEnvironment={emissionEnvironment?.environment ?? null}
-            attention={analyticsAttention}
-            onOpenFailures={() => changeView("failures")}
-            presets={analyticsPresets}
-            presetId={analyticsPresetId}
-            from={analyticsRange.from}
-            to={analyticsRange.to}
-            giftFilter={analyticsGiftFilter}
-            onEnvironmentChange={setAnalyticsEnvironment}
-            onPresetChange={(presetId) => {
-              setAnalyticsPresetId(presetId);
-              // Seed the custom inputs from the chosen preset so switching to
-              // "Personalizado" starts from the last-selected bounds, not stale ones.
-              const preset = analyticsPresets.find((candidate) => candidate.id === presetId);
-              if (preset) {
-                setAnalyticsFrom(preset.from);
-                setAnalyticsTo(preset.to);
-              }
-            }}
-            onFromChange={setAnalyticsFrom}
-            onToChange={setAnalyticsTo}
-            onGiftFilterChange={setAnalyticsGiftFilter}
-          />
-        )}
+        <AnalyticsSection
+          active={view === "analytics"}
+          request={accountRequest}
+          now={now}
+          activeEnvironment={emissionEnvironment?.environment ?? null}
+          onError={handleApiFailure}
+          onOpenFailures={() => changeView("failures")}
+        />
 
         {view === "donations" && can(user, "ADMIN") && (
           <DonationsView
