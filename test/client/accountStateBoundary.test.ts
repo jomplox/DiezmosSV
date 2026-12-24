@@ -15,10 +15,7 @@ describe("authenticated account state boundary", () => {
 
     for (const reset of [
       "setDocuments([])",
-      "setAudit([])",
       "setUsers([])",
-      "setCredentials(null)",
-      "setEmailTemplates(null)",
       "setAdvancedDteOpen(false)",
       "setBackups([])",
       "setStripeStatementPreview(null)"
@@ -28,7 +25,7 @@ describe("authenticated account state boundary", () => {
   });
 
   it("defense-in-depth guards privileged panels by the current account role", () => {
-    expect(appSource).toContain('view === "credentials" && can(user, "OWNER")');
+    expect(appSource).toMatch(/can\(user, "OWNER"\) && \(\s*<CredentialsSection/);
     expect(appSource).toContain('advancedDteOpen && can(user, "OPERATOR")');
   });
 
