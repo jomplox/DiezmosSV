@@ -243,6 +243,11 @@ reintentar**. El sistema guarda la corrección primero y luego la coloca en cola
 ventana o perder la conexión después de pulsar no autoriza a crear otro intento: vuelva a
 cargar **Fallos** para ver **Corrección en cola** o **Procesando corrección**.
 
+Si Hacienda no está disponible en ese momento, el CDE corregido queda **En trámite** y sale
+de **Fallos**. En **Auditoría** verá **Corrección fiscal fallida** con el aviso de que el
+sistema lo enviará automáticamente. **No haga nada más:** la corrección ya está en el CDE
+(sección 7).
+
 Si aparece **Revisión necesaria**, Hacienda pudo haber recibido el intento, pero el
 sistema no pudo confirmar su respuesta. **No vuelva a pulsar Guardar y reintentar, no use
 Reintentar DTE y no cree otro CDE.** Anote el código de generación y escale a soporte

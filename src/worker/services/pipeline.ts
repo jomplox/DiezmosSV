@@ -15,6 +15,7 @@ import { OLD_FISCAL_CLAIM_MS, UNFINALIZED_CDE_MS } from "../storage/repository/d
 import type { DonationIntentRecord, DteDocumentRecord, Env, FiscalCorrectionRecord, WompiWebhook } from "../types";
 import { nowIso } from "../utils/dates";
 import { controlSeriesPrefix, newId } from "../utils/ids";
+import { CORRECTION_DEFERRED } from "../storage/repository/fiscalCorrections";
 import { sendOperationalAlert } from "./alerts";
 import { receiptEmailType } from "./email";
 import { resolveDonationIntentBinding } from "./donationIntentBinding";
@@ -105,7 +106,6 @@ interface FiscalCorrectionContext {
   correctionId: string;
   processingClaimId: string;
   claimId: string;
-  preserveSignedOnPreDispatchFailure?: boolean;
 }
 
 export class FiscalCorrectionOwnershipError extends Error {
@@ -459,6 +459,7 @@ export class IssuancePipeline {
     assertFiscalCorrectionOwnership(correction, ownership);
     if (TERMINAL_FISCAL_CORRECTION_STATUSES.has(correction.status)) {
       await this.recordFiscalCorrectionAudit(correction, correction.status);
+      await this.announceDeferredFiscalCorrection(correction);
       return correction;
     }
     if (
@@ -880,8 +881,7 @@ export class IssuancePipeline {
     const processed = await this.processDteDocument(documentId, undefined, {
       correctionId: correction.id,
       processingClaimId: ownership.processingClaimId,
-      claimId: ownership.fiscalClaimId,
-      preserveSignedOnPreDispatchFailure: true
+      claimId: ownership.fiscalClaimId
     });
     if (processed.status !== "ACCEPTED" && processed.status !== "REJECTED") {
       throw new FiscalCorrectionBusyError(
@@ -992,11 +992,7 @@ export class IssuancePipeline {
     correction: FiscalCorrectionRecord,
     ownership: FiscalCorrectionQueueOwnership
   ): Promise<FiscalCorrectionRecord> {
-    const document = correction.document_id
-      ? await this.repo.getDteDocument(correction.document_id)
-      : correction.wompi_event_id
-        ? await this.repo.getDteDocumentByWompiEvent(correction.wompi_event_id)
-        : null;
+    const document = await this.fiscalCorrectionDocument(correction);
     if (!document) {
       throw new FiscalCorrectionOwnershipError();
     }
@@ -1023,25 +1019,15 @@ export class IssuancePipeline {
     ownership: FiscalCorrectionQueueOwnership,
     error: unknown
   ): Promise<FiscalCorrectionRecord> {
+    if (error instanceof MhPreDispatchError) {
+      return this.deferUnsentFiscalCorrection(correction, ownership, error);
+    }
     const latest = (await this.repo.getFiscalCorrection(correction.id)) ?? correction;
     const reconciled = await this.reconcileKnownTerminalFiscalCorrection(
       latest,
       ownership.processingClaimId
     );
     if (reconciled) return reconciled;
-    if (error instanceof MhPreDispatchError) {
-      if (latest.mh_dispatch_started_at) {
-        await this.repo.clearFiscalCorrectionMhDispatchStarted(
-          latest.id,
-          ownership.processingClaimId
-        );
-      }
-      return this.finalizeFiscalCorrectionFailure(
-        latest,
-        "MH_PRE_DISPATCH_ERROR",
-        error.message
-      );
-    }
     if (latest.mh_dispatch_started_at) {
       return this.finalizeFiscalCorrectionReview(latest, ownership);
     }
@@ -1052,15 +1038,59 @@ export class IssuancePipeline {
     );
   }
 
+  /** MH never got the CDE of this correction: it waits for the scheduled job, as any other CDE does. */
+  private async deferUnsentFiscalCorrection(
+    correction: FiscalCorrectionRecord,
+    ownership: FiscalCorrectionQueueOwnership,
+    unsent: MhPreDispatchError
+  ): Promise<FiscalCorrectionRecord> {
+    let settled: FiscalCorrectionRecord;
+    try {
+      const document = await this.fiscalCorrectionDocument(correction);
+      if (!document) throw new FiscalCorrectionOwnershipError();
+      const deferred = await this.repo.deferFiscalCorrectionTransmission({
+        correction,
+        ...this.fiscalCorrectionDocumentEvidence(correction, document),
+        reason: unsent.message
+      });
+      if (!deferred) {
+        // Someone else settled the CDE or the correction, so nothing here will send it.
+        const reconciled = await this.reconcileKnownTerminalFiscalCorrection(correction, ownership.processingClaimId);
+        if (reconciled) return reconciled;
+        await this.repo.clearFiscalCorrectionMhDispatchStarted(correction.id, ownership.processingClaimId);
+        return await this.finalizeFiscalCorrectionFailure(correction, "FISCAL_CORRECTION_FAILED", unsent.message);
+      }
+      settled = (await this.repo.getFiscalCorrection(correction.id)) ?? correction;
+    } catch (error) {
+      // Without the mark, the next delivery sends the CDE or defers it. With it, that delivery
+      // would take the CDE for one that MH may have.
+      await this.repo.clearFiscalCorrectionMhDispatchStarted(correction.id, ownership.processingClaimId);
+      throw error;
+    }
+    await this.announceDeferredFiscalCorrection(settled);
+    return settled;
+  }
+
+  /** Safe to repeat: a delivery that stopped after the deferral leaves this to the next one. */
+  async announceDeferredFiscalCorrection(correction: FiscalCorrectionRecord): Promise<void> {
+    if (correction.status !== "FAILED" || correction.failure_code !== CORRECTION_DEFERRED) return;
+    const document = await this.fiscalCorrectionDocument(correction);
+    if (!document || !isTransmissionDeferred(document)) return;
+    const [reason] = JSON.parse(document.mh_observaciones_json) as string[];
+    await this.announceDeferral(document, reason);
+  }
+
+  private async fiscalCorrectionDocument(correction: FiscalCorrectionRecord): Promise<DteDocumentRecord | null> {
+    if (correction.document_id) return this.repo.getDteDocument(correction.document_id);
+    if (correction.wompi_event_id) return this.repo.getDteDocumentByWompiEvent(correction.wompi_event_id);
+    return null;
+  }
+
   private async reconcileKnownTerminalFiscalCorrection(
     correction: FiscalCorrectionRecord,
     processingClaimId: string
   ): Promise<FiscalCorrectionRecord | null> {
-    const document = correction.document_id
-      ? await this.repo.getDteDocument(correction.document_id)
-      : correction.wompi_event_id
-        ? await this.repo.getDteDocumentByWompiEvent(correction.wompi_event_id)
-        : null;
+    const document = await this.fiscalCorrectionDocument(correction);
     if (document?.status !== "ACCEPTED" && document?.status !== "REJECTED") {
       return null;
     }
@@ -1324,15 +1354,7 @@ export class IssuancePipeline {
     }
     // Outside the try: a failure while putting the CDE aside is not a failure to issue it.
     if (correctionContext) {
-      if (!correctionContext.preserveSignedOnPreDispatchFailure) {
-        const failed = await this.repo.markDocumentFailed(record.id, claimId, {
-          mhEstado: "MH_PRE_DISPATCH_ERROR",
-          observaciones: [unsent.message]
-        });
-        if (!failed) {
-          await this.repo.releaseDocumentFiscalOperation(record.id, claimId);
-        }
-      }
+      // The correction closes in the same step: see deferUnsentFiscalCorrection.
       throw unsent;
     }
     // Firmado pero sin poder transmitir: se difiere (no es un fallo del CDE).
@@ -1571,18 +1593,22 @@ export class IssuancePipeline {
     if (!deferred) {
       return updated;
     }
+    await this.announceDeferral(updated, reason);
+    return updated;
+  }
+
+  private async announceDeferral(deferred: DteDocumentRecord, reason: string): Promise<void> {
     await this.repo.createAuditIfAbsent({
       action: "DTE_TRANSMISSION_DEFERRED",
       entityType: "dte_document",
-      entityId: updated.id,
-      summary: `${updated.numero_control}: ${reason}`
+      entityId: deferred.id,
+      summary: `${deferred.numero_control}: ${reason}`
     });
     // Dedupe por evidencia en email_deliveries: una reentrega del mensaje de cola
     // (crash entre correo y ack) no debe duplicar el transitorio al donante.
-    if (!(await this.repo.hasSentEmail(updated.id, "dteReceiptTransitorio"))) {
-      await this.emailReceipt(updated);
+    if (!(await this.repo.hasSentEmail(deferred.id, "dteReceiptTransitorio"))) {
+      await this.emailReceipt(deferred);
     }
-    return updated;
   }
 
   private async finalizeAcceptedDocument(

@@ -1143,9 +1143,15 @@ stateDiagram-v2
     QUEUED --> PROCESSING: claim token matches
     PROCESSING --> ACCEPTED: MH accepted the corrected CDE
     PROCESSING --> REJECTED: MH rejected it again
-    PROCESSING --> FAILED: failed before MH dispatch
+    PROCESSING --> FAILED: not sent to MH
     PROCESSING --> REVIEW_REQUIRED: MH outcome unknown after dispatch
 ```
+
+When MH's sign-in is down, the corrected CDE is certain not to have been sent, so it is
+[deferred](#-document-lifecycle) like any other: in one atomic step the correction ends
+`FAILED` (`MH_PRE_DISPATCH_ERROR`) and the CDE becomes "En trámite", under the same number and
+signature. The donor gets the transitorio receipt and the 15-minute sweep sends the CDE. Nobody
+has to retry it.
 
 The safety model is the fiscal-claim model applied to a repair path:
 

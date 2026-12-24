@@ -186,8 +186,14 @@ function fromACorrection(caller: Caller): (why: string) => Partial<Record<Outcom
     },
     notSent: {
       ...QUIET, answer: "ack", transmissions: 0, ...settled("FAILED", PRE_DISPATCH, false),
-      document: ofCde ? PENDING_ROW : { ...PENDING_ROW, status: "FAILED", mhEstado: PRE_DISPATCH, observaciones: [why] },
-      audits: [queued, started, "FISCAL_CORRECTION_FAILED by SYSTEM: Corrección fiscal fallida"]
+      document: { ...PENDING_ROW, mhEstado: "MH_NO_DISPONIBLE", observaciones: [why], deferred: true },
+      emails: ["dteReceiptTransitorio SENT"],
+      audits: [
+        queued, started,
+        "FISCAL_CORRECTION_FAILED by SYSTEM: El CDE corregido no se pudo enviar a Hacienda. Quedó «En trámite» y el sistema lo enviará automáticamente.",
+        `DTE_TRANSMISSION_DEFERRED by SYSTEM: ${control}: ${why}`,
+        RECEIPT_SENT
+      ]
     },
     unknown: {
       ...QUIET, answer: "ack", transmissions: 1, document: claimed(claim), ...settled("REVIEW_REQUIRED", "MH_DISPATCH_UNCERTAIN", true),
@@ -292,7 +298,7 @@ describe("a CDE that was not sent and cannot be put aside", () => {
   const cannotDefer = { answer: "retry", document: claimed("fiscal_new"), logs: ["issuance_message_failed"] };
   const notItsOwn = { answer: "ack", document: claimed(OTHER_CLAIM), logs: [] };
   const unhandled = { status: 500, error: "internal_error", message: "Ocurrió un error interno." };
-  const { defer, release, fail } = STATEMENTS;
+  const { defer, release } = STATEMENTS;
 
   it.each<[Caller, string, (rig: Rig) => void, Record<string, unknown>]>([
     ["queue, panel CDE", "the claim is gone", (rig) => rig.d1.pauseBefore(defer, takeClaim(rig)), notItsOwn],
@@ -309,13 +315,13 @@ describe("a CDE that was not sent and cannot be put aside", () => {
     }],
     ["operator retry", "D1 fails", (rig) => rig.d1.failOn(defer),
       { answer: unhandled, document: claimed("fiscal_new"), logs: ["unhandled_worker_request_error"] }],
-    ["Wompi correction", "the claim is gone", (rig) => rig.d1.pauseBefore(fail, takeClaim(rig)), {
+    ["Wompi correction", "the claim is gone", (rig) => rig.d1.pauseBefore(defer, takeClaim(rig)), {
       answer: "ack", document: claimed(OTHER_CLAIM), logs: [],
-      correction: { status: "FAILED", failure: PRE_DISPATCH, dispatchMarked: false }
+      correction: { status: "FAILED", failure: "FISCAL_CORRECTION_FAILED", dispatchMarked: false }
     }],
-    ["Wompi correction", "D1 fails", (rig) => rig.d1.failOn(fail), {
-      answer: "ack", document: claimed("fiscal_correction_correction_1"), logs: [],
-      correction: { status: "REVIEW_REQUIRED", failure: "MH_DISPATCH_UNCERTAIN", dispatchMarked: true }
+    ["Wompi correction", "D1 fails", (rig) => rig.d1.failOn(defer), {
+      answer: "retry", document: claimed("fiscal_correction_correction_1"), logs: ["fiscal_correction_message_failed"],
+      correction: { status: "PROCESSING", failure: null, dispatchMarked: false }
     }]
   ])("%s: %s", async (caller, _name, arrange, expected) => {
     const rig = await buildRig(caller);

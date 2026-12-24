@@ -732,6 +732,7 @@ async function handleFiscalCorrectionQueueMessage(
     if (["ACCEPTED", "REJECTED", "FAILED", "REVIEW_REQUIRED"].includes(correction.status)) {
       try {
         await repo.reconcileFiscalCorrectionAudits(correction);
+        await pipeline.announceDeferredFiscalCorrection(correction);
         message.ack();
       } catch (auditError) {
         logWorkerError(env, "fiscal_correction_audit_reconciliation_failed", auditError);
