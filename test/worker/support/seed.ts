@@ -1,3 +1,4 @@
+import { elSalvadorDayKey } from "../../../src/shared/elSalvadorCalendar";
 import { buildCdeDocument, buildDirectCdeDocument, cdeDocumentSummary } from "../../../src/worker/domain/dteBuilder";
 import type { CreateDonationIntentInput } from "../../../src/worker/storage/repository/donationIntents";
 import { Repository } from "../../../src/worker/storage/repository";
@@ -108,10 +109,8 @@ export async function seedCde(
   }: CdeFacts = {}
 ): Promise<DteDocumentRecord> {
   const repo = new Repository(db);
-  // Sequences count per ambiente while numero_control is unique across both, so a database
-  // holding both needs a point of sale for each.
-  const pointOfSale = environment === "01" ? { codPuntoVentaMH: "P001", controlPrefix: "M001P001" } : {};
-  const config = { ...emisorConfig(), ...pointOfSale } as EmisorConfig;
+  const config = emisorConfig() as EmisorConfig;
+  const issuedDay = elSalvadorDayKey(issuedAt);
   const amount = (amountCents / 100).toFixed(2);
   let id: string;
   if (quickCdePayment) {
@@ -119,7 +118,7 @@ export async function seedCde(
       { amount, donorName, donorEmail: donorEmail ?? undefined, donorDocument: "10000001-9" },
       config,
       {
-        sequence: await repo.nextControlSequence(environment, config.controlPrefix),
+        sequence: await repo.nextControlSequence(environment, config.controlPrefix, issuedDay),
         environment,
         issuedAt: new Date(issuedAt),
         payment: quickCdePayment
@@ -143,7 +142,7 @@ export async function seedCde(
     recorded(await repo.markWompiIssuanceProcessing(wompiEventId, attemptId!), "issuance attempt");
     const issuanceClaimId = crypto.randomUUID();
     recorded(await repo.claimWompiEventIssuance(wompiEventId, issuanceClaimId), "issuance claim");
-    const reserved = await repo.reserveWompiDocumentIdentifiers(wompiEventId, environment, config.controlPrefix);
+    const reserved = await repo.reserveWompiDocumentIdentifiers(wompiEventId, environment, config.controlPrefix, issuedDay);
     const plainJson = buildCdeDocument(payment, config, { ...reserved, environment, issuedAt: new Date(issuedAt) });
     const document = await repo.createClaimedWompiDteDocument({
       ...cdeDocumentSummary(plainJson),

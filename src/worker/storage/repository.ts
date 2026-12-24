@@ -777,6 +777,7 @@ export class Repository {
     fiscalClaimId: string;
     environment: Ambiente;
     controlPrefix: string;
+    fecEmi: string;
     codigoGeneracion: string;
   }): Promise<WompiDocumentIdentifiers | null> {
     return reserveFiscalCorrectionDocumentIdentifiersRepository(this.db, input);
@@ -967,14 +968,16 @@ export class Repository {
   async reserveWompiDocumentIdentifiers(
     wompiEventId: string,
     environment: Ambiente,
-    controlPrefix: string
+    controlPrefix: string,
+    fecEmi: string
   ): Promise<WompiDocumentIdentifiers> {
     return reserveWompiDocumentIdentifiersRepository(
       this.db,
       this,
       wompiEventId,
       environment,
-      controlPrefix
+      controlPrefix,
+      fecEmi
     );
   }
 
@@ -1157,8 +1160,8 @@ export class Repository {
     return hasAuditActionRepository(this.db, action, entityType, entityId);
   }
 
-  async nextControlSequence(environment: Ambiente, controlPrefix: string): Promise<number> {
-    return nextControlSequenceRepository(this.db, environment, controlPrefix);
+  async nextControlSequence(environment: Ambiente, controlPrefix: string, fecEmi: string): Promise<number> {
+    return nextControlSequenceRepository(this.db, environment, controlPrefix, fecEmi);
   }
 
   async createDteDocument(input: {
