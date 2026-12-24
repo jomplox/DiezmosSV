@@ -648,6 +648,14 @@ describe("looking for the session of an unclear create", () => {
     expect(await ask()).toEqual({ status: 200, body: clientBody() });
   });
 
+  it("finds a session although Stripe's clock is four minutes behind ours", async () => {
+    await unclearAttempts(3);
+    vi.setSystemTime(lastAttempt - minutes(4));
+    await lateSession();
+    vi.setSystemTime(lastAttempt + minutes(30));
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+  });
+
   it("offers a new start ten minutes after the last attempt, not before", async () => {
     await unclearAttempts(3);
     const unclear = checkouts();
