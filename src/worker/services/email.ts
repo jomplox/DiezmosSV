@@ -23,6 +23,11 @@ export interface StripeAcknowledgmentDeliveryResult {
   providerDeliveryId: string | null;
 }
 
+/** Which receipt a CDE gets now: "en trámite" while its transmission is deferred, else the final one. */
+export function receiptEmailType(document: DteDocumentRecord): "dteReceipt" | "dteReceiptTransitorio" {
+  return document.status === "SIGNED" && document.transmission_deferred_at ? "dteReceiptTransitorio" : "dteReceipt";
+}
+
 export function emailDeliveryAuditEvidence(
   result: EmailDeliveryResult
 ): Omit<EmailDeliveryResult, "providerResponse"> {
@@ -183,7 +188,7 @@ export class EmailService {
     // el correo debe enmarcarlo como provisional, no como comprobante definitivo.
     // Diferido = SIGNED + transmission_deferred_at; un documento ya ACCEPTED conserva
     // el marcador como historia y cae al comprobante definitivo de abajo.
-    if (record.status === "SIGNED" && record.transmission_deferred_at) {
+    if (receiptEmailType(record) === "dteReceiptTransitorio") {
       return this.sendDteEmail(record, toEmail, "dteReceiptTransitorio", TRANSITORIO_RECEIPT_TEMPLATE, renderEmailTemplate(TRANSITORIO_RECEIPT_TEMPLATE, record), idempotencyKey, beforeProviderDispatch);
     }
     const message = renderEmailTemplate(this.templates.dteReceipt, record);
