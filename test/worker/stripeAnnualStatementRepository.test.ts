@@ -735,7 +735,7 @@ describe("Stripe annual statement repository", () => {
       const plan = database.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`)
         .all(...statement.args) as Array<{ detail: string }>;
       expect(plan.map((row) => row.detail).join("\n"))
-        .toMatch(/SEARCH gift USING INDEX idx_stripe_gifts_annual_range/i);
+        .toMatch(/^SEARCH gift\b.*\bidx_stripe_gifts_annual_range\b/m);
     }
   });
 });
