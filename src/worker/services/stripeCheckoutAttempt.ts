@@ -293,6 +293,10 @@ async function reclaimCreation(
  * the reservation and is its gift's is attached at once. None is recorded only when it can
  * be believed: from the account that was asked to create, and ABSENCE_WAIT_MS after the last
  * attempt. Anything else, two sessions included, leaves the reservation as it was.
+ *
+ * Lookups that could not believe "none" have limits of their own, so that however many there
+ * were, one that can is still allowed. Neither kind counts against the reads that give other
+ * donors on the same address their open Checkout back.
  */
 async function lookUpSession(
   context: StripeCheckoutContext,
@@ -305,11 +309,14 @@ async function lookUpSession(
   if (!checkout) return { kind: "UNKNOWN" };
   if (checkout.stripe_session_id) return { kind: "FOUND", checkout };
 
-  const read = await claimRecoveryRead(context, "STATUS_RECOVERY", checkout.id);
-  if (read.kind !== "CLAIMED") return { kind: "UNKNOWN" };
+  // The wait must be over before Stripe is asked, not when it answers.
   const absenceIsClear = isSameStripeAccount(checkout.request_fingerprint, fingerprint)
     && Date.now() - Date.parse(checkout.updated_at) >= ABSENCE_WAIT_MS;
+  const budget = absenceIsClear ? "stripe-lookup" : "stripe-early-lookup";
+  const read = await claimRecoveryRead(context, "STATUS_RECOVERY", `${budget}:${checkout.id}`, budget);
+  if (read.kind !== "CLAIMED") return { kind: "UNKNOWN" };
   let session: StripeCheckoutSnapshot | undefined;
+  let attached: StripeCheckoutRecord | null = null;
   try {
     const since = Math.floor((Date.parse(checkout.created_at) - CLOCK_MARGIN_MS) / 1000);
     const named = (await createStripeGateway(configuration).listCheckoutSessionsSince(since))
@@ -318,7 +325,10 @@ async function lookUpSession(
       ));
     if (named.length > 1) throw new Error("Stripe has several Checkout Sessions for one reservation");
     session = named[0];
-    if (session) assertReservedSession(session, checkout);
+    if (session) {
+      assertReservedSession(session, checkout);
+      attached = await attachSession(repo, checkout, session);
+    }
     await repo.finalizeStripeProviderRecoveryRead({ id: read.id, outcome: "COMPLETE", now: nowIso() });
   } catch (error) {
     logWorkerError(env, "stripe_checkout_lookup_failed", error);
@@ -326,11 +336,8 @@ async function lookUpSession(
     return { kind: "UNKNOWN" };
   }
 
-  if (session) {
-    const attached = await attachSession(repo, checkout, session);
-    return attached ? { kind: "FOUND", checkout: attached } : { kind: "UNKNOWN" };
-  }
-  if (!absenceIsClear) return { kind: "UNKNOWN" };
+  if (attached) return { kind: "FOUND", checkout: attached };
+  if (session || !absenceIsClear) return { kind: "UNKNOWN" };
   const ruledOut = await repo.ruleOutStripeCheckoutSession(checkout);
   if (ruledOut) return { kind: "ABSENT", checkout: ruledOut };
   const current = await repo.getStripeCheckoutById(checkout.id);
@@ -423,13 +430,14 @@ async function releaseLostClaim({ env, repo }: StripeCheckoutContext, claimId: s
 async function claimRecoveryRead(
   { repo, clientIp }: StripeCheckoutContext,
   kind: "OPEN_REPLAY" | "STATUS_RECOVERY",
-  identity: string
+  identity: string,
+  addressBudget = "stripe-recovery"
 ): Promise<{ kind: "CLAIMED"; id: string } | { kind: StripeRecoveryRefusal }> {
   const now = Date.now();
   const claim = await repo.claimStripeProviderRecoveryRead({
     kind,
     identityHash: await sha256Hex(utf8Bytes(`stripe-recovery:${kind}:${identity}`)),
-    ipHash: await sha256Hex(utf8Bytes(`stripe-recovery-ip:${clientIp}`)),
+    ipHash: await sha256Hex(utf8Bytes(`${addressBudget}-ip:${clientIp}`)),
     now: new Date(now).toISOString(),
     cutoff: new Date(now - RECOVERY_WINDOW_MS).toISOString(),
     leaseExpiresAt: new Date(now + RECOVERY_LEASE_MS).toISOString(),

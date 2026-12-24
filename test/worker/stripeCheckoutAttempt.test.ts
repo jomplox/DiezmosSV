@@ -768,15 +768,83 @@ describe("looking for the session of an unclear create", () => {
     expect(stripe.createKeys).toHaveLength(3);
   });
 
-  it("asks Stripe five times in fifteen minutes at most", async () => {
+  /** Five gifts from one address, which is all it may start in fifteen minutes. */
+  const requestIds = [1, 2, 3, 4, 5].map((n) => `5d1f3c0e-9a55-4a0b-8f4e-1f2d3c4b5a6${n}`);
+  const askFor = (id: string) => ask({ ...gift, requestId: id });
+  async function stuckGift(id: string): Promise<void> {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      stripe.failNextCreate("timeout");
+      expect(await askFor(id)).toEqual(creationFailed);
+    }
+  }
+
+  it("answers as soon as the ten minutes are over, however often it was asked before", async () => {
+    const lookups = vi.spyOn(stripe, "listSince");
     await unclearAttempts(3);
-    vi.setSystemTime(lastAttempt + minutes(9));
-    for (let read = 1; read <= 5; read += 1) expect(await ask()).toEqual(indeterminate);
-    vi.setSystemTime(lastAttempt + minutes(11));
+    for (let minute = 1; minute <= 9; minute += 1) {
+      vi.setSystemTime(lastAttempt + minutes(minute));
+      expect(await ask()).toEqual(indeterminate);
+    }
+    expect(lookups).toHaveBeenCalledTimes(5);
+    vi.setSystemTime(lastAttempt + minutes(10));
+    for (let read = 1; read <= 5; read += 1) expect(await ask()).toEqual(notOpened);
     expect(await ask()).toEqual(indeterminate);
-    expect(recoveryReads()).toHaveLength(5);
-    vi.setSystemTime(lastAttempt + minutes(25));
+    expect(lookups).toHaveBeenCalledTimes(10);
+    vi.setSystemTime(lastAttempt + minutes(25) + 1);
     expect(await ask()).toEqual(notOpened);
+  });
+
+  it("asks twenty times from one address at most, and still answers each gift once the wait is over", async () => {
+    for (const id of requestIds) await stuckGift(id);
+    const lookups = vi.spyOn(stripe, "listSince");
+    for (let read = 1; read <= 5; read += 1) {
+      for (const id of requestIds) expect(await askFor(id)).toEqual(indeterminate);
+    }
+    expect(lookups).toHaveBeenCalledTimes(20);
+    vi.setSystemTime(lastAttempt + minutes(10));
+    for (const id of requestIds) expect(await askFor(id)).toEqual(notOpened);
+    for (let read = 2; read <= 5; read += 1) {
+      for (const id of requestIds) await askFor(id);
+    }
+    expect(lookups).toHaveBeenCalledTimes(40);
+  });
+
+  it("leaves the reads of the open gifts on the same address alone", async () => {
+    expect((await ask()).status).toBe(201);
+    for (const id of requestIds.slice(0, 4)) await stuckGift(id);
+    const lookUpAll = async () => {
+      for (const id of requestIds.slice(0, 4)) {
+        for (let read = 1; read <= 5; read += 1) await askFor(id);
+      }
+    };
+    await lookUpAll();
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+    vi.setSystemTime(lastAttempt + minutes(10));
+    await lookUpAll();
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+  });
+
+  // The wait must be over when Stripe is asked. A slow list that shows nothing may have been
+  // made up before it was.
+  it("does not count the time that Stripe takes to list", async () => {
+    await unclearAttempts(3);
+    const unclear = checkouts();
+    vi.setSystemTime(lastAttempt + minutes(10) - 1);
+    vi.spyOn(stripe, "listSince").mockImplementationOnce(() => {
+      vi.setSystemTime(lastAttempt + minutes(11));
+      return [];
+    });
+    expect(await ask()).toEqual(indeterminate);
+    expect(checkouts()).toEqual(unclear);
+  });
+
+  it("stays unconfirmed when the session found cannot be stored, and returns it next time", async () => {
+    await unclearAttempts(3);
+    await lateSession();
+    d1.failOn(/SET stripe_session_id = \?/);
+    expect(await ask()).toEqual(indeterminate);
+    expect(await ask()).toEqual({ status: 200, body: clientBody() });
+    expect(stripe.createKeys).toHaveLength(3);
   });
 
   it("does not act on none when the session is attached meanwhile", async () => {
