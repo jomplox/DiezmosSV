@@ -559,11 +559,12 @@ export function CredentialsPanel({
                       className="primary span-2"
                       type="button"
                       disabled={!wompiNotifications || wompiNotificationsBusy}
+                      aria-describedby={wompiNotifications ? undefined : "wompi-not-loaded"}
                       onClick={() => void onWompiNotificationsSubmit()}
                     >
                       {wompiNotificationsBusy ? "Guardando" : "Guardar notificaciones de Wompi"}
                     </button>
-                    {!wompiNotifications && <NotLoadedReason failed={loadFailed} />}
+                    {!wompiNotifications && <NotLoadedReason id="wompi-not-loaded" failed={loadFailed} />}
                   </div>
                 )}
 
@@ -832,11 +833,12 @@ export function CredentialsPanel({
                         className="primary"
                         type="button"
                         disabled={!emailSender || emailSenderBusy}
+                        aria-describedby={emailSender ? undefined : "sender-not-loaded"}
                         onClick={() => void onEmailSenderSubmit()}
                       >
                         {emailSenderBusy ? "Guardando" : "Guardar remitente"}
                       </button>
-                      {!emailSender && <NotLoadedReason failed={loadFailed} />}
+                      {!emailSender && <NotLoadedReason id="sender-not-loaded" failed={loadFailed} />}
                     </div>
                     <div className="credential-field-block span-2">
                       <div className="credential-section-title">
@@ -857,11 +859,12 @@ export function CredentialsPanel({
                         className="primary"
                         type="button"
                         disabled={alertEmail === null || alertEmailBusy}
+                        aria-describedby={alertEmail === null ? "alerts-not-loaded" : undefined}
                         onClick={() => void onAlertEmailSubmit()}
                       >
                         {alertEmailBusy ? "Guardando" : "Guardar correos de alertas"}
                       </button>
-                      {alertEmail === null && <NotLoadedReason failed={loadFailed} />}
+                      {alertEmail === null && <NotLoadedReason id="alerts-not-loaded" failed={loadFailed} />}
                     </div>
                   </div>
                 )}
@@ -893,7 +896,7 @@ export function CredentialsPanel({
               {status?.target.appEnv ? deploymentLabel(status.target.appEnv) : "sin ambiente"}
             </p>
           </div>
-          <button className="icon-button" onClick={() => void onRefresh()} title="Actualizar">
+          <button className="icon-button" onClick={() => void onRefresh()} title="Actualizar" aria-label="Actualizar">
             <RefreshCw size={17} />
           </button>
         </div>
@@ -1515,13 +1518,13 @@ function EmailTemplateBodyEditor({
 }
 
 // Saving settings that never loaded would replace the stored ones with the empty form.
-function NotLoadedReason({ failed }: { failed: boolean }) {
+function NotLoadedReason({ id, failed }: { id: string; failed: boolean }) {
   return failed ? (
-    <small className="field-error span-2">
+    <small id={id} className="field-error span-2">
       No se pudo cargar lo que está guardado, por eso no puede guardar cambios. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo.
     </small>
   ) : (
-    <small className="span-2">Cargando lo que está guardado. Podrá guardar cambios cuando termine.</small>
+    <small id={id} className="credential-loading span-2">Cargando lo que está guardado. Podrá guardar cambios cuando termine.</small>
   );
 }
 
