@@ -9,8 +9,8 @@ import { Repository } from "../../../src/worker/storage/repository";
 import type { DteDocumentRecord, Env } from "../../../src/worker/types";
 import { utf8Bytes } from "../../../src/worker/utils/encoding";
 import { emisorConfig, generatedCertificateXml } from "./dteFixtures";
-import { env, InMemoryD1 } from "./inMemoryD1";
-import { SqliteD1 } from "./sqliteD1";
+import { env } from "./env";
+import { sqliteD1 } from "./sqliteD1";
 import { sha256Hex } from "./workerFetchHelpers";
 
 export const PREFIX = "M001P004";
@@ -98,8 +98,7 @@ export interface IssuanceBench {
 }
 
 export async function issuanceBench(database: DatabaseSync): Promise<IssuanceBench> {
-  const runtime = env(new InMemoryD1(), {
-    DB: new SqliteD1(database).database,
+  const runtime = env(sqliteD1(database), {
     EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
     MH_CERT_XML: await generatedCertificateXml("cert-password"),
     MH_CERT_PASSWORD: "cert-password"
