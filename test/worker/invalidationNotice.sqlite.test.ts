@@ -96,11 +96,16 @@ describe("the notice of an accepted invalidation", () => {
 
   it("is sent by the scheduled job when the request stopped before sending it", async () => {
     const rig = buildRig();
-    // The request stops here: nothing it does after this reaches the database.
-    rig.d1.failOn(MARK_DISPATCH);
-    rig.d1.failOn(FINALIZE);
+    // The request stops as soon as the invalidation is saved: nothing after that reaches the database.
+    let stopped = false;
+    let restarted = false;
+    rig.d1.failOn(() => {
+      stopped ||= !rig.database.isTransaction && rig.document().status === "INVALIDATED";
+      return stopped && !restarted;
+    }, { times: Infinity });
 
     expect(await rig.invalidate()).toMatchObject({ status: 200, body: { accepted: true, emailSent: false } });
+    restarted = true;
     expect(rig.notices()).toEqual([expect.objectContaining({ status: "PENDING", provider_dispatch_started_at: null })]);
 
     await rig.later(14 * MINUTE);
