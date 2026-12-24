@@ -174,3 +174,33 @@ A notice sent by hand while the Worker is sending the same one reaches the donor
    | No row, or only rows with `saved_by_worker = 0` and none `SENT` | The job has nothing to send. It is yours. |
 
 3. Send it once. Record it at once, before any other step of the incident: one `email_deliveries` row with `status = 'SENT'`, `email_type = 'dteInvalidation'`, the document id, the address it went to, `sent_at`, and no claim token. From then on the job neither sends that notice nor alerts about it, and the CDE leaves **Fallos**. If another means reached the donor, record that the same way and say how in the audit row.
+
+## Sending a CDE that is still PENDING
+
+A CDE can stay `PENDING` when its message was dead-lettered before the CDE was signed. The alert is **Mensaje de emisión agotó reintentos** and the CDE is in **Fallos**. Nothing sends it by itself, and **Reintentar DTE** answers 409. A new message on the issuance queue sends it.
+
+1. Read the CDE. This changes nothing:
+
+   ```bash
+   node scripts/run-private-wrangler.mjs d1 execute diezmossv-production-example --env production --remote --command "SELECT id, status, signed_jws IS NOT NULL AS signed, fiscal_operation_claim_id IS NOT NULL AS claimed, transmission_deferred_at IS NOT NULL AS deferred, sello_recibido IS NOT NULL OR mh_estado IS NOT NULL AS mh_answered, (SELECT COUNT(*) FROM fiscal_corrections WHERE status IN ('QUEUED', 'PROCESSING', 'REVIEW_REQUIRED') AND (document_id = dte_documents.id OR wompi_event_id = dte_documents.wompi_event_id)) AS open_corrections FROM dte_documents WHERE codigo_generacion = '11111111-1111-4111-8111-111111111111';"
+   ```
+
+2. Go on only if it returns one row with `status = 'PENDING'` and `0` in the other five columns. The Worker signs a CDE and stores the signature before it sends it, so one with `signed = 0` never reached MH. In any other case do not send the message:
+
+   | What the query returns | What to do |
+   |---|---|
+   | `claimed = 1` | MH may have the CDE. Follow this runbook from [Evidence first](#evidence-first). |
+   | `open_corrections` above `0` | The correction sends it. The scheduled job puts one that stopped back in the queue. |
+   | `deferred = 1` | The scheduled job sends it. |
+   | `status = 'SIGNED'` and `0` in `claimed`, `deferred` and `open_corrections` | Press **Reintentar DTE** once. |
+   | Anything else | Stop and find out why. |
+
+3. In the Cloudflare dashboard open **Queues**, the issuance queue of that deployment (not the one that ends in `-dlq`), **Messages**, **Send**. Choose **JSON** and send this once, with the `id` that the query returned:
+
+   ```json
+   {"advancedDocumentId": "dte_11111111-1111-4111-8111-111111111111"}
+   ```
+
+   Use this message for a CDE of a payment too. Its original message would send it as well, but if that one were dead-lettered again there would be no second alert.
+
+4. Run the query again after a minute. The incident closes when the CDE is `ACCEPTED` or `REJECTED`. If it is still `PENDING`, do not send another message: the queue tries this one four times, and then a new alert arrives. Look for the cause in the Worker's logs. If it is `claimed = 1`, its result is not known: follow this runbook from [Evidence first](#evidence-first).

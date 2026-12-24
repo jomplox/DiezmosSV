@@ -209,6 +209,7 @@ import {
   type DonationLedgerPage
 } from "./repository/donationsLedger";
 import {
+  auditDeadLetter as auditDeadLetterRepository,
   claimCorrectedWompiEventIssuance as claimCorrectedWompiEventIssuanceRepository,
   claimInitialWompiIssuanceAttempt as claimInitialWompiIssuanceAttemptRepository,
   claimStalledWompiIssuanceAttempt as claimStalledWompiIssuanceAttemptRepository,
@@ -228,6 +229,7 @@ import {
   recordWompiIssuanceFailure as recordWompiIssuanceFailureRepository,
   releaseWompiEventIssuance as releaseWompiEventIssuanceRepository,
   reserveWompiDocumentIdentifiers as reserveWompiDocumentIdentifiersRepository,
+  type DeadLetterTarget,
   type WompiEventInsertResult
 } from "./repository/wompiIssuance";
 import {
@@ -1006,13 +1008,17 @@ export class Repository {
     wompiEventId: string,
     attemptId: string,
     legacyMessage = false
-  ): Promise<boolean> {
+  ): Promise<DeadLetterTarget | null> {
     return markWompiIssuanceDeadLetteredRepository(
       this.db,
       wompiEventId,
       attemptId,
       legacyMessage
     );
+  }
+
+  async auditDeadLetter(entityType: string, entityId: string, attemptId: string): Promise<boolean> {
+    return auditDeadLetterRepository(this.db, entityType, entityId, attemptId);
   }
 
   async markWompiIssuanceIgnored(wompiEventId: string): Promise<void> {
