@@ -1,11 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
 import wompiSample from "../../../examples/wompi-webhook.sample.json";
+import { elSalvadorDayKey } from "../../../src/shared/elSalvadorCalendar";
 import type { FiscalReceptorCorrection } from "../../../src/shared/fiscalCorrection";
 import { buildDirectCdeDocument } from "../../../src/worker/domain/dteBuilder";
 import worker from "../../../src/worker/index";
 import { buildCorrectedWompiCandidate } from "../../../src/worker/services/fiscalCorrection";
 import type { DteDocumentRecord, Env, IssuanceMessage, WompiWebhook } from "../../../src/worker/types";
+import { controlSeriesKey } from "../../../src/worker/utils/ids";
 import { makeDocument } from "../fixtures";
 import { emisorConfig, generatedCertificateXml } from "./dteFixtures";
 import { env } from "./env";
@@ -93,7 +95,7 @@ export async function buildRig(caller: Caller, changes: Partial<DteDocumentRecor
     if (base.event) insertRow(database, "wompi_events", base.event);
     insertRow(database, "dte_documents", document);
   }
-  setNextSequence(database, 10);
+  setNextSequence(database, 10, "00", todaysSeries());
   if (caller === "CDE correction") openCdeCorrection(database);
   if (caller === "Wompi correction, no CDE yet") openWompiCorrection(database, { status: "QUEUED" });
   if (caller === "Wompi correction") openWompiCorrection(database);
@@ -224,6 +226,8 @@ function onlyDocument(database: DatabaseSync): DteDocumentRecord {
   return documents[0];
 }
 
+// The CDEs here are dated today, so their numbers come from this year's counter.
+const todaysSeries = () => controlSeriesKey("M001P004", elSalvadorDayKey(new Date().toISOString()));
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 const receptor: FiscalReceptorCorrection = {
@@ -310,7 +314,7 @@ function wompiCde(): { document: DteDocumentRecord; event?: Record<string, unkno
       created_document_id: document.id,
       issuance_status: "DOCUMENT_CREATED",
       issuance_attempt_id: "attempt_1",
-      control_prefix: "M001P004",
+      control_prefix: todaysSeries(),
       control_sequence: 9,
       reserved_codigo_generacion: document.codigo_generacion,
       reserved_numero_control: document.numero_control
