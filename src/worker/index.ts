@@ -118,7 +118,6 @@ import {
 import {
   AnalyticsCapacityError,
   computeAnalytics,
-  elSalvadorRangeWindow,
   municipalityDisplayLabel,
   type AnalyticsRange
 } from "./services/analytics";
@@ -140,7 +139,7 @@ import { auditContextFrom } from "./services/requestContext";
 import { hasAccountAuditAudience, projectAuditRows, projectContingencyEvents } from "./services/auditProjection";
 import { BackupArchiveTooLargeError, BACKUP_MONTH_DOWNLOAD_MAX_BYTES, collectBackupMonthObjects, manifestedBackupTableKey, listBackupMonths, verifyBackupMonth } from "./services/backups";
 import { zipStored } from "./utils/zip";
-import { previousElSalvadorMonth, retentionManifestKey, runRetentionExport } from "./services/retention";
+import { retentionManifestKey, runRetentionExport } from "./services/retention";
 import { WompiApiService } from "./services/wompiApi";
 import { isN1coAvailable, N1coApiService } from "./services/n1coApi";
 import {
@@ -153,6 +152,7 @@ import {
 } from "./services/wompiNotifications";
 import { isValidEmail } from "../shared/email";
 import { elSalvadorDateOnly, formatElSalvadorDate } from "../shared/legalWindows";
+import { elSalvadorRangeWindow, previousElSalvadorMonth } from "../shared/elSalvadorCalendar";
 import {
   FiscalCorrectionValidationError,
   fiscalCorrectionChangedFields,
@@ -193,7 +193,13 @@ import {
   readJsonObject,
   RequestBodyTooLargeError
 } from "./utils/http";
-import { dispatchRoutes, type Route, type RoutableContext } from "./routes/router";
+import {
+  dispatchRoutes,
+  type ProtectedContext,
+  type RoutableContext,
+  type Route,
+  type RouteMethod
+} from "./routes/router";
 
 const BOOTSTRAP_OWNER_TOKEN_HEADER = "X-Bootstrap-Owner-Token";
 const EMISSION_ENVIRONMENT_SETTING = "emission_environment";
@@ -3266,17 +3272,23 @@ async function handleDonorExport(ctx: ApiRouteContext): Promise<Response> {
   });
 }
 
-function documentRouteRole(ctx: ApiRouteContext): Role {
-  const action = ctx.params[1];
-  if (action === "email" && ctx.request.method === "PATCH") return "OPERATOR";
-  if ((action === "resend" || action === "retry" || action === "invalidate") && ctx.request.method === "POST") {
-    return "OPERATOR";
-  }
-  return "VIEWER";
-}
+// Every action on one document, with the method and role its route entry states.
+// handleDocumentRoute accepts only these names, so a branch for an action that is
+// missing here does not compile.
+const documentActions = {
+  pdf: { method: "GET", role: "VIEWER" },
+  json: { method: "GET", role: "VIEWER" },
+  email: { method: "PATCH", role: "OPERATOR" },
+  resend: { method: "POST", role: "OPERATOR" },
+  retry: { method: "POST", role: "OPERATOR" },
+  invalidate: { method: "POST", role: "OPERATOR" }
+} as const satisfies Record<string, { method: RouteMethod; role: Role }>;
 
-async function handleGenericDocument(ctx: ApiRouteContext): Promise<Response> {
-  return handleDocumentRoute(ctx.request, ctx.env, ctx.repo, ctx.actor!, ctx.params[0], ctx.params[1]);
+type DocumentAction = keyof typeof documentActions;
+
+function documentHandler(action?: DocumentAction) {
+  return (ctx: ProtectedContext<ApiRouteContext>): Promise<Response> =>
+    handleDocumentRoute(ctx.request, ctx.env, ctx.repo, ctx.actor, ctx.params[0], action);
 }
 
 async function handleRetentionExport(ctx: ApiRouteContext): Promise<Response> {
@@ -4058,80 +4070,59 @@ async function handleUserUpdate(ctx: ApiRouteContext): Promise<Response> {
 }
 
 const publicRoutes: Array<Route<ApiRouteContext>> = [
-  { pattern: "/api/health", handler: handleHealth },
-  { method: "GET", pattern: "/api/auth/bootstrap-status", handler: handleBootstrapStatus },
-  { method: "GET", pattern: "/api/branding", handler: handlePublicBranding },
-  { method: "GET", pattern: "/api/branding/logo", handler: handleAdminBrandingLogo },
-  { method: "GET", pattern: "/api/branding/donor-logo", handler: handleDonorBrandingLogo },
-  { method: "POST", pattern: "/api/donations/intent", handler: handleCreateDonationIntent },
-  { method: "POST", pattern: /^\/api\/donations\/intent\/([^/]+)\/datos$/, handler: handleDonationIntentDatos },
-  { method: "GET", pattern: /^\/api\/donations\/intent\/([^/]+)\/status$/, handler: handleDonationIntentStatus },
-  { method: "POST", pattern: /^\/api\/donations\/intent\/([^/]+)\/n1co$/, handler: handleDonationIntentN1co },
-  { method: "POST", pattern: "/api/donations/stripe/checkout", handler: handleCreateStripeCheckout },
-  { method: "GET", pattern: /^\/api\/donations\/stripe\/session\/([^/]+)$/, handler: handleStripeCheckoutStatus },
-  { method: "POST", pattern: "/api/donations/stripe/portal", handler: handleStripePortal },
-  { method: "POST", pattern: "/api/donations/stripe/portal/link", handler: handleStripePortalLink }
+  { method: "GET", pattern: "/api/health", public: true, handler: handleHealth },
+  // An uptime monitor may probe with HEAD, which this path has always answered.
+  { method: "HEAD", pattern: "/api/health", public: true, handler: handleHealth },
+  { method: "GET", pattern: "/api/auth/bootstrap-status", public: true, handler: handleBootstrapStatus },
+  { method: "GET", pattern: "/api/branding", public: true, handler: handlePublicBranding },
+  { method: "GET", pattern: "/api/branding/logo", public: true, handler: handleAdminBrandingLogo },
+  { method: "GET", pattern: "/api/branding/donor-logo", public: true, handler: handleDonorBrandingLogo },
+  { method: "POST", pattern: "/api/donations/intent", public: true, handler: handleCreateDonationIntent },
+  { method: "POST", pattern: /^\/api\/donations\/intent\/([^/]+)\/datos$/, public: true, handler: handleDonationIntentDatos },
+  { method: "GET", pattern: /^\/api\/donations\/intent\/([^/]+)\/status$/, public: true, handler: handleDonationIntentStatus },
+  { method: "POST", pattern: /^\/api\/donations\/intent\/([^/]+)\/n1co$/, public: true, handler: handleDonationIntentN1co },
+  { method: "POST", pattern: "/api/donations/stripe/checkout", public: true, handler: handleCreateStripeCheckout },
+  { method: "GET", pattern: /^\/api\/donations\/stripe\/session\/([^/]+)$/, public: true, handler: handleStripeCheckoutStatus },
+  { method: "POST", pattern: "/api/donations/stripe/portal", public: true, handler: handleStripePortal },
+  { method: "POST", pattern: "/api/donations/stripe/portal/link", public: true, handler: handleStripePortalLink }
 ];
 
 const authRoutes: Array<Route<ApiRouteContext>> = [
-  { method: "POST", pattern: "/api/auth/bootstrap-owner", handler: handleBootstrapOwner },
-  { method: "POST", pattern: "/api/auth/login", handler: handleLogin },
-  { method: "POST", pattern: "/api/auth/login/mfa", handler: handleLoginMfa },
-  { method: "POST", pattern: "/api/auth/logout", handler: handleLogout },
-  { method: "POST", pattern: "/api/auth/password-reset/request", handler: handlePasswordResetRequest },
-  { method: "POST", pattern: "/api/auth/password-reset/confirm", handler: handlePasswordResetConfirm }
+  { method: "POST", pattern: "/api/auth/bootstrap-owner", public: true, handler: handleBootstrapOwner },
+  { method: "POST", pattern: "/api/auth/login", public: true, handler: handleLogin },
+  { method: "POST", pattern: "/api/auth/login/mfa", public: true, handler: handleLoginMfa },
+  { method: "POST", pattern: "/api/auth/logout", public: true, handler: handleLogout },
+  { method: "POST", pattern: "/api/auth/password-reset/request", public: true, handler: handlePasswordResetRequest },
+  { method: "POST", pattern: "/api/auth/password-reset/confirm", public: true, handler: handlePasswordResetConfirm }
 ];
 
 const settingsRoutes: Array<Route<ApiRouteContext>> = [
-  { pattern: "/api/credentials", role: "OWNER", handler: handleCredentials },
-  { pattern: "/api/credentials/writer-token", role: "OWNER", handler: handleCredentialWriterToken },
-  { pattern: "/api/settings/stripe", role: "OWNER", handler: handleStripeSettings },
+  { method: "GET", pattern: "/api/credentials", role: "OWNER", handler: handleCredentials },
+  { method: "POST", pattern: "/api/credentials", role: "OWNER", handler: handleCredentials },
+  { method: "POST", pattern: "/api/credentials/writer-token", role: "OWNER", handler: handleCredentialWriterToken },
+  { method: "GET", pattern: "/api/settings/stripe", role: "OWNER", handler: handleStripeSettings },
+  { method: "POST", pattern: "/api/settings/stripe", role: "OWNER", handler: handleStripeSettings },
   { method: "GET", pattern: "/api/settings/stripe/acknowledgments", role: "OWNER", handler: handleStripeAcknowledgmentReconciliationList },
   { method: "POST", pattern: /^\/api\/settings\/stripe\/acknowledgments\/([^/]+)\/reconcile$/, role: "OWNER", handler: handleStripeAcknowledgmentReconcile },
   { method: "POST", pattern: "/api/settings/stripe/legacy-subscriptions/adopt", role: "OWNER", handler: handleStripeLegacySubscriptionAdopt },
-  { pattern: "/api/settings/stripe/webhook-secret/stage", role: "OWNER", handler: handleStripeWebhookSecretStage },
-  { pattern: "/api/settings/stripe/webhook-secret/promote", role: "OWNER", handler: handleStripeWebhookSecretPromote },
-  { pattern: "/api/settings/stripe/webhook-secret/cancel", role: "OWNER", handler: handleStripeWebhookSecretCancel },
-  {
-    pattern: "/api/settings/emission-environment",
-    role: ({ request }) => request.method === "GET" ? "VIEWER" : request.method === "PUT" ? "OWNER" : null,
-    handler: handleEmissionEnvironment
-  },
-  {
-    pattern: "/api/settings/email-templates",
-    role: ({ request }) => request.method === "GET" || request.method === "PUT" ? "OWNER" : null,
-    handler: handleEmailTemplates
-  },
-  {
-    pattern: "/api/settings/email-sender",
-    role: ({ request }) => request.method === "GET" || request.method === "PUT" ? "OWNER" : null,
-    handler: handleEmailSender
-  },
-  {
-    pattern: "/api/settings/wompi-notifications",
-    role: ({ request }) => request.method === "GET" || request.method === "PUT" ? "OWNER" : null,
-    handler: handleWompiNotificationSettings
-  },
-  {
-    pattern: "/api/settings/branding",
-    role: ({ request }) => request.method === "PUT" ? "OWNER" : null,
-    handler: handleBrandingSettings
-  },
-  {
-    pattern: "/api/settings/branding/logo",
-    role: ({ request }) => request.method === "PUT" || request.method === "DELETE" ? "OWNER" : null,
-    handler: handleAdminBrandingLogoSettings
-  },
-  {
-    pattern: "/api/settings/branding/donor-logo",
-    role: ({ request }) => request.method === "PUT" || request.method === "DELETE" ? "OWNER" : null,
-    handler: handleDonorBrandingLogoSettings
-  },
-  {
-    pattern: "/api/settings/alert-email",
-    role: ({ request }) => request.method === "GET" || request.method === "PUT" ? "OWNER" : null,
-    handler: handleAlertEmailSetting
-  }
+  { method: "POST", pattern: "/api/settings/stripe/webhook-secret/stage", role: "OWNER", handler: handleStripeWebhookSecretStage },
+  { method: "POST", pattern: "/api/settings/stripe/webhook-secret/promote", role: "OWNER", handler: handleStripeWebhookSecretPromote },
+  { method: "POST", pattern: "/api/settings/stripe/webhook-secret/cancel", role: "OWNER", handler: handleStripeWebhookSecretCancel },
+  { method: "GET", pattern: "/api/settings/emission-environment", role: "VIEWER", handler: handleEmissionEnvironment },
+  { method: "PUT", pattern: "/api/settings/emission-environment", role: "OWNER", handler: handleEmissionEnvironment },
+  { method: "GET", pattern: "/api/settings/email-templates", role: "OWNER", handler: handleEmailTemplates },
+  { method: "PUT", pattern: "/api/settings/email-templates", role: "OWNER", handler: handleEmailTemplates },
+  { method: "GET", pattern: "/api/settings/email-sender", role: "OWNER", handler: handleEmailSender },
+  { method: "PUT", pattern: "/api/settings/email-sender", role: "OWNER", handler: handleEmailSender },
+  { method: "GET", pattern: "/api/settings/wompi-notifications", role: "OWNER", handler: handleWompiNotificationSettings },
+  { method: "PUT", pattern: "/api/settings/wompi-notifications", role: "OWNER", handler: handleWompiNotificationSettings },
+  { method: "PUT", pattern: "/api/settings/branding", role: "OWNER", handler: handleBrandingSettings },
+  { method: "PUT", pattern: "/api/settings/branding/logo", role: "OWNER", handler: handleAdminBrandingLogoSettings },
+  { method: "DELETE", pattern: "/api/settings/branding/logo", role: "OWNER", handler: handleAdminBrandingLogoSettings },
+  { method: "PUT", pattern: "/api/settings/branding/donor-logo", role: "OWNER", handler: handleDonorBrandingLogoSettings },
+  { method: "DELETE", pattern: "/api/settings/branding/donor-logo", role: "OWNER", handler: handleDonorBrandingLogoSettings },
+  { method: "GET", pattern: "/api/settings/alert-email", role: "OWNER", handler: handleAlertEmailSetting },
+  { method: "PUT", pattern: "/api/settings/alert-email", role: "OWNER", handler: handleAlertEmailSetting }
 ];
 
 const documentListRoutes: Array<Route<ApiRouteContext>> = [
@@ -4192,11 +4183,14 @@ const userRoutes: Array<Route<ApiRouteContext>> = [
   { method: "PATCH", pattern: /^\/api\/users\/([^/]+)$/, role: "ADMIN", handler: handleUserUpdate }
 ];
 
-const genericDocumentRoute: Route<ApiRouteContext> = {
-  pattern: /^\/api\/documents\/([^/]+)(?:\/([^/]+))?$/,
-  role: documentRouteRole,
-  handler: handleGenericDocument
-};
+const documentRoutes: Array<Route<ApiRouteContext>> = [
+  { method: "GET", pattern: /^\/api\/documents\/([^/]+)$/, role: "VIEWER", handler: documentHandler() },
+  ...(Object.keys(documentActions) as DocumentAction[]).map((action) => ({
+    ...documentActions[action],
+    pattern: new RegExp(`^/api/documents/([^/]+)/${action}$`),
+    handler: documentHandler(action)
+  }))
+];
 
 const routes: Array<Route<ApiRouteContext>> = [
   ...publicRoutes,
@@ -4206,7 +4200,7 @@ const routes: Array<Route<ApiRouteContext>> = [
   ...settingsRoutes,
   ...exportRoutes,
   ...correctionRoutes,
-  genericDocumentRoute,
+  ...documentRoutes,
   ...operationsRoutes,
   ...userRoutes
 ];
@@ -4260,9 +4254,6 @@ async function handleEmissionEnvironment(ctx: ApiRouteContext): Promise<Response
   if (ctx.request.method === "GET") {
     return jsonResponse({ emissionEnvironment: await emissionEnvironmentState(ctx.repo, ctx.env) });
   }
-  if (ctx.request.method !== "PUT") {
-    return methodNotAllowed();
-  }
   const actor = ctx.actor!;
   const body = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as { environment?: unknown };
   const environment = ambienteValue(body.environment);
@@ -4287,9 +4278,6 @@ async function handleEmailTemplates(ctx: ApiRouteContext): Promise<Response> {
   if (ctx.request.method === "GET") {
     const settings = parseEmailTemplates(await ctx.repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
     return jsonResponse({ emailTemplates: emailTemplateResponse(settings) });
-  }
-  if (ctx.request.method !== "PUT") {
-    return methodNotAllowed();
   }
   const actor = ctx.actor!;
   const body = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as { templates?: unknown; scope?: unknown };
@@ -4357,9 +4345,6 @@ async function handleEmailSender(ctx: ApiRouteContext): Promise<Response> {
   if (ctx.request.method === "GET") {
     return jsonResponse({ emailSender: await emailSenderState(ctx) });
   }
-  if (ctx.request.method !== "PUT") {
-    return methodNotAllowed();
-  }
   const actor = ctx.actor!;
   const body = (await readJsonObject(ctx.request, {
     limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES,
@@ -4398,9 +4383,6 @@ async function handleWompiNotificationSettings(ctx: ApiRouteContext): Promise<Re
     return jsonResponse({
       wompiNotifications: await loadWompiNotificationSettings(ctx.repo)
     });
-  }
-  if (ctx.request.method !== "PUT") {
-    return methodNotAllowed();
   }
   const actor = ctx.actor!;
   const body = (await readJsonObject(ctx.request, {
@@ -4466,9 +4448,6 @@ async function handleWompiNotificationSettings(ctx: ApiRouteContext): Promise<Re
 async function handleAlertEmailSetting(ctx: ApiRouteContext): Promise<Response> {
   if (ctx.request.method === "GET") {
     return jsonResponse({ alertEmail: (await ctx.repo.getSetting(ALERT_EMAIL_SETTING_KEY)) ?? "" });
-  }
-  if (ctx.request.method !== "PUT") {
-    return methodNotAllowed();
   }
   const actor = ctx.actor!;
   const body = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as { alertEmail?: unknown };
@@ -4537,9 +4516,6 @@ async function handleBrandingLogoStream(env: Env, repo: Repository, slot: Brandi
 // Write branding name + color (OWNER). Both fields are required; validation errors
 // carry Spanish messages. The audit never logs anything sensitive (name/color only).
 async function handleBrandingSettings(ctx: ApiRouteContext): Promise<Response> {
-  if (ctx.request.method !== "PUT") {
-    return methodNotAllowed();
-  }
   const actor = ctx.actor!;
   const body = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as { displayName?: unknown; accentColor?: unknown; supportEmail?: unknown };
   let displayName: string;
@@ -4598,9 +4574,6 @@ async function handleBrandingLogoSettings(ctx: ApiRouteContext, slot: BrandingLo
       metadata: {}
     });
     return jsonResponse({ ok: true, [slot.versionField]: null });
-  }
-  if (ctx.request.method !== "PUT") {
-    return methodNotAllowed();
   }
   const actor = ctx.actor!;
   let contentType: string;
@@ -4870,9 +4843,6 @@ async function handleCredentials(ctx: ApiRouteContext): Promise<Response> {
   if (ctx.request.method === "GET") {
     return jsonResponse({ credentials: credentialStatus(ctx.env) });
   }
-  if (ctx.request.method !== "POST") {
-    return methodNotAllowed();
-  }
 
   const input = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "throw" })) as unknown as CredentialUpdateInput;
   if (input.environment !== "test" && input.environment !== "production") {
@@ -4936,9 +4906,6 @@ async function handleStripeSettings(ctx: ApiRouteContext): Promise<Response> {
         webhookHealth
       }
     });
-  }
-  if (ctx.request.method !== "POST") {
-    return methodNotAllowed();
   }
   const input = (await readJsonObject(ctx.request, {
     limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES,
@@ -5115,7 +5082,6 @@ function stripeProviderErrorSummary(error: unknown): { type: string; code: strin
 }
 
 async function handleStripeWebhookSecretStage(ctx: ApiRouteContext): Promise<Response> {
-  if (ctx.request.method !== "POST") return methodNotAllowed();
   const body = await readJsonObject(ctx.request, {
     limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES,
     malformed: "throw"
@@ -5135,7 +5101,6 @@ async function handleStripeWebhookSecretStage(ctx: ApiRouteContext): Promise<Res
 }
 
 async function handleStripeWebhookSecretPromote(ctx: ApiRouteContext): Promise<Response> {
-  if (ctx.request.method !== "POST") return methodNotAllowed();
   try {
     const patch = buildStripeWebhookPromotionPatch(ctx.env);
     const stagedSecret = ctx.env.STRIPE_WEBHOOK_SECRET_NEXT!.trim();
@@ -5160,7 +5125,6 @@ async function handleStripeWebhookSecretPromote(ctx: ApiRouteContext): Promise<R
 }
 
 async function handleStripeWebhookSecretCancel(ctx: ApiRouteContext): Promise<Response> {
-  if (ctx.request.method !== "POST") return methodNotAllowed();
   try {
     return await applyStripeWebhookSecretAction(
       ctx,
@@ -5212,9 +5176,6 @@ function stripeCredentialMutationError(error: unknown): Response {
 
 async function handleCredentialWriterToken(ctx: ApiRouteContext): Promise<Response> {
   const actor = ctx.actor!;
-  if (ctx.request.method !== "POST") {
-    return methodNotAllowed();
-  }
   const body = (await readJsonObject(ctx.request, { limitBytes: AUTHENTICATED_JSON_BODY_LIMIT_BYTES, malformed: "empty-object" })) as { token?: unknown };
   const token = typeof body.token === "string" ? body.token.trim() : "";
   if (!token) {
@@ -5679,7 +5640,7 @@ async function handleDocumentRoute(
   repo: Repository,
   actor: AuthUser,
   documentId: string,
-  action?: string
+  action?: DocumentAction
 ): Promise<Response> {
   const document = await repo.getDteDocument(documentId);
   if (!document) {

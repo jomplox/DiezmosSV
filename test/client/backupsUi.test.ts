@@ -42,7 +42,6 @@ describe("monthly backups UI contract", () => {
     // Missing months reuse the existing retention-export endpoint with a confirm dialog.
     expect(appSource).toContain("/api/admin/retention-export?month=");
     expect(appSource).toContain("window.confirm");
-    // Authenticated download follows the fetch + blob + Authorization pattern.
     expect(appSource).toContain("Verificar");
     expect(appSource).toContain("Descargar");
     expect(appSource).toContain("Exportar mes");

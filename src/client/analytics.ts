@@ -1,3 +1,4 @@
+import { elSalvadorDateParts, elSalvadorDayKey } from "../shared/elSalvadorCalendar";
 import type {
   AnalyticsFunnel,
   AnalyticsHeatmapCell,
@@ -41,25 +42,20 @@ function isoDay(date: Date): string {
   return `${date.getUTCFullYear()}-${month < 10 ? "0" : ""}${month}-${day < 10 ? "0" : ""}${day}`;
 }
 
-// El Salvador local "today" from a UTC instant (fixed UTC-6). Presets are computed in
-// local time so "Este mes" starts on the first of the local month.
-function elSalvadorToday(now: Date): Date {
-  return new Date(now.getTime() - 6 * 3_600_000);
-}
-
 // Date-range presets. "Personalizado" carries the current custom bounds (defaults to
 // the last 90 days) and is what the two date inputs edit.
 export function analyticsRangePresets(now: Date): AnalyticsRangePreset[] {
-  const local = elSalvadorToday(now);
-  const year = local.getUTCFullYear();
-  const month = local.getUTCMonth();
-  const today = isoDay(local);
+  // Presets are El Salvador local, so "Este mes" starts on the first of the local month.
+  const nowIso = now.toISOString();
+  const { year, month: monthNumber, day } = elSalvadorDateParts(nowIso);
+  const month = monthNumber - 1;
+  const today = elSalvadorDayKey(nowIso);
   const monthStart = isoDay(new Date(Date.UTC(year, month, 1)));
   const threeMonthsAgo = isoDay(new Date(Date.UTC(year, month - 2, 1)));
   const yearStart = isoDay(new Date(Date.UTC(year, 0, 1)));
   const priorYearStart = isoDay(new Date(Date.UTC(year - 1, 0, 1)));
   const priorYearEnd = isoDay(new Date(Date.UTC(year - 1, 11, 31)));
-  const ninetyAgo = isoDay(new Date(local.getTime() - 89 * 86_400_000));
+  const ninetyAgo = isoDay(new Date(Date.UTC(year, month, day - 89)));
   return [
     { id: "mes", label: "Este mes", from: monthStart, to: today },
     { id: "trimestre", label: "Últimos 3 meses", from: threeMonthsAgo, to: today },

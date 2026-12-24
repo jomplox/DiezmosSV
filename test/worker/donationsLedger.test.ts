@@ -273,6 +273,22 @@ describe("donations ledger repository", () => {
     expect(await ids({ limit: 25, to: "2026-09-28" })).toEqual(["stripe_gift_edge", "stripe_gift_ana"]);
   });
 
+  it.each([
+    ["29 February", "2028-02-29", "2028-02-29T06:00:00.000Z", "2028-03-01T05:59:59.999Z"],
+    ["31 December", "2026-12-31", "2026-12-31T06:00:00.000Z", "2027-01-01T05:59:59.999Z"],
+    ["1 January", "2027-01-01", "2027-01-01T06:00:00.000Z", "2027-01-02T05:59:59.999Z"]
+  ])("filters %s from its first to its last local millisecond", async (_name, day, first, last) => {
+    const shift = (iso: string, ms: number) => new Date(Date.parse(iso) + ms).toISOString();
+    seedUsGift(database, { id: "stripe_gift_before", settledAt: shift(first, -1) });
+    seedUsGift(database, { id: "stripe_gift_first", settledAt: first });
+    seedUsGift(database, { id: "stripe_gift_last", settledAt: last });
+    seedUsGift(database, { id: "stripe_gift_after", settledAt: shift(last, 1) });
+
+    const page = await repo.listDonations({ limit: 25, from: day, to: day });
+
+    expect(page.donations.map((row) => row.id)).toEqual(["stripe_gift_last", "stripe_gift_first"]);
+  });
+
   it("pages with a stable keyset cursor across both lanes, including timestamp ties", async () => {
     const tie = "2026-09-28T16:00:00.000Z";
     seedSvGift(database, { id: "di_a", paidAt: tie });

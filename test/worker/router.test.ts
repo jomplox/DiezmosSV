@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AuthUser } from "../../src/worker/services/auth";
-import { dispatchRoutes, type RoutableContext } from "../../src/worker/routes/router";
+import type { AuthUser, Role } from "../../src/worker/services/auth";
+import { dispatchRoutes, type ProtectedContext, type RoutableContext, type Route } from "../../src/worker/routes/router";
 
 const user: AuthUser = {
   id: "user-1",
@@ -21,21 +21,15 @@ function context(input: { method?: string; pathname?: string } = {}): RoutableCo
   };
 }
 
+const reached = async () => new Response("reached");
+
 describe("dispatchRoutes", () => {
-  it("dispatches an exact string pathname", async () => {
-    const response = await dispatchRoutes(
-      [{ pattern: "/api/example", handler: async () => new Response("matched") }],
-      context(),
-      vi.fn()
-    );
-
-    await expect(response?.text()).resolves.toBe("matched");
-  });
-
   it("exposes regular expression capture groups as params", async () => {
     const response = await dispatchRoutes(
       [{
+        method: "GET",
         pattern: /^\/api\/documents\/([^/]+)\/(\d+)$/,
+        public: true,
         handler: async (ctx) => new Response(ctx.params.join(":"))
       }],
       context({ pathname: "/api/documents/invoice/42" }),
@@ -45,11 +39,11 @@ describe("dispatchRoutes", () => {
     await expect(response?.text()).resolves.toBe("invoice:42");
   });
 
-  it("uses the first matching route in declaration order", async () => {
+  it("uses the first matching entry in declaration order", async () => {
     const response = await dispatchRoutes(
       [
-        { pattern: "/api/example", handler: async () => new Response("first") },
-        { pattern: "/api/example", handler: async () => new Response("second") }
+        { method: "GET", pattern: "/api/example", public: true, handler: async () => new Response("first") },
+        { method: "GET", pattern: "/api/example", public: true, handler: async () => new Response("second") }
       ],
       context(),
       vi.fn()
@@ -58,65 +52,74 @@ describe("dispatchRoutes", () => {
     await expect(response?.text()).resolves.toBe("first");
   });
 
-  it("continues after a method mismatch instead of manufacturing 405", async () => {
+  it("answers null for a path no entry has, without authorizing", async () => {
     const authorize = vi.fn();
-    const response = await dispatchRoutes(
-      [{
-        method: "POST",
-        pattern: "/api/example",
-        handler: async () => new Response("unexpected")
-      }],
-      context({ method: "GET", pathname: "/api/example" }),
+
+    await expect(dispatchRoutes(
+      [{ method: "GET", pattern: "/api/other", role: "ADMIN", handler: reached }],
+      context(),
       authorize
-    );
-    expect(response).toBeNull();
+    )).resolves.toBeNull();
     expect(authorize).not.toHaveBeenCalled();
   });
 
-  it("dispatches a method-agnostic route after a path match", async () => {
-    const response = await dispatchRoutes(
-      [
-        { method: "POST", pattern: "/api/example", handler: async () => new Response("post") },
-        { pattern: "/api/example", handler: async () => new Response("any-method") }
-      ],
-      context({ method: "GET" }),
-      vi.fn()
-    );
-
-    await expect(response?.text()).resolves.toBe("any-method");
-  });
-
-  it("authorizes fixed, callback, and null roles before handlers and exposes the actor", async () => {
+  it("hands a protected handler the actor its fixed or computed role authorized", async () => {
     const actor = { ...user, id: "actor-1" };
     const authorize = vi.fn(() => actor);
-    const fixedContext = context();
-    const callbackContext = context();
-    const nullRoleContext = context();
-    const fixedHandler = vi.fn(async (ctx: RoutableContext) => new Response(ctx.actor?.id));
-    const callbackHandler = vi.fn(async (ctx: RoutableContext) => new Response(ctx.actor?.id));
-    const nullRoleHandler = vi.fn(async (ctx: RoutableContext) => new Response(String(ctx.actor)));
 
-    await expect(dispatchRoutes(
-      [{ pattern: "/api/example", role: "ADMIN", handler: fixedHandler }],
-      fixedContext,
-      authorize
-    ).then((response) => response?.text())).resolves.toBe("actor-1");
-    await expect(dispatchRoutes(
-      [{ pattern: "/api/example", role: () => "OPERATOR", handler: callbackHandler }],
-      callbackContext,
-      authorize
-    ).then((response) => response?.text())).resolves.toBe("actor-1");
-    await expect(dispatchRoutes(
-      [{ pattern: "/api/example", role: () => null, handler: nullRoleHandler }],
-      nullRoleContext,
-      authorize
-    ).then((response) => response?.text())).resolves.toBe("null");
+    for (const role of ["ADMIN", (): Role => "OPERATOR"] as const) {
+      const response = await dispatchRoutes(
+        [{ method: "GET", pattern: "/api/example", role, handler: async (ctx) => new Response(ctx.actor.id) }],
+        context(),
+        authorize
+      );
+      await expect(response?.text()).resolves.toBe("actor-1");
+    }
+    expect(authorize.mock.calls).toEqual([[user, "ADMIN"], [user, "OPERATOR"]]);
+  });
 
-    expect(authorize).toHaveBeenCalledTimes(2);
-    expect(authorize).toHaveBeenNthCalledWith(1, user, "ADMIN");
-    expect(authorize).toHaveBeenNthCalledWith(2, user, "OPERATOR");
-    expect(fixedHandler).toHaveBeenCalledAfter(authorize);
-    expect(callbackHandler).toHaveBeenCalledAfter(authorize);
-    expect(nullRoleHandler).toHaveBeenCalledWith(expect.objectContaining({ actor: null }));
+  it("does not run a handler its caller is refused", async () => {
+    const handler = vi.fn(reached);
+    const refuse = () => { throw new Error("refused"); };
+
+    for (const method of ["GET", "POST"]) {
+      await expect(dispatchRoutes(
+        [{ method: "GET", pattern: "/api/example", role: "ADMIN", handler }],
+        context({ method }),
+        refuse
+      )).rejects.toThrow("refused");
+    }
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("authorizes a method no entry takes for the path's first entry, then answers 405", async () => {
+    const authorize = vi.fn(() => user);
+    const response = await dispatchRoutes(
+      [
+        { method: "GET", pattern: "/api/example", role: "VIEWER", handler: reached },
+        { method: "PUT", pattern: "/api/example", role: "OWNER", handler: reached }
+      ],
+      context({ method: "DELETE" }),
+      authorize
+    );
+
+    expect(response?.status).toBe(405);
+    expect(authorize.mock.calls).toEqual([[user, "VIEWER"]]);
   });
 });
+
+// What the entry type refuses. `npm run typecheck` checks it: an unused @ts-expect-error fails.
+const pattern = "/api/example";
+const refusedByType: Route<RoutableContext>[] = [
+  // @ts-expect-error no method
+  { pattern, role: "OWNER", handler: reached },
+  // @ts-expect-error neither a role nor the public marker
+  { method: "GET", pattern, handler: reached },
+  // @ts-expect-error both a role and the public marker
+  { method: "GET", pattern, public: true, role: "OWNER", handler: reached },
+  // @ts-expect-error a role that can be null
+  { method: "GET", pattern, role: () => null, handler: reached },
+  // @ts-expect-error a handler that needs an actor, in a public entry
+  { method: "GET", pattern, public: true, handler: async (ctx: ProtectedContext<RoutableContext>) => new Response(ctx.actor.id) }
+];
+void refusedByType;
