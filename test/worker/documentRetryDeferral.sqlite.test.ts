@@ -5,7 +5,7 @@ import type { Env } from "../../src/worker/types";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
 import { emisorConfig } from "./support/dteFixtures";
 import { migratedDatabase } from "./support/migratedDatabase";
-import { sqliteD1 } from "./support/sqliteD1";
+import { SqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { jsonResponse, sha256Hex } from "./support/workerFetchHelpers";
 
@@ -49,7 +49,8 @@ describe("operator retry of a signed CDE", () => {
   it.each(["FAILED", "SIGNED"])("defers a %s CDE while MH sign-in is down, and the scheduled job completes it", async (status) => {
     const rig = await buildRig(status);
     try {
-      rig.mh.signIn = async () => new Response("unavailable", { status: 503 });
+      const signInDown = vi.fn(async () => new Response("unavailable", { status: 503 }));
+      rig.mh.signIn = signInDown;
 
       const response = await rig.retry();
 
@@ -64,6 +65,12 @@ describe("operator retry of a signed CDE", () => {
       expect(rig.transmissions()).toBe(0);
       // Same treatment as a new CDE in an outage: the donor gets the "en trámite" e-mail.
       expect(rig.sentEmailTypes()).toEqual(["dteReceiptTransitorio"]);
+
+      // Once deferred, the scheduled job owns the retry.
+      const again = await rig.retry();
+      expect(again.status).toBe(409);
+      await expect(again.json()).resolves.toMatchObject({ error: "document_not_retryable" });
+      expect(signInDown).toHaveBeenCalledTimes(1);
 
       rig.mh.signIn = signInAccepted;
       await rig.runScheduledJob();
@@ -127,10 +134,10 @@ async function buildRig(status: string) {
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  const db = sqliteD1(database);
+  const d1 = new SqliteD1(database);
   const emailSend = vi.fn(async () => ({ messageId: "provider-message" }));
   const runtime = {
-    DB: db,
+    DB: d1.database,
     APP_ENV: "local",
     MOCK_EXTERNAL_SERVICES: "false",
     EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -147,20 +154,7 @@ async function buildRig(status: string) {
     mh,
     emailSend,
     // Runs the action once, right before the first statement containing the given SQL executes.
-    runBefore: (sqlPart: string, action: () => Promise<void>) => {
-      const prepare = db.prepare;
-      db.prepare = (sql: string) => {
-        const statement = prepare(sql);
-        if (!sql.includes(sqlPart)) return statement;
-        db.prepare = prepare;
-        const first = statement.first.bind(statement) as () => Promise<unknown>;
-        statement.first = (async () => {
-          await action();
-          return first();
-        }) as typeof statement.first;
-        return statement;
-      };
-    },
+    runBefore: (sqlPart: string, action: () => Promise<void>) => d1.pauseBefore(({ sql }) => sql.includes(sqlPart), action),
     deliverQueueMessage: () =>
       worker.queue(
         {
