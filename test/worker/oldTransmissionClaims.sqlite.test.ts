@@ -177,24 +177,30 @@ describe("an accepted CDE whose invalidation is left without a result", () => {
 });
 
 describe("the alert comes last in the scheduled job", () => {
-  it.each<[string, (rig: Rig) => void]>([
-    ["never gets an answer from the mail provider", (rig) => mailProvider(rig).mockImplementation(
-      (message) => isClaimAlert(message as { subject: string }) ? new Promise(() => undefined) : Promise.resolve({ messageId: "provider-message" })
-    )],
-    ["cannot read the claims", (rig) => rig.d1.failOn("fiscal_operation_claimed_at < ?")]
-  ])("so one that %s stops no other work", async (_name, arrange) => {
+  // Each runs the job until it can go no further.
+  it.each<[string, (rig: Rig) => Promise<unknown>]>([
+    ["never gets an answer from the mail provider", (rig) => new Promise<void>((asked) => {
+      mailProvider(rig).mockImplementation((message) => {
+        if (!isClaimAlert(message as { subject: string })) return Promise.resolve({ messageId: "provider-message" });
+        asked();
+        return new Promise(() => undefined);
+      });
+      void tick(rig);
+    })],
+    ["cannot read the claims", (rig) => {
+      rig.d1.failOn("fiscal_operation_claimed_at < ?");
+      return tick(rig);
+    }]
+  ])("so one that %s stops no other work", async (_name, run) => {
     const rig = await stuckRig("operator retry", connectionDrops);
     age(rig, HOUR + 1);
     insertRow(rig.database, "donation_intents", makeIntent({ id: "intent_expiring", expires_at: "2020-01-01T00:00:00.000Z" }));
     // The certificate check is the job's last other piece of work, and says so by e-mail.
     rig.runtime.MH_CERT_XML = String(rig.runtime.MH_CERT_XML).replace("<activo>", `<validity><notAfter>${new Date(Date.now() + 5 * DAY * 60_000).toISOString()}</notAfter></validity><activo>`);
-    arrange(rig);
 
-    void tick(rig);
-    await vi.waitFor(() => {
-      expect(storedRows(rig.database, "donation_intents")).toMatchObject([{ status: "EXPIRED" }]);
-      expect(storedRows(rig.database, "audit_logs").map(({ action }) => action)).toContain("ALERT_SENT:CERT_EXPIRING");
-    });
+    await run(rig);
+    expect(storedRows(rig.database, "donation_intents")).toMatchObject([{ status: "EXPIRED" }]);
+    expect(storedRows(rig.database, "audit_logs").map(({ action }) => action)).toContain("ALERT_SENT:CERT_EXPIRING");
   });
 });
 

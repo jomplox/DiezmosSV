@@ -626,11 +626,17 @@ describe("operational alert dispatch", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const db = migratedDatabase();
       insertRow(db, "app_settings", { key: "alert_email", value: "stuck@example.org, owner@example.org" });
-      const send = vi.fn((message: unknown) =>
-        (message as { to: string }).to === "stuck@example.org" ? never() : Promise.resolve({ messageId: "alert-1" })
-      );
+      // One alert is stuck at the provider, and the other is sent and no longer against the clock.
+      const onlyOneWaits = meeting(3);
+      const send = vi.fn((message: unknown) => {
+        if ((message as { to: string }).to !== "stuck@example.org") return Promise.resolve({ messageId: "alert-1" });
+        void onlyOneWaits();
+        return never();
+      });
+      const d1 = new SqliteD1(db);
+      d1.pauseBefore(({ sql, args }) => sql.includes("UPDATE operational_alert_deliveries") && args.includes("SENT"), () => { void onlyOneWaits(); });
       const env = {
-        DB: sqliteD1(db),
+        DB: d1.database,
         ISSUANCE_QUEUE: {} as Queue,
         ASSETS: {} as Fetcher,
         MOCK_EXTERNAL_SERVICES: "false",
@@ -640,11 +646,10 @@ describe("operational alert dispatch", () => {
       let settled = false;
       const sending = sendOperationalAlert(env, new Repository(env.DB), alert).then(() => { settled = true; });
 
-      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2), { interval: 1 });
+      await onlyOneWaits();
       await vi.advanceTimersByTimeAsync(19_000);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1_000);
-      await vi.waitFor(() => expect(settled).toBe(true), { interval: 1 });
       await sending;
 
       // The provider may have taken it, so its outcome is unknown and nobody sends it twice.
@@ -685,14 +690,18 @@ describe("operational alert dispatch", () => {
         expires_at: "2026-01-01T00:00:00.000Z"
       });
       const intentStatus = () => storedRows(rig.database, "donation_intents")[0].status;
-      const send = vi.mocked((rig.runtime.EMAIL as SendEmail).send);
-      send.mockImplementation(never);
+      const asked = meeting(2);
+      vi.mocked((rig.runtime.EMAIL as SendEmail).send).mockImplementationOnce(() => {
+        void asked();
+        return never();
+      });
 
-      void rig.run["scheduled job"]();
-      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { interval: 1 });
+      const job = rig.run["scheduled job"]();
+      await asked();
       expect(intentStatus()).not.toBe("EXPIRED");
       await vi.advanceTimersByTimeAsync(20_000);
-      await vi.waitFor(() => expect(intentStatus()).toBe("EXPIRED"), { interval: 1 });
+      await job;
+      expect(intentStatus()).toBe("EXPIRED");
     });
   });
 });
