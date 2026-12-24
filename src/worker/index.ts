@@ -134,6 +134,7 @@ import { aggregateDonorContacts, buildContactsCsv, resolveContactColumns, contac
 import { buildDonorExplorerCsv, donorExplorerCsvFilename } from "./services/donorExport";
 import { buildF960Csv, buildF960Selection, buildF960Xlsx, XLSX_MIME, type F960Selection } from "./services/f960";
 import { MhClient, MhPreDispatchError } from "./services/mhClient";
+import { dispatchToMh } from "./services/mhDispatch";
 import { IssuancePipeline } from "./services/pipeline";
 import { loadPdfBrandingLogo, renderDtePdf } from "./services/pdf";
 import { auditContextFrom } from "./services/requestContext";
@@ -5916,54 +5917,42 @@ async function handleDocumentRoute(
       return jsonResponse({ ok: true, queued: true });
     }
     const claimId = newId("fiscal");
-    const claimed = await repo.claimDocumentTransmission(document.id, document.status, document.signed_jws, claimId);
-    if (!claimed) {
-      return jsonResponse(
-        { error: "document_retry_in_progress", message: "Ya hay una operación fiscal en curso para este documento." },
-        { status: 409 }
-      );
-    }
-    // Once dispatch has started, a transport exception cannot prove that MH did
-    // not accept the document. Keep the durable claim so another retry cannot
-    // create a second fiscal side effect before reconciliation.
-    let result;
-    try {
-      result = await new MhClient(env).transmitDte({
+    const dispatch = await dispatchToMh(env, repo, {
+      cde: {
+        id: document.id,
         ambiente: document.environment,
-        version: 2,
         tipoDte: document.tipo_dte,
         codigoGeneracion: document.codigo_generacion,
         signedJws: document.signed_jws
-      });
-    } catch (error) {
-      if (error instanceof MhPreDispatchError) {
-        // MH never received the CDE, so it is deferred like a new one: the scheduled job
-        // keeps trying. Any other failure keeps the claim, because MH may have it.
-        const updated = await new IssuancePipeline(env).deferTransmission(document.id, claimId, error.message);
-        if (updated.status !== "SIGNED" || !updated.transmission_deferred_at) {
-          return jsonResponse(
-            { error: "document_retry_in_progress", message: "La operación fiscal ya no pertenece a este reintento." },
-            { status: 409 }
-          );
-        }
-        await repo.createAudit({ actorType: "USER", actorId: actor.id, action: "DTE_RETRY_ENQUEUED", entityType: "dte_document", entityId: document.id, summary: "Hacienda no disponible; transmisión diferida" });
-        return jsonResponse({ ok: true, deferred: true }, { status: 202 });
-      }
-      throw error;
-    }
-    const completed = await repo.completeDocumentTransmission(document.id, claimId, {
-      status: result.accepted ? "ACCEPTED" : "REJECTED",
-      sello: result.selloRecibido,
-      mhEstado: result.estado,
-      observaciones: result.observaciones,
-      acceptedAt: result.accepted ? nowIso() : null
+      },
+      claim: { id: claimId, expectedStatus: document.status }
     });
-    if (!completed) {
-      return jsonResponse(
-        { error: "document_retry_in_progress", message: "La operación fiscal ya no pertenece a este reintento." },
-        { status: 409 }
+    const retryInProgress = (message: string) =>
+      jsonResponse({ error: "document_retry_in_progress", message }, { status: 409 });
+    if (dispatch.outcome === "claimLost") {
+      return retryInProgress(
+        dispatch.sent
+          ? "La operación fiscal ya no pertenece a este reintento."
+          : "Ya hay una operación fiscal en curso para este documento."
       );
     }
+    if (dispatch.outcome === "notSent") {
+      // MH never received the CDE, so it is deferred like a new one: the scheduled job
+      // keeps trying.
+      const updated = await new IssuancePipeline(env).deferTransmission(document.id, claimId, dispatch.error.message);
+      if (updated.status !== "SIGNED" || !updated.transmission_deferred_at) {
+        return retryInProgress("La operación fiscal ya no pertenece a este reintento.");
+      }
+      await repo.createAudit({ actorType: "USER", actorId: actor.id, action: "DTE_RETRY_ENQUEUED", entityType: "dte_document", entityId: document.id, summary: "Hacienda no disponible; transmisión diferida" });
+      return jsonResponse({ ok: true, deferred: true }, { status: 202 });
+    }
+    if (dispatch.outcome === "unknown") {
+      // Once dispatch has started, a transport exception cannot prove that MH did
+      // not accept the document. Keep the durable claim so another retry cannot
+      // create a second fiscal side effect before reconciliation.
+      throw dispatch.error;
+    }
+    const { result } = dispatch;
     await repo.createAudit({ actorType: "USER", actorId: actor.id, action: "DTE_RETRIED", entityType: "dte_document", entityId: document.id, summary: result.estado, metadata: result.raw });
     return jsonResponse({ ok: true, result });
   }
