@@ -1749,6 +1749,115 @@ test("fills Configuración from the load that did answer when a later one fails"
   }
 });
 
+test("keeps what the owner typed when an older settings load answers after a newer one failed", async ({ page }) => {
+  let reads = 0;
+  let releaseFirst = () => {};
+  const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/wompi-notifications") return false;
+    reads += 1;
+    if (reads === 1) {
+      await first;
+      await fulfillJson(route, {
+        wompiNotifications: {
+          emailsNotificacion: "guardado@example.org",
+          telefonosNotificacion: "70000001",
+          notificarTransaccionCliente: false
+        }
+      });
+    } else {
+      await fulfillJson(route, { error: "Configuración no disponible" }, 503);
+    }
+    return true;
+  });
+  const emails = page.getByLabel("Correos para notificaciones exitosas de Wompi");
+  const alertEmails = page.getByLabel("Correos para avisos operativos");
+  try {
+    await openView(page, "Configuración");
+    await expect.poll(() => reads).toBe(1);
+    await openView(page, "Analítica");
+    await openView(page, "Configuración");
+    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    await openSettings(page, /^Correo/);
+    await alertEmails.fill("avisos-nuevos@example.org");
+    await openSettings(page, /^Wompi/);
+    await emails.fill("nuevo@example.org");
+    releaseFirst();
+    // What the owner has not touched still takes the saved value.
+    await expect(page.getByLabel("Celulares para SMS exitosos de Wompi")).toHaveValue("70000001");
+    await expect(emails).toHaveValue("nuevo@example.org");
+    await openSettings(page, /^Correo/);
+    await expect(alertEmails).toHaveValue("avisos-nuevos@example.org");
+  } finally {
+    releaseFirst();
+  }
+});
+
+test("keeps the sender and template edits that an older settings load answers after", async ({ page }) => {
+  let reads = 0;
+  let releaseSecond = () => {};
+  const second = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/email-sender") {
+      reads += 1;
+      if (reads === 3) {
+        await fulfillJson(route, { error: "Configuración no disponible" }, 503);
+        return true;
+      }
+      const revised = reads === 2;
+      if (revised) await second;
+      await fulfillJson(route, {
+        emailSender: {
+          senderName: revised ? "Remitente revisado" : "Remitente",
+          senderAddress: "envios@example.org",
+          replyToAddress: revised ? "revisado@example.org" : "soporte@example.org"
+        }
+      });
+      return true;
+    }
+    if (url.pathname !== "/api/settings/email-templates") return false;
+    await fulfillJson(route, {
+      emailTemplates: {
+        definitions: [{
+          type: "dteReceipt",
+          scope: "SV_CDE",
+          label: "Envío de comprobante",
+          description: "Correo que recibe el donante con su CDE en PDF y JSON.",
+          defaultSubject: "Comprobante",
+          defaultBody: "Cuerpo",
+          placeholders: []
+        }],
+        placeholders: [],
+        templates: { dteReceipt: { subject: "Comprobante", body: "Cuerpo" } }
+      }
+    });
+    return true;
+  });
+  const senderName = page.getByLabel("Nombre visible del remitente");
+  const subject = page.getByLabel("Asunto — Envío de comprobante");
+  const refresh = page.getByTitle("Actualizar", { exact: true });
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Correo/);
+    await expect(senderName).toHaveValue("Remitente");
+    await refresh.click();
+    await expect.poll(() => reads).toBe(2);
+    await refresh.click();
+    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    await senderName.fill("Remitente nuevo");
+    await openSettings(page, /^Plantillas/);
+    await subject.fill("Asunto nuevo");
+    await openSettings(page, /^Correo/);
+    releaseSecond();
+    await expect(page.getByLabel("Correo para recibir respuestas (Reply-To)")).toHaveValue("revisado@example.org");
+    await expect(senderName).toHaveValue("Remitente nuevo");
+    await openSettings(page, /^Plantillas/);
+    await expect(subject).toHaveValue("Asunto nuevo");
+  } finally {
+    releaseSecond();
+  }
+});
+
 test("does not report a failed Configuración load once the operator has left the section", async ({ page }) => {
   let asked = false;
   let releaseFailure = () => {};
