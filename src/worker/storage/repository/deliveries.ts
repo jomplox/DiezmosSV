@@ -493,47 +493,97 @@ export async function claimManualEmailDelivery(
 }
 
 /**
- * Invalidation notices the scheduled job must settle, oldest first: never started, proven not
- * sent, or started with no result recorded. A notice without a claim token is older than the
- * job and is not its business; one that is on record as sent, by anyone, is done.
+ * SQL for how a CDE's invalidation notice ended, when it waits for a person; NULL when it does
+ * not. The scheduled job is finished with that notice, and one on record as sent settles it.
  */
-export async function listOwedInvalidationNotices(
-  db: D1Database
-): Promise<Array<{
+export function invalidationNoticeReview(documentIdSql: string): string {
+  return `(SELECT COALESCE(notice.outcome_class, 'UNKNOWN')
+             FROM email_deliveries AS notice
+            WHERE notice.document_id = ${documentIdSql}
+              AND notice.email_type = 'dteInvalidation'
+              AND notice.claim_token IS NOT NULL
+              AND notice.status = 'FAILED'
+              AND notice.retry_safe = 0
+              AND NOT EXISTS (
+                SELECT 1 FROM email_deliveries AS sent
+                 WHERE sent.document_id = notice.document_id
+                   AND sent.email_type = 'dteInvalidation' AND sent.status = 'SENT'
+              )
+            LIMIT 1)`;
+}
+
+// A run sends one at a time and a send may take 15 seconds to time out, twice over when its
+// alert does too. The jobs after this one wait for all of them.
+const INVALIDATION_NOTICES_PER_RUN = 5;
+const ALERT_RETRY_INTERVAL_MS = 60 * 60 * 1000;
+
+export interface OwedInvalidationNotice {
   id: string;
   document_id: string;
   status: "PENDING" | "FAILED";
+  retry_safe: 0 | 1;
+  outcome_class: EmailDeliveryOutcomeClass | null;
   claim_token: string;
   provider_dispatch_started_at: string | null;
   created_at: string;
-}>> {
+  /** How many of its alerts ended without proof that they were or were not sent. */
+  unconfirmed_alerts: number;
+}
+
+/**
+ * Invalidation notices the scheduled job must act on, the longest untouched first: never
+ * started, proven not sent, or started with no result recorded; and with `alerts`, those that
+ * wait for a person nobody has been told about. An alert counts as told once it is on record as
+ * sent, or once the provider was called and the answer was never recorded; any other is due
+ * again after an hour. A notice without a claim token is older than the job and is not its
+ * business; one that is on record as sent, by anyone, is done.
+ */
+export async function listOwedInvalidationNotices(
+  db: D1Database,
+  { alerts }: { alerts: boolean }
+): Promise<OwedInvalidationNotice[]> {
+  // The first alert's incident is the delivery's id; a later one adds a suffix to it.
+  const alertsOfNotice = `operational_alert_deliveries AS alert
+             WHERE alert.kind = 'EMAIL_FAILED' AND alert.entity_type = 'dte_document'
+               AND substr(alert.incident_id, 1, length(owed.id)) = owed.id`;
   const rows = await db
     .prepare(
-      `SELECT id, document_id, status, claim_token, provider_dispatch_started_at, created_at
+      `SELECT id, document_id, status, retry_safe, outcome_class, claim_token,
+              provider_dispatch_started_at, created_at,
+              (SELECT COUNT(DISTINCT alert.incident_id) FROM ${alertsOfNotice}
+                  AND alert.status = 'FAILED' AND alert.retry_safe = 0) AS unconfirmed_alerts
          FROM email_deliveries AS owed
         WHERE email_type = 'dteInvalidation'
           AND claim_token IS NOT NULL
           AND (
             (status = 'PENDING' AND claim_attempted_at < ?)
             OR (status = 'FAILED' AND retry_safe = 1)
+            OR (? AND status = 'FAILED' AND retry_safe = 0 AND NOT EXISTS (
+              SELECT 1 FROM ${alertsOfNotice}
+                 AND (
+                   alert.status = 'SENT'
+                   OR (alert.status = 'PENDING' AND alert.provider_dispatch_started_at IS NOT NULL)
+                   OR alert.claim_attempted_at > ?
+                 )
+            ))
           )
           AND NOT EXISTS (
             SELECT 1 FROM email_deliveries AS sent
              WHERE sent.document_id = owed.document_id
                AND sent.email_type = 'dteInvalidation' AND sent.status = 'SENT'
           )
-        ORDER BY created_at, id
-        LIMIT 25`
+        ORDER BY MAX(
+                   claim_attempted_at,
+                   COALESCE((SELECT MAX(alert.claim_attempted_at) FROM ${alertsOfNotice}), '')
+                 ), id
+        LIMIT ${INVALIDATION_NOTICES_PER_RUN}`
     )
-    .bind(new Date(Date.now() - EMAIL_DELIVERY_CLAIM_LEASE_MS).toISOString())
-    .all<{
-      id: string;
-      document_id: string;
-      status: "PENDING" | "FAILED";
-      claim_token: string;
-      provider_dispatch_started_at: string | null;
-      created_at: string;
-    }>();
+    .bind(
+      new Date(Date.now() - EMAIL_DELIVERY_CLAIM_LEASE_MS).toISOString(),
+      alerts ? 1 : 0,
+      new Date(Date.now() - ALERT_RETRY_INTERVAL_MS).toISOString()
+    )
+    .all<OwedInvalidationNotice>();
   return rows.results ?? [];
 }
 

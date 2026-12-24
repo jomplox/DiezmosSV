@@ -1,7 +1,7 @@
 import type { Ambiente, DteDocumentRecord } from "../../types";
 import { nowIso } from "../../utils/dates";
 import { newId, normalizeControlPrefix } from "../../utils/ids";
-import { emailDeliveryIdempotencyKey } from "./deliveries";
+import { emailDeliveryIdempotencyKey, invalidationNoticeReview } from "./deliveries";
 
 export interface DteDocumentListPage {
   documents: DteDocumentRecord[];
@@ -341,6 +341,10 @@ export async function listDteDocuments(
           )
         )
         OR (
+          dte_documents.status = 'INVALIDATED'
+          AND ${invalidationNoticeReview("dte_documents.id")} IS NOT NULL
+        )
+        OR (
           dte_documents.status IN (
             'PENDING', 'SIGNED', 'CONTINGENCY_PENDING'
           )
@@ -424,6 +428,7 @@ export async function listDteDocuments(
            WHERE email_type IN ('dteReceipt', 'dteReceiptTransitorio')
         )
         SELECT dte_documents.*,
+               ${invalidationNoticeReview("dte_documents.id")} AS invalidation_notice_review,
                ${receiptProjection}
           FROM dte_documents
           LEFT JOIN latest_receipt
@@ -442,6 +447,7 @@ export async function listDteDocuments(
            LIMIT ?
         )
         SELECT page_documents.*,
+               ${invalidationNoticeReview("page_documents.id")} AS invalidation_notice_review,
                ${receiptProjection}
           FROM page_documents
           LEFT JOIN email_deliveries AS latest_receipt

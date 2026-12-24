@@ -1655,8 +1655,10 @@ export class Repository {
     return claimManualEmailDeliveryRepository(this.db, input);
   }
 
-  async listOwedInvalidationNotices(): ReturnType<typeof listOwedInvalidationNoticesRepository> {
-    return listOwedInvalidationNoticesRepository(this.db);
+  async listOwedInvalidationNotices(
+    options: Parameters<typeof listOwedInvalidationNoticesRepository>[1]
+  ): ReturnType<typeof listOwedInvalidationNoticesRepository> {
+    return listOwedInvalidationNoticesRepository(this.db, options);
   }
 
   async markEmailDeliveryDispatchStarted(id: string, claimToken: string): Promise<boolean> {

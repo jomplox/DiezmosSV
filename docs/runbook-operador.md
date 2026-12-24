@@ -207,6 +207,9 @@ La sección **Fallos** reúne dos situaciones distintas:
   cuando el proveedor confirmó un fallo y **Correo por revisar** cuando el sistema no
   puede confirmar si el proveedor lo aceptó. El detalle explica si el envío se puede
   intentar otra vez con seguridad o necesita revisión.
+- Un CDE **Invalidado** aparece aquí con **Aviso por revisar** cuando el donante quizá no
+  recibió el aviso de su invalidación y el sistema ya no lo enviará. El detalle dice qué
+  hacer. Sale de la lista cuando soporte registra el aviso como enviado. Vea la sección 8.
 
 En una tarjeta **CDE NO CREADO**, **Número reservado** significa que el sistema apartó ese
 número para crear el mismo comprobante al reintentar; no significa que el CDE ya fue
@@ -303,8 +306,16 @@ o una operación que se deja sin efecto). Reglas importantes:
   panel muestra el tiempo restante y bloquea el botón cuando la ventana cierra.
 - Cuando Hacienda acepta la invalidación, **el donante recibe automáticamente un aviso por
   correo**. Si el correo no sale, el sistema lo reintenta durante 24 horas: no lo envíe por
-  su cuenta. Si el resultado queda en duda o el plazo se agota, llega la alerta **Aviso de
-  invalidación pendiente de revisión**, y solo entonces le toca a una persona.
+  su cuenta. Si el resultado queda en duda o el plazo se agota, el CDE aparece en **Fallos**
+  con **Aviso por revisar** y llega la alerta **Aviso de invalidación pendiente de
+  revisión**. Solo entonces le toca a una persona.
+- **Antes de enviar ese aviso a mano, revise siempre su estado.** Busque el CDE en **Fallos**.
+  Si no está allí con **Aviso por revisar**, no lo envíe: el aviso ya salió o el sistema
+  todavía lo está enviando, y el donante lo recibiría dos veces. Si está, envíelo una sola
+  vez y pida a soporte que lo registre de inmediato, antes de cualquier otro paso
+  ([cómo revisarlo y registrarlo](fiscal-claim-reconciliation.md#sending-an-invalidation-notice-by-hand)).
+  Las invalidaciones que soporte concilió con Hacienda no aparecen en **Fallos**; de ese
+  aviso se encarga soporte. **Reenviar correo** manda el comprobante, no este aviso.
 
 Para invalidar: seleccione el CDE, pulse **Invalidar** y, en la ventana **Confirmar
 invalidación**, elija el **Tipo de invalidación**:
@@ -330,13 +341,15 @@ recibirá automáticamente avisos cuando algo necesite atención:
 | **Mensaje de emisión agotó reintentos** | El caso agotó sus intentos automáticos. Si corresponde a un evento o pago de Wompi sin documento, abra **Fallos → CDE NO CREADO**, revise el error exacto guardado (sin datos sensibles) y pulse **Reintentar creación**. Si corresponde a un CDE avanzado o ya existente, abra ese CDE fallido en **Fallos** y revise el error del documento. En ambos casos, si el mismo error de validación se repite, contacte a soporte en vez de seguir reintentando. |
 | **Evento Wompi sin procesar** | Un pago de Wompi quedó estancado; el sistema intenta recuperarlo, pero conviene revisarlo. |
 | **Certificado del firmador por vencer** | El certificado de firma de Hacienda está por vencer (avisos a 30, 14 y 3 días). Coordine su renovación con soporte técnico. |
-| **Aviso de invalidación pendiente de revisión** | Hacienda aceptó la invalidación, pero el aviso al donante no pudo enviarse o no se sabe si llegó. El correo dice qué hacer. |
+| **Aviso de invalidación pendiente de revisión** | Hacienda aceptó la invalidación, pero el aviso al donante no pudo enviarse o no se sabe si llegó. El correo dice qué hacer, y el CDE queda en **Fallos** con **Aviso por revisar** aunque no haya correo de alertas. |
 
 Para configurar o cambiar esa dirección (rol Propietario): vaya a **Configuración → Correo**,
 escriba el correo en **Correo para avisos operativos** y pulse **Guardar correo de alertas**.
 
 El sistema evita repetir un aviso ya confirmado; si no puede confirmar si el proveedor lo aceptó,
-deja el caso para revisión técnica en vez de enviarlo otra vez automáticamente.
+deja el caso para revisión técnica en vez de enviarlo otra vez automáticamente. La excepción es
+**Aviso de invalidación pendiente de revisión**: si el proveedor no confirma la alerta, el sistema
+la repite cada hora hasta que una quede confirmada, así que puede llegar más de una vez.
 
 Además del correo, soporte supervisa cada incidente en **Workers Observability** de Cloudflare con
 el evento `operational_alert` y recibe la notificación mediante una política de **Cloudflare

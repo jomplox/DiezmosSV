@@ -1075,7 +1075,8 @@ Usuarios, Exportar, Configuración.
 - **Fallos** lista tanto los fallos a nivel de CDE (`FAILED` y `REJECTED` de MH) **como los fallos de
   emisión previos al CDE** — eventos aprobados de Wompi que murieron antes de que existiera un
   documento — con evidencia del error buscable y recuperación guiada, para que ninguna donación
-  aprobada se pierda en silencio.
+  aprobada se pierda en silencio. También lista, como **Aviso por revisar**, el CDE invalidado cuyo
+  aviso al donante espera a una persona.
 - **Analítica** grafica las tendencias del carril de Wompi (montos, conteos, mezcla diezmo/ofrenda)
   agrupadas en America/El_Salvador (UTC-6 fijo). Los CDE emitidos a mano (rápido/avanzado) se excluyen
   de los gráficos **por diseño** — no llevan `wompi_event_id`. Los totales de cabecera cuentan todos los

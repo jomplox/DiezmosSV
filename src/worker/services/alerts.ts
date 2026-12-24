@@ -61,6 +61,8 @@ export async function sendOperationalAlert(env: Env, repo: Repository, alert: Op
         email: new EmailService(env, undefined, branding)
       };
     })();
+    // Each target awaits it, but not one whose claim already failed.
+    emailContext.catch(() => undefined);
     for (const recipient of recipients) {
       targets.push(dispatchTarget(
         repo,
@@ -135,10 +137,6 @@ async function dispatchTarget(
       }
       providerDispatchStarted = true;
     });
-    await repo.finalizeOperationalAlertDelivery(claim.id, claim.claimToken, {
-      status: "SENT"
-    });
-    return { channel, executed: true, status: "SENT" };
   } catch (error) {
     const failure = classifyEmailDispatchError(error, providerDispatchStarted);
     try {
@@ -154,6 +152,13 @@ async function dispatchTarget(
     }
     return { channel, executed: true, status: "FAILED" };
   }
+  // Outside the try: once the provider accepted the alert, nothing may record it as failed.
+  try {
+    await repo.finalizeOperationalAlertDelivery(claim.id, claim.claimToken, { status: "SENT" });
+  } catch {
+    // Fail-closed as above: the claim stays PENDING and marked.
+  }
+  return { channel, executed: true, status: "SENT" };
 }
 
 async function recordChannelResult(

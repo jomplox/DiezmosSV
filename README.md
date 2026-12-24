@@ -1029,7 +1029,8 @@ Configuración.
   time; **ADMIN** and above.
 - **Fallos** lists both CDE-level failures (`FAILED` and MH `REJECTED`) **and pre-CDE issuance
   failures** — approved Wompi events that died before a document existed — with searchable error
-  evidence and guided recovery, so no approved donation is silently lost.
+  evidence and guided recovery, so no approved donation is silently lost. An invalidated CDE whose
+  notice to the donor waits for a person is listed too, as **Aviso por revisar**.
 - **Analítica** charts Wompi-lane trends (amounts, counts, diezmo/ofrenda mix) bucketed in
   America/El_Salvador (fixed UTC-6). Hand-issued CDEs (quick/advanced) are excluded from the charts
   **by design** — they carry no `wompi_event_id`. The headline totals count every channel (online,

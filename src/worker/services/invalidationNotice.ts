@@ -1,6 +1,6 @@
 import type { Repository } from "../storage/repository";
 import type { DteDocumentRecord, Env } from "../types";
-import { sendOperationalAlert } from "./alerts";
+import { ALERT_EMAIL_SETTING_KEY, normalizeAlertRecipients, sendOperationalAlert } from "./alerts";
 import type { EmailDispatchError } from "./email";
 import { logWorkerError } from "./observability";
 import { deliverReceipt } from "./receiptDelivery";
@@ -8,6 +8,10 @@ import { deliverReceipt } from "./receiptDelivery";
 // The notice that a CDE was invalidated. The issuer owes it to the donor, so it is saved as a
 // pending delivery together with the invalidation. The request that invalidated the CDE tries
 // first; the scheduled job takes what never started or provably was not sent.
+//
+// A notice the Worker stops trying waits for a person. Its closed delivery is the lasting sign:
+// Fallos and the CDE's page show it until a notice is on record as sent. Where an address is set
+// for alerts, the scheduled job also sees to it that one alert goes out.
 
 const RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -50,9 +54,10 @@ export async function sendInvalidationNotice(
   return { emailSent: false, emailError: "no se pudo confirmar el aviso al donante. El sistema lo revisará; no lo envíe por su cuenta." };
 }
 
-/** The scheduled job's part: settles what earlier attempts left owed. */
+/** The scheduled job's part: settles what earlier attempts left owed, a few notices per run. */
 export async function retryInvalidationNotices(env: Env, repo: Repository): Promise<void> {
-  for (const owed of await repo.listOwedInvalidationNotices()) {
+  const alerts = Boolean(normalizeAlertRecipients(await repo.getSetting(ALERT_EMAIL_SETTING_KEY)));
+  for (const owed of await repo.listOwedInvalidationNotices({ alerts })) {
     try {
       await settle(env, repo, owed);
     } catch (error) {
@@ -71,9 +76,14 @@ async function settle(
     return;
   }
   const actor = { actorType: "SYSTEM" } as const;
-  // Alert, then close. A stop in between is picked up again, and the alert still goes out once.
+  if (owed.status === "FAILED" && !owed.retry_safe) {
+    // Closed already, and nobody was told. An alert that ended unconfirmed is never sent again
+    // under its own incident, so the next one gets another.
+    const incidentId = owed.unconfirmed_alerts ? `${owed.id}:${owed.unconfirmed_alerts + 1}` : owed.id;
+    await alertPerson(env, repo, document, incidentId, owed.outcome_class ?? "UNKNOWN");
+    return;
+  }
   const giveUp = async (claim: { id: string; claimToken: string }, outcomeClass: "UNKNOWN" | "NOT_SENT", failureCode: string) => {
-    await leaveToPerson(env, repo, document, actor, claim.id, outcomeClass, failureCode);
     await repo.finalizeEmailDeliveryClaim(claim.id, claim.claimToken, {
       status: "FAILED",
       providerResponse: { code: failureCode },
@@ -83,6 +93,7 @@ async function settle(
       failureCode,
       retrySafe: false
     });
+    await leaveToPerson(env, repo, document, actor, claim.id, outcomeClass, failureCode);
   };
 
   if (owed.status === "PENDING" && owed.provider_dispatch_started_at) {
@@ -146,6 +157,7 @@ const PERSON_NEEDED = {
   NOT_SENT: "el aviso al donante no pudo enviarse en 24 horas y el sistema dejó de intentarlo. Envíelo una sola vez y registre la entrega"
 };
 
+/** For a delivery just closed. If this stops halfway, the scheduled job sends the alert. */
 async function leaveToPerson(
   env: Env,
   repo: Repository,
@@ -155,15 +167,25 @@ async function leaveToPerson(
   outcomeClass: keyof typeof PERSON_NEEDED,
   failureCode: string
 ): Promise<void> {
+  await auditFailure(env, repo, document, actor, outcomeClass, failureCode);
+  await alertPerson(env, repo, document, deliveryId, outcomeClass);
+}
+
+async function alertPerson(
+  env: Env,
+  repo: Repository,
+  document: DteDocumentRecord,
+  incidentId: string,
+  outcomeClass: keyof typeof PERSON_NEEDED
+): Promise<void> {
   await sendOperationalAlert(env, repo, {
     kind: "EMAIL_FAILED",
     title: "Aviso de invalidación pendiente de revisión",
     detail: `La invalidación del CDE ${document.numero_control} fue aceptada, pero ${PERSON_NEEDED[outcomeClass]}.`,
     entityType: "dte_document",
     entityId: document.id,
-    incidentId: deliveryId
+    incidentId
   });
-  await auditFailure(env, repo, document, actor, outcomeClass, failureCode);
 }
 
 async function auditFailure(
