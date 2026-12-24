@@ -1,3 +1,4 @@
+import { isTransmissionDeferred } from "../shared/documentActions";
 import type { AuditActorContext, AuditRow } from "./types";
 
 type DisplayRole = "VIEWER" | "OPERATOR" | "ADMIN" | "OWNER";
@@ -255,7 +256,7 @@ const CATALOG_LOWERCASE_WORDS = new Set(["a", "al", "con", "de", "del", "e", "el
 // ("En trámite"). Un SIGNED plano — transitorio de pipeline, sin marcador — se
 // sigue mostrando como Firmado.
 export function documentDisplayStatus(document: { status: string; transmission_deferred_at?: string | null }): string {
-  return document.status === "SIGNED" && document.transmission_deferred_at ? "TRANSMISSION_PENDING" : document.status;
+  return isTransmissionDeferred(document) ? "TRANSMISSION_PENDING" : document.status;
 }
 
 export function statusLabel(status: string | null | undefined): string {

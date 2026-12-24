@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { DOCUMENT_ACTION_STATES } from "../test/documentActionStates";
 
 const OWNER = {
   id: "ui-coverage-owner",
@@ -1192,6 +1193,52 @@ for (const section of ["Documentos", "Fallos"]) {
     failure = 401;
     await more.click();
     await expect(page.getByText("Su sesión expiró. Inicie sesión de nuevo.")).toBeVisible();
+  });
+}
+
+// The role is not part of the answer: a VIEWER sees the same buttons, and the Worker's routes
+// refuse the request.
+for (const role of ["OPERATOR", "VIEWER"]) {
+  test(`offers ${role} the actions each CDE's state allows`, async ({ page }) => {
+    const documents = DOCUMENT_ACTION_STATES.map((row, index) => ({
+      ...listedDocument(1), ...row.document, id: `dte_${index}`, codigo_generacion: `state-${index}`,
+      numero_control: `DTE-15-M001P004-${String(index).padStart(15, "0")}`
+    }));
+    await installOwnerAdmin(page, async (route, url) => {
+      if (url.pathname === "/api/documents") {
+        await fulfillJson(route, { documents, hasMore: false, nextCursor: null, limit: 50 });
+        return true;
+      }
+      if (/^\/api\/documents\/dte_\d+$/.test(url.pathname)) {
+        await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery: null, fiscalReconciliation: null, audit: [] });
+        return true;
+      }
+      return false;
+    });
+    await page.addInitScript((user) => localStorage.setItem("diezmos_user", JSON.stringify(user)), { ...OWNER, role });
+    await page.reload();
+
+    const rows = page.getByRole("table").locator("tbody tr");
+    await expect(rows).toHaveCount(documents.length);
+    const panel = page.locator(".detail-panel");
+    const offered = (name: string) => panel.getByRole("button", { name, exact: true }).isEnabled();
+    for (const [index, { state, document, resend, retry, invalidate }] of DOCUMENT_ACTION_STATES.entries()) {
+      await rows.nth(index).click();
+      await expect(panel).toContainText(documents[index].numero_control);
+      const shown = {
+        resend: await offered("Reenviar correo"),
+        retry: document.status === "REJECTED" ? "replaced by the correction" : await offered("Reintentar DTE"),
+        invalidate: await offered("Invalidar")
+      };
+      expect(shown, state).toEqual({
+        resend: resend === "allowed",
+        retry: document.status === "REJECTED" ? "replaced by the correction" : retry === "allowed",
+        invalidate: invalidate === "allowed"
+      });
+      if (document.status === "REJECTED" && !document.fiscal_operation_claim_id) {
+        expect(await offered("Corregir y reintentar"), state).toBe(role === "OPERATOR");
+      }
+    }
   });
 }
 
