@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   elSalvadorDayKey,
+  elSalvadorDayWindow,
   elSalvadorHourOfWeek,
+  elSalvadorMonth,
   elSalvadorMonthKey,
+  elSalvadorMonthWindow,
   elSalvadorRangeWindow,
-  elSalvadorWeekKey
-} from "../../src/worker/services/analytics";
-import { elSalvadorYearWindow } from "../../src/worker/services/certificate";
-import { elSalvadorMonth, previousElSalvadorMonth } from "../../src/worker/services/retention";
+  elSalvadorWeekKey,
+  elSalvadorYearWindow,
+  previousElSalvadorMonth
+} from "../../src/shared/elSalvadorCalendar";
 import { cdeInvalidationDeadline } from "../../src/shared/legalWindows";
 
 // El Salvador is UTC-6 all year, so local midnight is 06:00 UTC.
@@ -51,6 +54,20 @@ describe("El Salvador windows are half-open UTC instants", () => {
     ["a range across a year", "2026-12-01", "2027-01-31", "2026-12-01T06:00:00.000Z", "2027-02-01T06:00:00.000Z"]
   ])("day range: %s", (_name, from, to, startIso, endIso) => {
     expect(elSalvadorRangeWindow({ from, to })).toEqual({ startIso, endIso });
+  });
+
+  it.each([
+    ["2028-02", "2028-02-01T06:00:00.000Z", "2028-03-01T06:00:00.000Z"],
+    ["2026-12", "2026-12-01T06:00:00.000Z", "2027-01-01T06:00:00.000Z"],
+    ["2027-01", "2027-01-01T06:00:00.000Z", "2027-02-01T06:00:00.000Z"]
+  ])("month %s", (month, startIso, endIso) => {
+    expect(elSalvadorMonthWindow(month)).toEqual({ startIso, endIso });
+  });
+
+  // A day parsed as written and a range built from its numbers part ways before year 100.
+  it("keeps each day reading for a two-digit year", () => {
+    expect(elSalvadorDayWindow("0099-01-01").startIso).toBe("0099-01-01T06:00:00.000Z");
+    expect(elSalvadorRangeWindow({ from: "0099-01-01", to: "0099-01-01" }).startIso).toBe("1999-01-01T06:00:00.000Z");
   });
 
   it.each([
