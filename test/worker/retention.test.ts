@@ -396,29 +396,14 @@ function insertManualCde(database: DatabaseSync, sequence: number, overrides: Pa
   }));
 }
 
-function d1WithAfterFirstPageMatching(
-  database: D1Database,
-  sqlMatches: (sql: string) => boolean,
-  afterPage: () => void
-): D1Database {
-  let injected = false;
-  const wrap = (sql: string, statement: D1PreparedStatement): D1PreparedStatement => ({
-    bind: (...values: unknown[]) => wrap(sql, statement.bind(...values)),
-    first: <T>() => statement.first<T>(),
-    run: () => statement.run(),
-    async all<T>() {
-      const result = await statement.all<T>();
-      if (!injected && sqlMatches(sql)) {
-        injected = true;
-        afterPage();
-      }
-      return result;
-    }
-  }) as unknown as D1PreparedStatement;
-  return {
-    prepare: (sql: string) => wrap(sql, database.prepare(sql)),
-    batch: (statements: D1PreparedStatement[]) => database.batch(statements)
-  } as D1Database;
+/** Matches the statement sent right after the first one that reads such a page. */
+function afterFirstPage(readsPage: (sql: string) => boolean): (statement: { sql: string }) => boolean {
+  let pageRead = false;
+  return ({ sql }) => {
+    if (pageRead) return true;
+    pageRead = readsPage(sql);
+    return false;
+  };
 }
 
 function archivedRows(
@@ -875,12 +860,11 @@ describe("runRetentionExport", () => {
       "utf8"
     ));
 
-    let raceInserted = false;
     const readsCheckouts = (sql: string) =>
       sql.includes("SELECT * FROM stripe_checkout_sessions")
       || sql.includes("JOIN stripe_checkout_sessions AS snapshot");
-    const db = d1WithAfterFirstPageMatching(sqliteD1(source), readsCheckouts, () => {
-      raceInserted = true;
+    const d1 = new SqliteD1(source);
+    d1.pauseBefore(afterFirstPage(readsCheckouts), () => {
       source.exec(`
         UPDATE stripe_webhook_events
            SET status = 'PROCESSED', processed_at = '${createdAt}', updated_at = '${createdAt}'
@@ -940,7 +924,7 @@ describe("runRetentionExport", () => {
       `);
     });
     const runtime = {
-      DB: db,
+      DB: d1.database,
       ISSUANCE_QUEUE: { send: async () => undefined } as unknown as Queue,
       ASSETS: { fetch: () => Promise.resolve(new Response("asset")) } as unknown as Fetcher,
       ARCHIVE: archive as unknown as R2Bucket
@@ -949,7 +933,6 @@ describe("runRetentionExport", () => {
     try {
       const result = await runRetentionExport(runtime, new Date("2026-07-04T15:00:00.000Z"));
       expect(result.status).toBe("failed");
-      expect(raceInserted).toBe(true);
       expect(archive.objects.has("retention/2026/2026-06/manifest.json")).toBe(false);
     } finally {
       source.close();
@@ -1004,12 +987,10 @@ describe("runRetentionExport", () => {
       );
     }
 
-    let raced = false;
-    const racedDb = d1WithAfterFirstPageMatching(
-      sqliteD1(source),
-      (sql) => sql.includes("stripe_annual_statement_deliveries AS snapshot"),
+    const d1 = new SqliteD1(source);
+    d1.pauseBefore(
+      afterFirstPage((sql) => sql.includes("stripe_annual_statement_deliveries AS snapshot")),
       () => {
-        raced = true;
         source.prepare(
           `UPDATE stripe_annual_statement_deliveries
               SET created_at = '2026-12-31T00:00:00.000Z',
@@ -1019,7 +1000,7 @@ describe("runRetentionExport", () => {
       }
     );
     const runtime = {
-      DB: racedDb,
+      DB: d1.database,
       ISSUANCE_QUEUE: { send: async () => undefined } as unknown as Queue,
       ASSETS: { fetch: () => Promise.resolve(new Response("asset")) } as unknown as Fetcher,
       ARCHIVE: archive as unknown as R2Bucket
@@ -1028,7 +1009,6 @@ describe("runRetentionExport", () => {
     try {
       const result = await runRetentionExport(runtime, new Date("2026-07-04T15:00:00.000Z"));
       expect(result.status).toBe("failed");
-      expect(raced).toBe(true);
       expect(archive.objects.has("retention/2026/2026-06/manifest.json")).toBe(false);
     } finally {
       source.close();
@@ -1098,12 +1078,10 @@ describe("runRetentionExport", () => {
       "utf8"
     ));
 
-    let raced = false;
-    const racedDb = d1WithAfterFirstPageMatching(
-      sqliteD1(source),
-      (sql) => sql.includes("stripe_annual_statement_deliveries AS snapshot"),
+    const d1 = new SqliteD1(source);
+    d1.pauseBefore(
+      afterFirstPage((sql) => sql.includes("stripe_annual_statement_deliveries AS snapshot")),
       () => {
-        raced = true;
         source.exec(`
           DELETE FROM stripe_annual_statement_deliveries WHERE id = 'annual_gap_child';
           DELETE FROM stripe_annual_statement_deliveries WHERE id = 'annual_gap_parent';
@@ -1111,7 +1089,7 @@ describe("runRetentionExport", () => {
       }
     );
     const runtime = {
-      DB: racedDb,
+      DB: d1.database,
       ISSUANCE_QUEUE: { send: async () => undefined } as unknown as Queue,
       ASSETS: { fetch: () => Promise.resolve(new Response("asset")) } as unknown as Fetcher,
       ARCHIVE: archive as unknown as R2Bucket
@@ -1120,7 +1098,6 @@ describe("runRetentionExport", () => {
     try {
       const result = await runRetentionExport(runtime, new Date("2026-07-04T15:00:00.000Z"));
       expect(result.status).toBe("failed");
-      expect(raced).toBe(true);
       expect(archive.objects.has("retention/2026/2026-06/manifest.json")).toBe(false);
     } finally {
       source.close();

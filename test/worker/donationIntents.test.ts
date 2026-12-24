@@ -277,6 +277,13 @@ describe("donation intents repository", () => {
     expect(storedIntent("di_taken")).toMatchObject({ status: "EXPIRED", document_id: "dte_41" });
   });
 
+  it("does not complete an intent that never got its payment link", async () => {
+    insertRow(database, "donation_intents", makeIntent({ id: "di_pending", status: "PENDING" }));
+
+    await expect(repository.markIntentCompleted("di_pending", "dte_42")).resolves.toBe(false);
+    expect(storedIntent("di_pending")).toMatchObject({ status: "PENDING", document_id: null });
+  });
+
   it("lists a bounded oldest-first page of expiring intents", async () => {
     // Oldest-first and capped, so attacker-created intents cannot force
     // one cron invocation to read (and deactivate) an unbounded row set.
@@ -284,6 +291,8 @@ describe("donation intents repository", () => {
     for (const minute of minutes) {
       insertRow(database, "donation_intents", makeIntent({
         id: `di_${String(minute).padStart(3, "0")}`,
+        // The index on status and expiry already reads one status oldest first.
+        status: minute % 2 === 0 ? "PENDING" : "LINK_CREATED",
         expires_at: new Date(Date.UTC(2026, 6, 5, 10, minute)).toISOString()
       }));
     }

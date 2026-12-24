@@ -970,6 +970,8 @@ describe("analytics endpoint", () => {
     insertDocument(db, accepted("doc_manual", null, 20000, "2026-06-11T18:00:00.000Z"));
     insertDocument(db, accepted("doc_manual_rejected", null, 7000, "2026-06-12T18:00:00.000Z", { status: "REJECTED" }));
     insertDocument(db, accepted("doc_manual_invalidated", null, 9000, "2026-06-13T18:00:00.000Z", { status: "INVALIDATED" }));
+    // An invalidation or a retry is deciding on this one, so it is not a gift to count yet.
+    insertDocument(db, accepted("doc_under_operation", "wompi_operation", 8000, "2026-06-13T19:00:00.000Z", { fiscal_operation_claim_id: "claim_operation" }));
     insertDocument(db, accepted("doc_other_environment", null, 40000, "2026-06-14T18:00:00.000Z", { environment: "01" }));
     insertDocument(db, accepted("doc_previous_month", "wompi_may", 3000, "2026-05-20T18:00:00.000Z"));
     insertDocument(db, accepted("doc_last_year", null, 1000, "2025-06-20T18:00:00.000Z"));
@@ -1065,7 +1067,7 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
-  }, 20_000);
+  });
 
   it("returns 422 when serialized analytics rows exceed eight MiB", async () => {
     const db = migratedDatabase();
@@ -1113,7 +1115,7 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
-  }, 20_000);
+  });
 
   it("accepts exactly ten thousand analytics rows", async () => {
     const db = migratedDatabase();
@@ -1135,7 +1137,7 @@ describe("analytics endpoint", () => {
     expect(
       d1.statements.find(({ sql }) => sql.includes("FROM donation_intents i"))?.args.at(-1)
     ).toBe(1);
-  }, 20_000);
+  });
 
   it("bounds document query pages for realistically amended donor emails", async () => {
     const db = migratedDatabase();
