@@ -2935,19 +2935,6 @@ function invalidationToast(result: { accepted?: boolean; result?: { estado?: str
   return "Invalidación enviada al Ministerio de Hacienda";
 }
 
-export function isRetryableDocument(document: Pick<DteDocument, "status" | "transmission_deferred_at" | "fiscal_operation_claim_id">): boolean {
-  if (document.fiscal_operation_claim_id) {
-    return false;
-  }
-  // Espejo del worker: un CDE diferido (SIGNED + transmission_deferred_at) no se
-  // reintenta manualmente — el cron de 15 minutos es el dueño del reintento. Un
-  // SIGNED plano (sin marcador) sigue siendo reintetable.
-  if (document.status === "SIGNED" && document.transmission_deferred_at) {
-    return false;
-  }
-  return ["SIGNED", "FAILED", "CONTINGENCY_PENDING"].includes(document.status);
-}
-
 export function isCorrectionReconciliationDocument(
   document: Pick<DteDocument, "status" | "fiscal_operation_claim_id">
 ): boolean {

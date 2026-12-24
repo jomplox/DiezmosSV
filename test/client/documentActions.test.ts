@@ -98,11 +98,10 @@ describe("confirming an invalidation", () => {
     expect(dialog(cde(accepted), AFTER_WINDOW).offered).toBe(false);
   });
 
-  // Today the open dialog does not notice an operation that started after it was opened.
   it.each([
-    ["was claimed", { fiscal_operation_claim_id: "fiscal_1" }],
-    ["went back to finalizing", { post_accept_finalized_at: null }]
-  ])("is still offered when the CDE %s meanwhile", (_case, change) => {
-    expect(dialog(cde({ ...accepted, ...change }), IN_WINDOW).offered).toBe(true);
+    ["another operation started", { fiscal_operation_claim_id: "fiscal_1" }, CLAIMED],
+    ["the CDE is not finalized", { post_accept_finalized_at: null }, FINALIZING]
+  ])("is refused with the reason once %s", (_case, change, hint) => {
+    expect(dialog(cde({ ...accepted, ...change }), IN_WINDOW)).toEqual({ offered: false, hint });
   });
 });
