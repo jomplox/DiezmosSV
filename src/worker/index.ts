@@ -5,7 +5,8 @@ import { certificateExpiry, signMhDocument } from "./domain/signer";
 import { N1CO_SIGNATURE_HEADER, N1coPayloadError, n1coWebhookFromOrder, parseN1coWebhookEvent, verifyN1coSignature } from "./domain/n1co";
 import { ambienteFromWompi, isApprovedDonation, normalizeWompiWebhook, verifyWompiHash, WompiPayloadError, wompiHashHeader, wompiWebhookFromPaymentLink } from "./domain/wompi";
 import { ALERT_EMAIL_SETTING_KEY, normalizeAlertRecipients, sendOperationalAlert } from "./services/alerts";
-import { AuthError, AuthService, BootstrapUnavailableError, InvalidLoginStepUpChallengeError, LOGIN_STEP_UP_TTL_MINUTES, PASSWORD_RESET_TTL_MINUTES, PasswordPolicyError, PasswordResetError, requireRole, type AuthUser, type Role, UserNotFoundError } from "./services/auth";
+import { AuthError, AuthService, BootstrapUnavailableError, PASSWORD_RESET_TTL_MINUTES, PasswordPolicyError, PasswordResetError, requireRole, type AuthUser, type Role, UserNotFoundError } from "./services/auth";
+import { authThrottleExpiresIso, authThrottleSinceIso, rateLimitKey } from "./services/authThrottle";
 import {
   CredentialWriterConfigError,
   StripeCredentialValidationError,
@@ -140,6 +141,7 @@ import { MhClient, MhPreDispatchError } from "./services/mhClient";
 import { IssuancePipeline } from "./services/pipeline";
 import { loadPdfBrandingLogo, renderDtePdf } from "./services/pdf";
 import { auditContextFrom } from "./services/requestContext";
+import { completeStepUp, signIn } from "./services/signIn";
 import { hasAccountAuditAudience, projectAuditRows, projectContingencyEvents } from "./services/auditProjection";
 import { BackupArchiveTooLargeError, BACKUP_MONTH_DOWNLOAD_MAX_BYTES, collectBackupMonthObjects, manifestedBackupTableKey, listBackupMonths, verifyBackupMonth } from "./services/backups";
 import { zipStored } from "./utils/zip";
@@ -215,14 +217,6 @@ const WOMPI_RECONCILIATION_RECHECK_MS = 10 * 60 * 1000;
 // the Wompi cadence; a donor polling the thank-you page may trigger at most one
 // order lookup per intent per this interval.
 const N1CO_STATUS_POLL_RECHECK_MS = 20 * 1000;
-// Auth throttling uses atomic claim ledgers for aggregate login attempts and
-// password-reset requests. Account-specific login failures remain keyed on
-// (email, caller IP), so a third party cannot lock out a victim's email by spamming
-// failures from another address while brute-force traffic from one IP is still capped.
-const AUTH_THROTTLE_WINDOW_MINUTES = 15;
-const LOGIN_FAILED_LIMIT = 5;
-const LOGIN_IP_ATTEMPT_LIMIT = 60;
-const LOGIN_MFA_ISSUANCE_LIMIT = 5;
 const PASSWORD_RESET_PAIR_LIMIT = 3;
 const PASSWORD_RESET_ACCOUNT_LIMIT = 3;
 const BOOTSTRAP_ATTEMPT_LIMIT = 10;
@@ -299,28 +293,6 @@ function wompiIssuanceOperationFailedResponse(): Response {
       message: "No se pudo completar la operación de emisión. Intente de nuevo."
     },
     { status: 500 }
-  );
-}
-
-function authThrottleSinceIso(): string {
-  return new Date(Date.now() - AUTH_THROTTLE_WINDOW_MINUTES * 60_000).toISOString();
-}
-
-function authThrottleExpiresIso(): string {
-  return new Date(Date.now() + AUTH_THROTTLE_WINDOW_MINUTES * 60_000).toISOString();
-}
-
-async function rateLimitKey(value: string | null): Promise<string> {
-  return sha256Hex(utf8Bytes(value?.trim() || "unknown"));
-}
-
-function loginMfaUnavailableResponse(): Response {
-  return jsonResponse(
-    {
-      error: "login_mfa_unavailable",
-      message: "No se pudo enviar el código de verificación. Intente de nuevo en unos minutos."
-    },
-    { status: 503 }
   );
 }
 
@@ -2263,91 +2235,25 @@ async function handleLogin(ctx: ApiRouteContext): Promise<Response> {
   const rejected = rejectUnsafePublicJsonMutation(ctx.request, ctx.url);
   if (rejected) return rejected;
   const body = (await readJsonObject(ctx.request, { limitBytes: PUBLIC_JSON_BODY_LIMIT_BYTES, malformed: "throw" })) as unknown as { email: string; password: string };
-  const normalizedEmail = String(body.email ?? "").trim().toLowerCase();
-  const { ip: callerIp } = auditContextFrom(ctx.request);
-  const claimNow = nowIso();
-  const accepted = await ctx.repo.claimLoginAttempt(
-    await rateLimitKey(callerIp),
-    claimNow,
-    authThrottleSinceIso(),
-    authThrottleExpiresIso(),
-    LOGIN_IP_ATTEMPT_LIMIT
-  );
-  if (!accepted) {
-    return jsonResponse(
-      {
-        error: "too_many_attempts",
-        message: "Demasiados intentos. Espere 15 minutos e intente de nuevo."
-      },
-      { status: 429 }
-    );
-  }
-  const recentFailures = await ctx.repo.countAuditEntriesSinceForIp("LOGIN_FAILED", normalizedEmail, callerIp, authThrottleSinceIso());
-  if (recentFailures >= LOGIN_FAILED_LIMIT) {
-    // Short-circuit before authenticating so a throttled attempt costs the same as
-    // any other rejection — no PBKDF2 work, no DB read, no timing signal. Keyed on
-    // (email, caller IP) so only the abusing IP is throttled, not the victim.
-    return jsonResponse({ error: "too_many_attempts", message: "Demasiados intentos. Espere 15 minutos e intente de nuevo." }, { status: 429 });
-  }
-  const accountFailures = await ctx.repo.countRecentAccountLoginFailures(
-    normalizedEmail,
-    authThrottleSinceIso()
-  );
-  let result;
-  try {
-    const credentials = await ctx.auth.verifyLoginCredentials(body.email, body.password);
-    if (accountFailures >= LOGIN_FAILED_LIMIT) {
-      const issuanceAccepted = await ctx.repo.claimLoginAttempt(
-        await rateLimitKey(
-          `login-step-up-issuance-v1:${credentials.userId}:${credentials.expectedAuthGeneration}`
-        ),
-        claimNow,
-        authThrottleSinceIso(),
-        authThrottleExpiresIso(),
-        LOGIN_MFA_ISSUANCE_LIMIT
+  const outcome = await signIn(ctx.env, { email: body.email, password: body.password, caller: auditContextFrom(ctx.request) });
+  switch (outcome.kind) {
+    case "signed-in":
+      return jsonResponse(outcome.session);
+    case "step-up-issued":
+      return jsonResponse(outcome.challenge, { status: 202 });
+    case "refused":
+      return jsonResponse({ error: "auth_error", message: "Credenciales inválidas" }, { status: 401 });
+    case "throttled":
+      return jsonResponse({ error: "too_many_attempts", message: "Demasiados intentos. Espere 15 minutos e intente de nuevo." }, { status: 429 });
+    case "step-up-unavailable":
+      return jsonResponse(
+        {
+          error: "login_mfa_unavailable",
+          message: "No se pudo enviar el código de verificación. Intente de nuevo en unos minutos."
+        },
+        { status: 503 }
       );
-      if (!issuanceAccepted) {
-        return loginMfaUnavailableResponse();
-      }
-      const issued = await ctx.auth.issueLoginStepUpChallenge(credentials);
-      try {
-        const branding = await loadEmailBranding(ctx.repo, ctx.env);
-        await new EmailService(ctx.env, DEFAULT_EMAIL_TEMPLATES, branding).sendLoginStepUpCode(
-          issued.user.email,
-          issued.user.name,
-          issued.code,
-          LOGIN_STEP_UP_TTL_MINUTES
-        );
-      } catch {
-        await ctx.auth.invalidateLoginStepUpChallenge(
-          issued.response.challengeId,
-          issued.response.continuationToken
-        );
-        await ctx.repo.createAudit({
-          action: "LOGIN_MFA_EMAIL_FAILED",
-          entityType: "user",
-          entityId: issued.user.id,
-          summary: "No se pudo enviar el código de verificación"
-        });
-        return loginMfaUnavailableResponse();
-      }
-      await ctx.repo.createAudit({
-        actorType: "USER",
-        actorId: issued.user.id,
-        action: "LOGIN_MFA_CHALLENGE_ISSUED",
-        entityType: "user",
-        entityId: issued.user.id,
-        summary: issued.user.email
-      });
-      return jsonResponse(issued.response, { status: 202 });
-    }
-    result = await ctx.auth.createSession(credentials);
-  } catch (error) {
-    await ctx.repo.createAudit({ action: "LOGIN_FAILED", entityType: "user", entityId: normalizedEmail, summary: error instanceof Error ? error.message : String(error) });
-    throw error;
   }
-  await ctx.repo.createAudit({ actorType: "USER", actorId: result.user.id, action: "LOGIN", entityType: "user", entityId: result.user.id, summary: result.user.email });
-  return jsonResponse(result);
 }
 
 async function handleLoginMfa(ctx: ApiRouteContext): Promise<Response> {
@@ -2357,33 +2263,22 @@ async function handleLoginMfa(ctx: ApiRouteContext): Promise<Response> {
     limitBytes: PUBLIC_JSON_BODY_LIMIT_BYTES,
     malformed: "throw"
   })) as { challengeId?: unknown; continuationToken?: unknown; code?: unknown };
-  try {
-    const result = await ctx.auth.completeLoginStepUpChallenge({
-      challengeId: String(body.challengeId ?? ""),
-      continuationToken: String(body.continuationToken ?? ""),
-      code: String(body.code ?? "")
-    });
-    await ctx.repo.createAudit({
-      actorType: "USER",
-      actorId: result.user.id,
-      action: "LOGIN",
-      entityType: "user",
-      entityId: result.user.id,
-      summary: result.user.email
-    });
-    return jsonResponse(result);
-  } catch (error) {
-    if (error instanceof InvalidLoginStepUpChallengeError) {
-      return jsonResponse(
-        {
-          error: "invalid_login_mfa_challenge",
-          message: error.message
-        },
-        { status: 400 }
-      );
-    }
-    throw error;
+  const outcome = await completeStepUp(ctx.env, {
+    challengeId: String(body.challengeId ?? ""),
+    continuationToken: String(body.continuationToken ?? ""),
+    code: String(body.code ?? ""),
+    caller: auditContextFrom(ctx.request)
+  });
+  if (outcome.kind === "refused") {
+    return jsonResponse(
+      {
+        error: "invalid_login_mfa_challenge",
+        message: "El código no es válido o ya expiró. Inicie sesión nuevamente."
+      },
+      { status: 400 }
+    );
   }
+  return jsonResponse(outcome.session);
 }
 
 async function handleLogout(ctx: ApiRouteContext): Promise<Response> {
