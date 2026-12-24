@@ -3089,6 +3089,9 @@ function parseNonNegativeIntegerParam(
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
+// D1 refuses a LIKE pattern over 50 bytes, and listDonors adds a % at each end.
+const DONOR_FILTER_MAX_BYTES = 48;
+
 function parseDonorFilterValues(url: URL, search: URLSearchParams): DonorFilterParseResult {
   const environment = ambienteValue(url.searchParams.get("environment"));
   if (!environment) {
@@ -3126,14 +3129,32 @@ function parseDonorFilterValues(url: URL, search: URLSearchParams): DonorFilterP
     };
   }
 
+  const documentValue = search.get("documentValue")?.trim() ?? "";
+  const name = search.get("name")?.trim() ?? "";
+  const email = search.get("email")?.trim() ?? "";
+  // listDonors drops spaces and hyphens from the document before matching it.
+  const patterns = [documentValue.replace(/[- ]/g, ""), name, email];
+  if (patterns.some((value) => utf8Bytes(value).byteLength > DONOR_FILTER_MAX_BYTES)) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          error: "invalid_donor_filters",
+          message: `Los filtros de documento, nombre y correo admiten hasta ${DONOR_FILTER_MAX_BYTES} caracteres. Las letras con tilde y la ñ cuentan como dos.`
+        },
+        { status: 400 }
+      )
+    };
+  }
+
   return {
     ok: true,
     filters: {
       environment,
       documentType: documentType || undefined,
-      documentValue: search.get("documentValue")?.trim() || undefined,
-      name: search.get("name")?.trim() || undefined,
-      email: search.get("email")?.trim() || undefined,
+      documentValue: documentValue || undefined,
+      name: name || undefined,
+      email: email || undefined,
       minTotalCents,
       maxTotalCents,
       giftType: giftTypeParam === "DIEZMO" || giftTypeParam === "OFRENDA"

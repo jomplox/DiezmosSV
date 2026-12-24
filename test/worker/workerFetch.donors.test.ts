@@ -178,6 +178,32 @@ describe("GET /api/donors", () => {
       });
     }
   });
+
+  it.each([
+    { field: "name", longest: "ñ".repeat(24), tooLong: `${"ñ".repeat(24)}a` },
+    { field: "email", longest: `${"a".repeat(36)}@example.org`, tooLong: `${"a".repeat(37)}@example.org` },
+    { field: "documentValue", longest: `${"1".repeat(24)}-${"1".repeat(24)}`, tooLong: "1".repeat(49) }
+  ])("refuses a $field filter whose LIKE pattern D1 would reject", async ({ field, longest, tooLong }) => {
+    const database = migratedDatabase();
+    await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
+    const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
+    const request = (path: string, value: string) => worker.fetch(
+      new Request(`https://example.org${path}?environment=00`, {
+        headers: { Authorization: "Bearer admin-token", "X-Search": new URLSearchParams({ [field]: value }).toString() }
+      }),
+      workerEnv
+    );
+
+    expect((await request("/api/donors", longest)).status).toBe(200);
+    for (const path of ["/api/donors", "/api/exports/donors.csv"]) {
+      const response = await request(path, tooLong);
+      expect(response.status, path).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: "invalid_donor_filters",
+        message: "Los filtros de documento, nombre y correo admiten hasta 48 caracteres. Las letras con tilde y la ñ cuentan como dos."
+      });
+    }
+  });
 });
 
 describe("GET /api/exports/donors.csv", () => {
