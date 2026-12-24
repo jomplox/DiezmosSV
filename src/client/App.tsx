@@ -2961,6 +2961,14 @@ export function isTransmissionReconciliationDocument(
     && !isCorrectionReconciliationDocument(document);
 }
 
+export function isInvalidationReconciliationDocument(
+  document: Pick<DteDocument, "status" | "fiscal_operation_claim_id" | "fiscal_operation_kind">
+): boolean {
+  return document.status === "ACCEPTED"
+    && Boolean(document.fiscal_operation_claim_id)
+    && document.fiscal_operation_kind === "INVALIDATION";
+}
+
 function fiscalCorrectionTargetKey(target: FiscalCorrectionTarget): string {
   return `${target.kind}:${target.id}`;
 }

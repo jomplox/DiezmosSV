@@ -23,6 +23,7 @@ const MH_TEST = "https://apitest.dtes.mh.gob.sv";
 const MH_PRODUCTION = "https://api.dtes.mh.gob.sv";
 const MH_AUTH_PATH = "/seguridad/auth";
 const MH_RECEPCION_PATH = "/fesv/recepciondte";
+const MH_ANULACION_PATH = "/fesv/anulardte";
 export const SELLO = "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE";
 const CERT_PASSWORD = "cert-password";
 const REQUEST_CLAIM = "fiscal_from_request";
@@ -103,7 +104,7 @@ export async function buildRig(caller: Caller, changes: Partial<DteDocumentRecor
   vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: RequestInit) => {
     const host = runtime.APP_ENV === "production" ? MH_PRODUCTION : MH_TEST;
     if (String(url) === host + MH_AUTH_PATH) return mh.signIn();
-    if (String(url) === host + MH_RECEPCION_PATH) {
+    if ([MH_RECEPCION_PATH, MH_ANULACION_PATH].some((path) => String(url) === host + path)) {
       transmitted.push(JSON.parse(String(init?.body)));
       return mh.reception();
     }
@@ -120,6 +121,7 @@ export async function buildRig(caller: Caller, changes: Partial<DteDocumentRecor
     MH_PASSWORD_TEST: "test-password",
     MH_AUTH_URL_TEST: MH_TEST + MH_AUTH_PATH,
     MH_RECEPCION_URL_TEST: MH_TEST + MH_RECEPCION_PATH,
+    MH_ANULACION_URL_TEST: MH_TEST + MH_ANULACION_PATH,
     MH_USER_PROD: "10000003520015",
     MH_PASSWORD_PROD: "production-password",
     MH_AUTH_URL_PROD: MH_PRODUCTION + MH_AUTH_PATH,
@@ -178,6 +180,14 @@ export async function buildRig(caller: Caller, changes: Partial<DteDocumentRecor
     runtime,
     run,
     transmitted,
+    invalidate: () => worker.fetch(
+      new Request(`https://example.org/api/documents/${onlyDocument(database).id}/invalidate`, {
+        method: "POST",
+        headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ tipoAnulacion: 2, motivoAnulacion: "Example" })
+      }),
+      runtime
+    ),
     document: () => onlyDocument(database),
     change: (values: Record<string, unknown>) => updateRow(database, "dte_documents", onlyDocument(database).id, values),
     /** The same CDE in the production deployment. */

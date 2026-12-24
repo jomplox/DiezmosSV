@@ -43,6 +43,7 @@ import {
   type FiscalCorrectionTarget,
   formatDateTime,
   isCorrectionReconciliationDocument,
+  isInvalidationReconciliationDocument,
   isTransmissionReconciliationDocument,
   receiptEmailFailureGuidance,
   shortCode,
@@ -253,6 +254,12 @@ export function DocumentTable({
                   )}
                   {showCorrectionAttention && isTransmissionReconciliationDocument(document) && (
                     <span className="receipt-email-failure">Resultado por conciliar</span>
+                  )}
+                  {showCorrectionAttention && isInvalidationReconciliationDocument(document) && (
+                    <span className="receipt-email-failure">Invalidación por conciliar</span>
+                  )}
+                  {showCorrectionAttention && document.status === "ACCEPTED" && !document.post_accept_finalized_at && (
+                    <span className="receipt-email-failure">Comprobante por completar</span>
                   )}
                 </span>
               </td>

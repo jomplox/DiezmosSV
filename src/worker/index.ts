@@ -842,11 +842,16 @@ async function handleScheduled(event: ScheduledEvent, env: Env): Promise<void> {
   } catch (error) {
     logWorkerError(env, "certificate_expiry_check_failed", error);
   }
-  // Last: it sends one e-mail per CDE, and a mail provider that never answers holds up what follows.
+  // Last: these send one e-mail per CDE, and a mail provider that never answers holds up what follows.
   try {
-    await pipeline.alertOnOldTransmissionClaims();
+    await pipeline.alertOnOldFiscalClaims();
   } catch (error) {
-    logWorkerError(env, "transmission_claim_alert_sweep_failed", error);
+    logWorkerError(env, "fiscal_claim_alert_sweep_failed", error);
+  }
+  try {
+    await pipeline.alertOnUnfinalizedCdes();
+  } catch (error) {
+    logWorkerError(env, "unfinalized_cde_alert_sweep_failed", error);
   }
 }
 

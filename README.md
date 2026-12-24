@@ -90,7 +90,7 @@ auditable, and cheap to run.
 | 🏷️ **White-label** | Rebrand the panel, donor pages, donor email, **the receipt PDF, and the annual certificate** with your church's display name, accent color, support address, and logos (stored in R2) from the **Marca** settings — no fork needed. An uploaded logo is fitted into the same reserved ink band as the built-in default, so the surrounding layout stays valid. |
 | 🛡️ **Secure access** | PBKDF2 password hashing, bearer-token sessions, role-based access control, self-service password reset, and D1-backed rate limiting on login, password reset, and public donation endpoints — with per-claim audit provenance. |
 | 📬 **Branded email** | All donor email is sent as branded HTML. Owners can edit separate subject/body templates for Salvadoran CDE receipts and invalidations, and for U.S. Stripe immediate acknowledgments, refund corrections/revocations, and annual statements. The U.S. PDF attachments remain fixed legal documents. |
-| 🚨 **Operational alerting** | Alerts a configurable email address on emission failures, receipt-delivery failures, MH unavailability, CDEs left without an MH result, stalled events, retention failures, and MH signer-certificate expiry. Each incident also emits a privacy-safe `operational_alert` Workers Logs event for independent Cloudflare Observability alerting and Notifications delivery. |
+| 🚨 **Operational alerting** | Alerts a configurable email address on emission failures, receipt-delivery failures, MH unavailability, CDEs left without an MH result, accepted CDEs left unfinished, stalled events, retention failures, and MH signer-certificate expiry. Each incident also emits a privacy-safe `operational_alert` Workers Logs event for independent Cloudflare Observability alerting and Notifications delivery. |
 | 🗃️ **Legal retention** | A monthly cron exports an immutable, hash-verified snapshot of all legal records to R2 for multi-year tax retention independent of D1. The **Respaldos mensuales** panel browses, verifies, and downloads each month as a ZIP. |
 
 > 💸 **Run it before you have credentials.** The default (local) `wrangler.toml` config sets
@@ -1030,8 +1030,10 @@ Configuración.
 - **Fallos** lists both CDE-level failures (`FAILED` and MH `REJECTED`) **and pre-CDE issuance
   failures** — approved Wompi events that died before a document existed — with searchable error
   evidence and guided recovery, so no approved donation is silently lost. It also lists a CDE whose
-  transmission has gone an hour without a recorded MH result; one alert a day names it until someone
-  reconciles it, and the Worker never resends it. An invalidated CDE whose notice to the donor waits
+  transmission or invalidation has gone an hour without a recorded MH result; one alert a day names
+  it until someone reconciles it, and the Worker never resends it. An accepted CDE that is still
+  unfinished after an hour, so that its donor may have no receipt, is listed as **Comprobante por
+  completar** and alerted on daily too. An invalidated CDE whose notice to the donor waits
   for a person is listed too, as **Aviso por revisar**.
 - **Analítica** charts Wompi-lane trends (amounts, counts, diezmo/ofrenda mix) bucketed in
   America/El_Salvador (fixed UTC-6). Hand-issued CDEs (quick/advanced) are excluded from the charts

@@ -106,6 +106,35 @@ it("keeps the claim of a CDE that its failed correction left PENDING, because no
   expect(rig.document()).toEqual(before);
 });
 
+it("releases an invalidation that was never sent, and the CDE can be invalidated again", async () => {
+  const rig = await buildRig("queue, panel CDE");
+  await rig.run["queue, panel CDE"]();
+  rig.d1.failOn("INSERT INTO dte_events");
+  rig.d1.failOn(STATEMENTS.release);
+  await rig.invalidate();
+  expect(rig.document()).toMatchObject({ status: "ACCEPTED", fiscal_operation_kind: "INVALIDATION", fiscal_operation_event_id: null });
+
+  const section = runbookSection("### Invalidation not sent");
+  expect(section).toContain("`'INVALIDATION'` in place of `'TRANSMISSION'`");
+  expect(section).toContain("`:expected_status` is `'ACCEPTED'`");
+  expect(reconcile(rig, { closeCorrection: false, kind: "INVALIDATION" })).toEqual([1, 1]);
+  expect(rig.document()).toMatchObject({ status: "ACCEPTED", fiscal_operation_claim_id: null, fiscal_operation_kind: null });
+
+  await rig.invalidate();
+  expect(rig.document()).toMatchObject({ status: "INVALIDATED", fiscal_operation_claim_id: null });
+});
+
+it("does not release an invalidation that has an event", async () => {
+  const rig = await buildRig("queue, panel CDE");
+  await rig.run["queue, panel CDE"]();
+  connectionDrops(rig);
+  await rig.invalidate();
+  const before = rig.document();
+  expect(before.fiscal_operation_event_id).toBeTruthy();
+  expect(reconcile(rig, { closeCorrection: false, kind: "INVALIDATION" })).toEqual([0, 0]);
+  expect(rig.document()).toEqual(before);
+});
+
 function runbookSection(title: string): string {
   const runbook = readFileSync("docs/fiscal-claim-reconciliation.md", "utf8");
   return runbook.slice(runbook.indexOf(title)).split(/\n###? /)[0];
@@ -114,9 +143,9 @@ function runbookSection(title: string): string {
 /** Runs the runbook's batch in one transaction and returns the changes of each statement. */
 function reconcile(
   rig: Rig,
-  { closeCorrection, recorded = {} }: { closeCorrection: boolean; recorded?: Record<string, string> }
+  { closeCorrection, kind = "TRANSMISSION", recorded = {} }: { closeCorrection: boolean; kind?: string; recorded?: Record<string, string> }
 ): number[] {
-  const statements = runbookSection(SECTION).match(/```sql\n([\s\S]*?)```/)![1].split(";").map((sql) => sql.trim()).filter(Boolean);
+  const statements = runbookSection(SECTION).match(/```sql\n([\s\S]*?)```/)![1].replaceAll("'TRANSMISSION'", `'${kind}'`).split(";").map((sql) => sql.trim()).filter(Boolean);
   expect(statements).toHaveLength(3);
   const { id, status, fiscal_operation_claim_id: claim } = rig.document();
   const values: Record<string, SQLInputValue> = {
