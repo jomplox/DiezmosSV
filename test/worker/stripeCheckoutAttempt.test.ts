@@ -158,12 +158,14 @@ describe("what a donor's request is told", () => {
 
   it("continues with the Checkout reserved just before its own reservation", async () => {
     d1.pauseBefore("INSERT OR IGNORE INTO stripe_checkout_sessions", async () => {
-      database.exec("DELETE FROM provider_creation_claims");
+      // The rival gets a claim of its own, so both of them reach the reservation.
+      database.exec("UPDATE provider_creation_claims SET stripe_request_id = 'unseen'");
       expect((await ask()).status).toBe(201);
     });
     expect(await ask()).toEqual({ status: 200, body: clientBody() });
     expect(stripe.createKeys).toEqual([firstKey]);
-    expect(database.prepare("SELECT COUNT(*) AS count FROM provider_creation_claims").get()).toEqual({ count: 1 });
+    expect(database.prepare("SELECT stripe_request_id FROM provider_creation_claims").all())
+      .toEqual([{ stripe_request_id: requestId }]);
   });
 
   it("fails when neither the reservation nor the release of its claim can be stored", async () => {
