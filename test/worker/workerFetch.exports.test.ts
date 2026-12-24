@@ -1,53 +1,57 @@
+import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import worker from "../../src/worker/index";
-import type { DteDocumentRecord } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
-import { makeDocument as testDocument } from "./fixtures";
+import type { DonationIntentRecord, DteDocumentRecord } from "../../src/worker/types";
+import { env } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertDocument, insertRow, openSession, storedRows } from "./support/rows";
+import { sqliteD1 } from "./support/sqliteD1";
+import { makeDocument as testDocument, makeIntent, numberedDocument } from "./fixtures";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 
 installWorkerFetchGlobals();
 
 describe("F960 CSV export", () => {
   it("exports donor names in Hacienda-required uppercase while preserving Spanish accents", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     const includedDocument = testDocument();
     const includedPayload = JSON.parse(includedDocument.plain_json) as {
       receptor: { nombre: string };
     };
     includedPayload.receptor.nombre = "José Ángel Peña de León";
     includedDocument.plain_json = JSON.stringify(includedPayload);
-    db.documents.push(
-      includedDocument,
-      {
-        ...testDocument(),
-        id: "doc_may",
-        codigo_generacion: "1E9A4B17-C473-4B75-B2C7-E5B06D076D3B",
-        numero_control: "DTE-15-M001P004-000000000000008",
-        issued_at: "2026-05-31T23:30:00.000Z",
-        accepted_at: "2026-05-31T23:31:00.000Z",
-        plain_json: JSON.stringify({
-          emisor: { nombre: "ExamplePerson1" },
-          receptor: { nombre: "Outside Range", correo: "outside@example.org", tipoDocumento: "13", numDocumento: "100000043" },
-          resumen: { valorTotal: 50 },
-          identificacion: { fecEmi: "2026-05-31", horEmi: "17:30:00", codigoGeneracion: "1E9A4B17-C473-4B75-B2C7-E5B06D076D3B" }
-        })
-      },
-      {
-        ...testDocument(),
-        id: "doc_failed",
-        codigo_generacion: "0E9A4B17-C473-4B75-B2C7-E5B06D076D3B",
-        numero_control: "DTE-15-M001P004-000000000000010",
-        status: "FAILED",
-        sello_recibido: null
-      }
-    );
+    insertDocument(db, includedDocument);
+    insertDocument(db, {
+      ...testDocument(),
+      id: "doc_may",
+      wompi_event_id: "wompi_may",
+      codigo_generacion: "1E9A4B17-C473-4B75-B2C7-E5B06D076D3B",
+      numero_control: "DTE-15-M001P004-000000000000008",
+      issued_at: "2026-05-31T23:30:00.000Z",
+      accepted_at: "2026-05-31T23:31:00.000Z",
+      plain_json: JSON.stringify({
+        emisor: { nombre: "ExamplePerson1" },
+        receptor: { nombre: "Outside Range", correo: "outside@example.org", tipoDocumento: "13", numDocumento: "100000043" },
+        resumen: { valorTotal: 50 },
+        identificacion: { fecEmi: "2026-05-31", horEmi: "17:30:00", codigoGeneracion: "1E9A4B17-C473-4B75-B2C7-E5B06D076D3B" }
+      })
+    });
+    insertDocument(db, {
+      ...testDocument(),
+      id: "doc_failed",
+      wompi_event_id: "wompi_failed",
+      codigo_generacion: "0E9A4B17-C473-4B75-B2C7-E5B06D076D3B",
+      numero_control: "DTE-15-M001P004-000000000000010",
+      status: "FAILED",
+      sello_recibido: null
+    });
 
     const response = await worker.fetch(
       new Request("https://example.org/api/exports/f960.csv?startDate=2026-06-01&endDate=2026-06-30", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -59,29 +63,27 @@ describe("F960 CSV export", () => {
   });
 
   it("neutralizes spreadsheet formulas in donor-controlled CSV fields", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    db.documents.push(
-      testDocument({
-        plain_json: JSON.stringify({
-          emisor: { nombre: "ExamplePerson1" },
-          receptor: {
-            nombre: '=HYPERLINK("https://evil.example",A1)',
-            correo: "donor@example.org",
-            tipoDocumento: "13",
-            numDocumento: "@PAYLOAD"
-          },
-          resumen: { valorTotal: 100 },
-          identificacion: { fecEmi: "2026-06-26", horEmi: "19:50:00" }
-        })
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
+    insertDocument(db, testDocument({
+      plain_json: JSON.stringify({
+        emisor: { nombre: "ExamplePerson1" },
+        receptor: {
+          nombre: '=HYPERLINK("https://evil.example",A1)',
+          correo: "donor@example.org",
+          tipoDocumento: "13",
+          numDocumento: "@PAYLOAD"
+        },
+        resumen: { valorTotal: 100 },
+        identificacion: { fecEmi: "2026-06-26", horEmi: "19:50:00" }
       })
-    );
+    }));
 
     const response = await worker.fetch(
       new Request("https://example.org/api/exports/f960.csv?startDate=2026-06-01&endDate=2026-06-30", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -93,15 +95,15 @@ describe("F960 CSV export", () => {
   });
 
   it("returns preview rows for the selected date range", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    db.documents.push(testDocument());
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
+    insertDocument(db, testDocument());
 
     const response = await worker.fetch(
       new Request("https://example.org/api/exports/f960?startDate=2026-06-01&endDate=2026-06-30", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -125,15 +127,15 @@ describe("F960 CSV export", () => {
   });
 
   it("returns an Excel inspection workbook with headers for the selected rows", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    db.documents.push(testDocument());
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
+    insertDocument(db, testDocument());
 
     const response = await worker.fetch(
       new Request("https://example.org/api/exports/f960.xlsx?startDate=2026-06-01&endDate=2026-06-30", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -149,15 +151,15 @@ describe("F960 CSV export", () => {
   });
 
   it("requires an admin role", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.documents.push(testDocument());
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    insertDocument(db, testDocument());
 
     const response = await worker.fetch(
       new Request("https://example.org/api/exports/f960.csv", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(403);
@@ -165,32 +167,31 @@ describe("F960 CSV export", () => {
 });
 
 describe("CRM contacts export", () => {
+  let sequence = 0;
   function seedWompiDonor(
-    db: InMemoryD1,
+    db: DatabaseSync,
     document: Partial<DteDocumentRecord>,
-    intent?: Record<string, unknown>
+    intent?: Partial<DonationIntentRecord>
   ): void {
-    const doc = testDocument({ wompi_event_id: `wompi_${document.id}`, ...document });
-    db.documents.push(doc);
+    const doc = numberedDocument(++sequence, document);
+    insertDocument(db, doc);
     if (intent) {
-      db.donationIntents.push({
+      insertRow(db, "donation_intents", makeIntent({
         id: `intent_${doc.id}`,
         status: "COMPLETED",
         document_id: doc.id,
         created_at: doc.issued_at,
         donor_phone: null,
-        direccion_complemento: null,
-        direccion_departamento: null,
-        donor_pais: null,
-        gift_type: null,
+        direccion_complemento: "",
+        direccion_departamento: "",
         ...intent
-      });
+      }));
     }
   }
 
   it("returns a BOM-prefixed CSV of unique Wompi-lane donors for the requested ambiente", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedWompiDonor(
       db,
       {
@@ -230,7 +231,7 @@ describe("CRM contacts export", () => {
       new Request("https://example.org/api/exports/contacts?environment=01", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -248,8 +249,8 @@ describe("CRM contacts export", () => {
   });
 
   it("records a CONTACTS_EXPORTED audit with the count and environment but no PII", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedWompiDonor(
       db,
       { id: "doc_ana", environment: "01", donor_email: "ana@example.org", donor_name: "Ana", issued_at: "2026-02-01T18:00:00.000Z" },
@@ -260,10 +261,10 @@ describe("CRM contacts export", () => {
       new Request("https://example.org/api/exports/contacts?environment=01", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
-    const audit = db.audits.find((row) => row.action === "CONTACTS_EXPORTED");
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "CONTACTS_EXPORTED");
     expect(audit).toBeDefined();
     expect(audit!.entity_type).toBe("export");
     expect(JSON.parse(String(audit!.metadata_json))).toEqual({ environment: "01", contacts: 1 });
@@ -274,14 +275,14 @@ describe("CRM contacts export", () => {
   });
 
   it("rejects a missing or invalid environment", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/exports/contacts", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(400);
@@ -289,15 +290,15 @@ describe("CRM contacts export", () => {
   });
 
   it("requires an admin role (viewer and operator are rejected)", async () => {
-    for (const role of ["VIEWER", "OPERATOR"]) {
-      const db = new InMemoryD1();
-      db.sessionUser = { id: "user_x", email: "x@example.org", name: "X", role };
+    for (const role of ["VIEWER", "OPERATOR"] as const) {
+      const db = migratedDatabase();
+      openSession(db, role, { id: "user_x", email: "x@example.org", name: "X" });
 
       const response = await worker.fetch(
         new Request("https://example.org/api/exports/contacts?environment=01", {
           headers: { Authorization: "Bearer test-token" }
         }),
-        env(db)
+        env(sqliteD1(db))
       );
 
       expect(response.status).toBe(403);
@@ -305,8 +306,8 @@ describe("CRM contacts export", () => {
   });
 
   it("restricts the export to a from/to date window (El Salvador local, inclusive)", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     // Before the window (2024) and inside the window (2025-06).
     seedWompiDonor(
       db,
@@ -323,7 +324,7 @@ describe("CRM contacts export", () => {
       new Request("https://example.org/api/exports/contacts?environment=01&from=2025-01-01&to=2025-12-31", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -336,8 +337,8 @@ describe("CRM contacts export", () => {
   });
 
   it("filters counted donations by giftType and drops donors with none", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedWompiDonor(
       db,
       { id: "doc_diez", environment: "01", donor_email: "ana@example.org", donor_name: "Ana", amount_cents: 3000, issued_at: "2026-02-01T18:00:00.000Z" },
@@ -353,7 +354,7 @@ describe("CRM contacts export", () => {
       new Request("https://example.org/api/exports/contacts?environment=01&giftType=DIEZMO", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -365,8 +366,8 @@ describe("CRM contacts export", () => {
   });
 
   it("emits only the requested columns and rejects an unknown column name with 400 Spanish", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
     seedWompiDonor(
       db,
       { id: "doc_ana", environment: "01", donor_email: "ana@example.org", donor_name: "Ana", amount_cents: 5000, issued_at: "2026-02-01T18:00:00.000Z" },
@@ -377,7 +378,7 @@ describe("CRM contacts export", () => {
       new Request("https://example.org/api/exports/contacts?environment=01&columns=nombre,correo", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(ok.status).toBe(200);
     const csv = new TextDecoder("utf-8").decode(new Uint8Array(await ok.arrayBuffer())).replace(/^﻿/, "");
@@ -387,7 +388,7 @@ describe("CRM contacts export", () => {
       new Request("https://example.org/api/exports/contacts?environment=01&columns=nombre,inventada", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(bad.status).toBe(400);
     const body = (await bad.json()) as { error: string; message: string };
@@ -396,14 +397,14 @@ describe("CRM contacts export", () => {
   });
 
   it("rejects a malformed or inverted date range with 400", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
+    const db = migratedDatabase();
+    openSession(db, "ADMIN");
 
     const inverted = await worker.fetch(
       new Request("https://example.org/api/exports/contacts?environment=01&from=2025-12-31&to=2025-01-01", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(inverted.status).toBe(400);
     await expect(inverted.json()).resolves.toMatchObject({ error: "invalid_export_range" });
@@ -412,7 +413,7 @@ describe("CRM contacts export", () => {
       new Request("https://example.org/api/exports/contacts?environment=01&from=2025-1-1&to=2025-12-31", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(malformed.status).toBe(400);
 
@@ -422,7 +423,7 @@ describe("CRM contacts export", () => {
           `https://example.org/api/exports/contacts?environment=01&from=${impossibleDate}&to=${impossibleDate}`,
           { headers: { Authorization: "Bearer test-token" } }
         ),
-        env(db)
+        env(sqliteD1(db))
       );
       expect(impossible.status, impossibleDate).toBe(400);
       await expect(impossible.json()).resolves.toMatchObject({ error: "invalid_export_range" });

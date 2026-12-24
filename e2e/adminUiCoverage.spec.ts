@@ -1117,6 +1117,37 @@ test("keeps the Documentos list compact and opens a CDE from the keyboard", asyn
   expect(await donorValue.evaluate((element) => getComputedStyle(element).fontSize)).toBe("14px");
 });
 
+test("shows a CDE's new state when it changed while its receipt was being resent", async ({ page }) => {
+  const message = "MH rechazó el CDE mientras se preparaba el correo. El comprobante no se envió.";
+  let document = listedDocument(1, {
+    status: "SIGNED", transmission_deferred_at: "2026-08-01T16:00:00.000Z", sello_recibido: null, mh_estado: null, accepted_at: null
+  });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/documents") {
+      await fulfillJson(route, { documents: [document], hasMore: false, nextCursor: null, limit: 50 });
+      return true;
+    }
+    if (url.pathname === "/api/documents/dte_01/resend") {
+      document = { ...document, status: "REJECTED", transmission_deferred_at: null, mh_estado: "RECHAZADO" };
+      await fulfillJson(route, { error: "receipt_superseded", message }, 409);
+      return true;
+    }
+    if (url.pathname === "/api/documents/dte_01") {
+      await fulfillJson(route, { donorDataVerified: false, receiptEmailDelivery: null, fiscalReconciliation: null, audit: [] });
+      return true;
+    }
+    return false;
+  });
+  const row = page.getByRole("table").locator("tbody tr").first();
+  await expect(row).toContainText("EN TRÁMITE");
+  await row.click();
+
+  await page.getByRole("button", { name: "Reenviar correo" }).click();
+
+  await expect(page.getByText(message)).toBeVisible();
+  await expect(row).toContainText("RECHAZADO");
+});
+
 test("lists each CDE as a card on a phone, without sideways scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installDocumentList(page);
@@ -1746,6 +1777,155 @@ test("fills Configuración from the load that did answer when a later one fails"
     await expect(page.getByLabel("Nombre visible del remitente")).toHaveValue("MISION EXAMPLEORGANIZATION");
   } finally {
     releaseFirst();
+  }
+});
+
+test("keeps what the owner typed when an older settings load answers after a newer one failed", async ({ page }) => {
+  let reads = 0;
+  let releaseFirst = () => {};
+  const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/wompi-notifications") return false;
+    reads += 1;
+    if (reads === 1) {
+      await first;
+      await fulfillJson(route, {
+        wompiNotifications: {
+          emailsNotificacion: "guardado@example.org",
+          telefonosNotificacion: "70000001",
+          notificarTransaccionCliente: false
+        }
+      });
+    } else {
+      await fulfillJson(route, { error: "Configuración no disponible" }, 503);
+    }
+    return true;
+  });
+  const emails = page.getByLabel("Correos para notificaciones exitosas de Wompi");
+  const alertEmails = page.getByLabel("Correos para avisos operativos");
+  try {
+    await openView(page, "Configuración");
+    await expect.poll(() => reads).toBe(1);
+    await openView(page, "Analítica");
+    await openView(page, "Configuración");
+    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    await openSettings(page, /^Correo/);
+    await alertEmails.fill("avisos-nuevos@example.org");
+    await openSettings(page, /^Wompi/);
+    await emails.fill("nuevo@example.org");
+    releaseFirst();
+    // What the owner has not touched still takes the saved value.
+    await expect(page.getByLabel("Celulares para SMS exitosos de Wompi")).toHaveValue("70000001");
+    await expect(emails).toHaveValue("nuevo@example.org");
+    await openSettings(page, /^Correo/);
+    await expect(alertEmails).toHaveValue("avisos-nuevos@example.org");
+  } finally {
+    releaseFirst();
+  }
+});
+
+test("keeps the newer settings when an older load answers after it", async ({ page }) => {
+  let reads = 0;
+  let releaseFirst = () => {};
+  const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname !== "/api/settings/wompi-notifications") return false;
+    reads += 1;
+    const older = reads === 1;
+    if (older) await first;
+    await fulfillJson(route, {
+      wompiNotifications: {
+        emailsNotificacion: older ? "anterior@example.org" : "vigente@example.org",
+        telefonosNotificacion: "",
+        notificarTransaccionCliente: false
+      }
+    });
+    return true;
+  });
+  const emails = page.getByLabel("Correos para notificaciones exitosas de Wompi");
+  try {
+    await openView(page, "Configuración");
+    await expect.poll(() => reads).toBe(1);
+    await openView(page, "Analítica");
+    await openView(page, "Configuración");
+    await openSettings(page, /^Wompi/);
+    await expect(emails).toHaveValue("vigente@example.org");
+    const olderAnswer = page.waitForResponse("**/api/settings/wompi-notifications");
+    releaseFirst();
+    await (await olderAnswer).finished();
+    await settleFrames(page);
+    await expect(emails).toHaveValue("vigente@example.org");
+  } finally {
+    releaseFirst();
+  }
+});
+
+test("keeps the sender and template edits that an older settings load answers after", async ({ page }) => {
+  let reads = 0;
+  let releaseSecond = () => {};
+  const second = new Promise<void>((resolve) => { releaseSecond = resolve; });
+  await installOwnerAdmin(page, async (route, url) => {
+    if (url.pathname === "/api/settings/email-sender") {
+      reads += 1;
+      if (reads === 3) {
+        await fulfillJson(route, { error: "Configuración no disponible" }, 503);
+        return true;
+      }
+      const revised = reads === 2;
+      if (revised) await second;
+      await fulfillJson(route, {
+        emailSender: {
+          senderName: revised ? "Remitente revisado" : "Remitente",
+          senderAddress: revised ? "envios-revisados@example.org" : "envios@example.org",
+          replyToAddress: revised ? "revisado@example.org" : "soporte@example.org"
+        }
+      });
+      return true;
+    }
+    if (url.pathname !== "/api/settings/email-templates") return false;
+    await fulfillJson(route, {
+      emailTemplates: {
+        definitions: [{
+          type: "dteReceipt",
+          scope: "SV_CDE",
+          label: "Envío de comprobante",
+          description: "Correo que recibe el donante con su CDE en PDF y JSON.",
+          defaultSubject: "Comprobante",
+          defaultBody: "Cuerpo",
+          placeholders: []
+        }],
+        placeholders: [],
+        templates: { dteReceipt: { subject: "Comprobante", body: "Cuerpo" } }
+      }
+    });
+    return true;
+  });
+  const senderName = page.getByLabel("Nombre visible del remitente");
+  const replyTo = page.getByLabel("Correo para recibir respuestas (Reply-To)");
+  const subject = page.getByLabel("Asunto — Envío de comprobante");
+  const refresh = page.getByTitle("Actualizar", { exact: true });
+  try {
+    await openView(page, "Configuración");
+    await openSettings(page, /^Correo/);
+    await expect(senderName).toHaveValue("Remitente");
+    await refresh.click();
+    await expect.poll(() => reads).toBe(2);
+    await refresh.click();
+    await expect(page.locator(".toast")).toContainText("Configuración no disponible");
+    await senderName.fill("Remitente nuevo");
+    await replyTo.fill("respuestas-nuevas@example.org");
+    await openSettings(page, /^Plantillas/);
+    await subject.fill("Asunto nuevo");
+    await openSettings(page, /^Correo/);
+    releaseSecond();
+    // The address is not a draft: it shows that the older answer has arrived.
+    await expect(page.getByText("Dirección activa: envios-revisados@example.org")).toBeVisible();
+    await expect(senderName).toHaveValue("Remitente nuevo");
+    await expect(replyTo).toHaveValue("respuestas-nuevas@example.org");
+    await openSettings(page, /^Plantillas/);
+    await expect(subject).toHaveValue("Asunto nuevo");
+  } finally {
+    releaseSecond();
   }
 });
 
