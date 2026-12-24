@@ -1,8 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import type { Env } from "../../src/worker/types";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
+import { setClock } from "./support/controlSeriesFixtures";
 import { advancedCdeDraft, emisorConfig } from "./support/dteFixtures";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { sqliteD1 } from "./support/sqliteD1";
@@ -10,6 +11,10 @@ import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { sha256Hex } from "./support/workerFetchHelpers";
 
 installWorkerFetchGlobals();
+
+// The counter's key depends on the year.
+beforeEach(() => setClock("2026-08-02T15:00:00.000Z"));
+afterEach(() => vi.useRealTimers());
 
 const validInput = {
   amount: "10",

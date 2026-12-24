@@ -356,14 +356,21 @@ admin-only backup download route.
 Restore the latest `document_sequences.ndjson` snapshot after Wompi events and
 DTE documents have been restored. After the authoritative fiscal-correction
 overlay, reconcile each `(environment, UPPER(control_prefix))` before allowing
-any new issuance. For each key, the safe next value is exactly:
+any new issuance. From 2027 on there is one counter per fiscal year: its
+`control_prefix` is the eight-character prefix followed by `@` and the year
+(`XXXXXXXX@2027`). The bare prefix keeps the series of 2026 and earlier. The
+number itself never carries the year. For each key, the safe next value is
+exactly:
 
 **MAX(snapshot `next_value`, restored document maximum + 1, restored Wompi reservation maximum + 1, restored fiscal-correction reservation maximum + 1)**
 
 The restored document maximum is the greatest trailing serial from
-`dte_documents.numero_control` for that environment/prefix. The restored
+`dte_documents.numero_control` for that environment, those eight characters and
+the years the key covers: the year of `identificacion.fecEmi` in `plain_json`
+for a key with `@`, 2026 and earlier for the bare prefix. Never take it across
+years, because each year starts again at 1. The restored
 Wompi reservation maximum is the greatest non-null
-`wompi_events.control_sequence` for the same environment/prefix. The restored
+`wompi_events.control_sequence` for the same environment and full `control_prefix`, year included. The restored
 fiscal-correction reservation maximum is the greatest non-null
 `fiscal_corrections.reserved_control_sequence` for the same
 environment/`reserved_control_prefix`. If one source has no row, omit that

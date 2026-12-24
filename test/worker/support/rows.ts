@@ -104,8 +104,15 @@ export function setNextSequence(database: DatabaseSync, value: number, environme
   ).run(environment, prefix, value);
 }
 
-/** The control number the next CDE of that ambiente and point of sale takes. */
+/**
+ * The control number the next CDE of that ambiente and point of sale takes, for 2026 or earlier.
+ * It fails when a later year has a counter, since a number taken there would not show.
+ */
 export function nextSequence(database: DatabaseSync, environment = "00", prefix = "M001P004"): number {
+  const later = database
+    .prepare("SELECT control_prefix FROM document_sequences WHERE environment = ? AND control_prefix LIKE ? || '@%'")
+    .get(environment, prefix);
+  if (later) throw new Error(`a number was taken from ${later.control_prefix}: fix the date in this test`);
   const row = database
     .prepare("SELECT next_value FROM document_sequences WHERE environment = ? AND control_prefix = ?")
     .get(environment, prefix);

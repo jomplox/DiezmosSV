@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildRig, STATEMENTS, type Caller, type Rig } from "./support/mhDispatchRig";
 import { storedRows } from "./support/rows";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
@@ -211,6 +211,41 @@ describe.each(CORRECTIONS)("a %s met by an outage of MH's sign-in", (caller) => 
       expectSentOnce(rig, `seed ${seed}`);
     }
   }, 30_000);
+});
+
+describe.each(CORRECTIONS)("a %s deferred on 31 December and sent in January", (caller) => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each<[string, (rig: Rig) => void]>([
+    ["the deferral is stored", () => undefined],
+    ["the deferral is not stored and the message comes back in January", (rig) => rig.d1.failOn(STATEMENTS.defer)]
+  ])("keeps its number and date, and takes none of the new year, when %s", async (_name, arrange) => {
+    // 31 December, 23:50 in El Salvador.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-01T05:50:00.000Z") });
+    const rig = await rigInOutage(caller);
+    arrange(rig);
+    const answer = await rig.run[caller]();
+    const numbered = () => {
+      const { codigo_generacion, numero_control, plain_json, signed_jws } = rig.document();
+      return { codigo_generacion, numero_control, plain_json, signed_jws };
+    };
+    const december = numbered();
+    const counters = storedRows(rig.database, "document_sequences");
+    expect(JSON.parse(december.plain_json).identificacion).toMatchObject({
+      fecEmi: "2026-12-31", numeroControl: december.numero_control
+    });
+    expect(counters).toMatchObject([{ control_prefix: "M001P004" }]);
+
+    // 1 January, 00:05.
+    vi.setSystemTime(new Date("2027-01-01T06:05:00.000Z"));
+    await settle(rig, caller, answer);
+    expectSentOnce(rig, "in January");
+    expect(numbered()).toEqual(december);
+    expect(rig.transmitted).toMatchObject([
+      { documento: december.signed_jws, codigoGeneracion: december.codigo_generacion }
+    ]);
+    expect(storedRows(rig.database, "document_sequences")).toEqual(counters);
+  });
 });
 
 /** mulberry32: the same sequence for the same seed, so that a failure can be run again. */

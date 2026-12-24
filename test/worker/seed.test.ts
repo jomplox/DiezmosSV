@@ -21,8 +21,9 @@ describe("seedAccount", () => {
 describe("seedCde", () => {
   it("issues a Wompi CDE under the identifiers its event reserved", async () => {
     const db = sqliteD1(migratedDatabase());
-    await seedCde(db);
-    const cde = await seedCde(db);
+    const issuedAt = "2026-08-02T15:00:00.000Z";
+    await seedCde(db, { issuedAt });
+    const cde = await seedCde(db, { issuedAt });
 
     expect(await new Repository(db).getWompiEventById(cde.wompi_event_id!)).toMatchObject({
       control_prefix: "M001P004",

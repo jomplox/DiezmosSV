@@ -1,7 +1,7 @@
 import type { Ambiente, DteDocumentRecord } from "../../types";
 import { UNDISPATCHED_CDE } from "../shared";
 import { nowIso } from "../../utils/dates";
-import { newId, normalizeControlPrefix } from "../../utils/ids";
+import { controlSeriesKey, newId } from "../../utils/ids";
 import { emailDeliveryIdempotencyKey, invalidationNoticeReview } from "./deliveries";
 
 export interface DteDocumentListPage {
@@ -48,19 +48,34 @@ const POST_ACCEPT_FINALIZATION_CLAIMABLE_PREDICATE = `(
   )
 )`;
 
+// Creates the counter of a series, or has trg_control_series_skip_used check the number it
+// stands on: another Worker version, counting elsewhere, may have used it since.
+export async function openControlSeries(
+  db: D1Database,
+  environment: Ambiente,
+  seriesKey: string
+): Promise<void> {
+  await db
+    .prepare("INSERT OR IGNORE INTO document_sequences (environment, control_prefix, next_value) VALUES (?, ?, 1)")
+    .bind(environment, seriesKey)
+    .run();
+  await db
+    .prepare("UPDATE document_sequences SET next_value = next_value WHERE environment = ? AND control_prefix = ?")
+    .bind(environment, seriesKey)
+    .run();
+}
+
 export async function nextControlSequence(
   db: D1Database,
   environment: Ambiente,
-  controlPrefix: string
+  controlPrefix: string,
+  fecEmi: string
 ): Promise<number> {
-  const normalizedPrefix = normalizeControlPrefix(controlPrefix);
-  await db
-    .prepare("INSERT OR IGNORE INTO document_sequences (environment, control_prefix, next_value) VALUES (?, ?, 1)")
-    .bind(environment, normalizedPrefix)
-    .run();
+  const seriesKey = controlSeriesKey(controlPrefix, fecEmi);
+  await openControlSeries(db, environment, seriesKey);
   const row = await db
     .prepare("UPDATE document_sequences SET next_value = next_value + 1 WHERE environment = ? AND control_prefix = ? RETURNING next_value - 1 AS value")
-    .bind(environment, normalizedPrefix)
+    .bind(environment, seriesKey)
     .first<{ value: number }>();
   if (!row) {
     throw new Error("No se pudo asignar la secuencia de control");
