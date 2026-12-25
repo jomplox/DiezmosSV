@@ -52,6 +52,7 @@ import {
   donationAmountValidationMessage,
   donationFormValidationMessage,
   donationIntentBody,
+  giftSentBy,
   donationStep1FieldErrors,
   giftLimitsFrom,
   donationStep1ValidationMessage,
@@ -524,6 +525,8 @@ describe("donar intent body", () => {
     distrito: "14"
   };
 
+  const empresa = { donorDocumentType: "36", donorName: "Empresa Ejemplo, S.A. de C.V." } as const;
+
   it("sends the donor-chosen geography and omits pais/donorName on the domestic path", () => {
     expect(donationIntentBody(base)).toEqual({
       amount: "10.00",
@@ -536,6 +539,25 @@ describe("donar intent body", () => {
       distrito: "14",
       pais: undefined,
     });
+  });
+
+  it.each([
+    ["the amount written with or without cents", { amount: "10" }, { amount: "10.00" }],
+    ["a DUI with or without its hyphen", {}, { donorDocument: "100000019" }],
+    ["a NIT with or without its hyphens", { ...empresa, donorDocument: "0614-000000-112-1" }, { ...empresa, donorDocument: "06140000001121" }],
+    ["a value the form keeps but does not send", {}, { donorName: "Ignorada" }]
+  ])("reads the same gift from %s", (_, one, other) => {
+    expect(giftSentBy({ ...base, ...one })).toBe(giftSentBy({ ...base, ...other }));
+  });
+
+  it.each([
+    ["amount", { amount: "10.01" }],
+    ["gift type", { giftType: "OFRENDA" }],
+    ["document", { donorDocument: "10000002-7" }],
+    ["unfinished document", { donorDocument: "10000001-" }],
+    ["place", { departamento: "", municipio: "", distrito: "" }]
+  ] as const)("reads another gift from another %s", (_, change) => {
+    expect(giftSentBy({ ...base, ...change })).not.toBe(giftSentBy(base));
   });
 
   it("omits giftType when none is chosen (legacy / US callers)", () => {

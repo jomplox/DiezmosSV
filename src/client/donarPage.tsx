@@ -68,6 +68,7 @@ import {
   donarStepIndicator,
   donationAmountValidationMessage,
   donationIntentBody,
+  giftSentBy,
   donationStep1FieldErrors,
   donationStep2FieldErrors,
   firstDonationFieldError,
@@ -103,7 +104,7 @@ import {
   unresolvedDonorBranding,
   type DonorBrandingState
 } from "./branding";
-import { awaitedGift, giftReceived, SV_HANDOFF_START, svHandoffReducer, type DonarIntent, type GiftIntent } from "./svHandoff";
+import { giftReceived, SV_HANDOFF_START, svHandoffReducer, type DonarIntent, type GiftIntent } from "./svHandoff";
 import { ORG_LOGO_PATHS, ORG_LOGO_VIEW_BOX } from "../worker/services/orgLogo";
 import { getCat008Districts, getCat013Municipalities, type CatalogOption } from "../shared/catalogs";
 import type { GiftLimits } from "../shared/donorIntake";
@@ -154,6 +155,9 @@ async function donarApi<T>(path: string, options: { method?: string; body?: unkn
   }
   return data as T;
 }
+
+const readGiftStatus = ({ intentId }: DonarIntent) =>
+  donarApi<{ status: string; paid: boolean }>(`${DONAR_INTENT_PATH}/${intentId}/status`);
 
 // Donor-facing catalog select: no codes, Spanish placeholder, label above.
 function DonarSelect({
@@ -479,9 +483,9 @@ export function DonarPage() {
     n1coEmbedUrl,
     n1coFrameLoaded,
     providerTab,
+    awaitedGifts,
     confirmedGifts
   } = handoff;
-  const awaited = awaitedGift(handoff);
   // The two-door chooser: /donar opens on a landing where the donor picks where
   // the gift goes (SV/mundo vs EE. UU.) before any form appears. Preseeded from
   // ?ruta=sv / ?ruta=eeuu; null keeps the donor on the chooser. Door "eeuu" opens
@@ -573,7 +577,12 @@ export function DonarPage() {
   giftToSendRef.current = giftToSend;
   const submitting = sentGift !== null && sentGift === giftToSend;
 
-  const confirmGift = (gift?: GiftIntent) => handoffEvent({ type: "confirmed", gift });
+  // What the El Salvador form would send as it stands, on any of its steps and on the chooser,
+  // which leads back to it.
+  const formNow = usDonation ? null : giftSentBy(form);
+  const formNowRef = useRef(formNow);
+  formNowRef.current = formNow;
+  const confirmGift = (gift?: GiftIntent) => handoffEvent({ type: "confirmed", gift, formNow: formNowRef.current });
 
   // Choose a door: record it in ?ruta (composing with — never clobbering — any
   // existing query) so a refresh keeps the door, then swap the view. null returns
@@ -594,7 +603,9 @@ export function DonarPage() {
     // ONE exception: the extranjero+país pair is cleared, because leftover
     // foreignResident+US state would re-forward an explicit SV-door choice to the
     // Stripe path forever.
-    setForm((current) => ({ ...current, foreignResident: false, pais: "" }));
+    if (next) {
+      setForm((current) => ({ ...current, foreignResident: false, pais: "" }));
+    }
     setMonthly(false);
     setStripeGiftType("TITHE");
     setUsProvider("stripe");
@@ -605,9 +616,6 @@ export function DonarPage() {
     setError("");
     setFieldErrors({});
     handoffEvent({ type: "left" });
-    if (next) {
-      handoffEvent({ type: "formChanged" });
-    }
     setDoor(next);
   };
 
@@ -616,13 +624,6 @@ export function DonarPage() {
   // happens on the next submit). editedFields narrows the clearing when a patch
   // bundles mechanical resets the donor did not type (the departamento cascade).
   const update = (patch: Partial<DonationFormInput>, editedFields?: readonly (keyof DonationFormInput)[]) => {
-    if ((Object.keys(patch) as (keyof DonationFormInput)[]).some((field) => patch[field] !== form[field])) {
-      handoffEvent({ type: "formChanged" });
-    }
-    writeForm(patch, editedFields);
-  };
-  // The same write for what the page tidies by itself, which is no change of the donor's.
-  const writeForm = (patch: Partial<DonationFormInput>, editedFields?: readonly (keyof DonationFormInput)[]) => {
     setForm((current) => ({ ...current, ...patch }));
     setFieldErrors((current) =>
       clearDonationFieldErrors(current, editedFields ?? (Object.keys(patch) as (keyof DonationFormInput)[]))
@@ -810,8 +811,7 @@ export function DonarPage() {
         // fetch failure: hide the checkout, retain the intent, and let the status poll
         // observe Wompi's webhook. The page's own Atrás remains the explicit way back.
         handoffEvent({ type: "wompiClosed" });
-        const statusPath = `${DONAR_INTENT_PATH}/${activeIntent.intentId}/status`;
-        void donarApi<{ status: string; paid: boolean }>(statusPath)
+        void readGiftStatus(activeIntent)
           .then((result) => {
             if (giftReceived(result)) {
               confirmGift(activeIntent);
@@ -844,50 +844,71 @@ export function DonarPage() {
     };
   }, [wompiForm]);
 
-  // Ask about the last gift opened until it is confirmed, also after the donor has left its
-  // Paso 3: they may have completed it. Paso 3 itself closes with a neutral message when its
-  // time runs out. Entering the post-close verification state restarts that window so a slow
-  // checkout never shortens the webhook grace period. Away from Paso 3 the page asks one last
-  // time once its hour is up: it may have slept through it.
+  // Ask about the gift on Paso 3 until it is confirmed. Its time runs out with a neutral
+  // message. Entering the post-close verification state restarts that window so a slow
+  // checkout never shortens the webhook grace period.
   const verifyingWompiClose = wompiForm === "verifying";
   useEffect(() => {
-    if (!awaited) {
+    if (stage !== "widget" || !intent) {
       return;
     }
-    let cancelled = false;
-    const deadline = Date.now() + (stage === "widget" ? DONAR_POLL_TIMEOUT_MS : DONAR_LATE_POLL_TIMEOUT_MS);
+    const deadline = Date.now() + DONAR_POLL_TIMEOUT_MS;
     const timer = window.setInterval(async () => {
-      if (cancelled) {
-        return;
-      }
-      const timeIsUp = Date.now() >= deadline;
-      if (timeIsUp && stage === "widget") {
-        window.clearInterval(timer);
+      if (Date.now() >= deadline) {
         handoffEvent({ type: "timeRanOut" });
         return;
       }
       try {
-        const result = await donarApi<{ status: string; paid: boolean }>(`${DONAR_INTENT_PATH}/${awaited.intentId}/status`);
-        const received = giftReceived(result);
-        if (received || timeIsUp) {
-          window.clearInterval(timer);
+        if (giftReceived(await readGiftStatus(intent))) {
+          confirmGift(intent);
         }
-        if (received) {
-          confirmGift(awaited);
+      } catch {
+        // Transient poll errors are ignored until the time is up.
+      }
+    }, DONAR_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [stage, intent, verifyingWompiClose]);
+
+  // Ask about every other gift opened since the page loaded too: the donor may have completed
+  // it before leaving its Paso 3, or after, in a provider's own tab. They take turns, one each
+  // time, so opening more never makes the page ask more often. Each has its own hour from when
+  // its Paso 3 was left or closed, and one last time after that: the page may have slept
+  // through it.
+  const giftsLeft = useMemo(
+    () => awaitedGifts.filter((gift) => stage !== "widget" || gift !== intent),
+    [awaitedGifts, stage, intent]
+  );
+  const expiryRef = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (giftsLeft.length === 0) {
+      return;
+    }
+    const expiry = expiryRef.current;
+    for (const { intentId } of giftsLeft) {
+      if (!expiry.has(intentId)) {
+        expiry.set(intentId, Date.now() + DONAR_LATE_POLL_TIMEOUT_MS);
+      }
+    }
+    let turn = 0;
+    const timer = window.setInterval(async () => {
+      const gift = giftsLeft[turn++ % giftsLeft.length];
+      const expired = Date.now() >= expiry.get(gift.intentId)!;
+      try {
+        if (giftReceived(await readGiftStatus(gift))) {
+          confirmGift(gift);
+        } else if (expired) {
+          handoffEvent({ type: "expired", intentId: gift.intentId });
         }
       } catch (err) {
-        // Transient poll errors are ignored until the time is up. Then any answer is the last
-        // one, but a page that has just woken may still be offline and asks until it gets one.
-        if (timeIsUp && err instanceof DonarApiError) {
-          window.clearInterval(timer);
+        // Once its hour is up any answer is the last one, but a page that has just woken may
+        // still be offline and asks until it gets one.
+        if (expired && err instanceof DonarApiError) {
+          handoffEvent({ type: "expired", intentId: gift.intentId });
         }
       }
     }, DONAR_POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [stage, awaited, verifyingWompiClose]);
+    return () => window.clearInterval(timer);
+  }, [giftsLeft]);
 
   // Backing out of n1co's embedded page lands this page inside that frame: reload it
   // at the top so the donor starts over on one page, not one nested in another.
@@ -971,7 +992,7 @@ export function DonarPage() {
       if (!stillShown()) {
         return;
       }
-      handoffEvent({ type: "opened", gift: { ...created, amount: form.amount.trim(), giftType: form.giftType } });
+      handoffEvent({ type: "opened", gift: { ...created, amount: form.amount.trim(), giftType: form.giftType, sentForm: giftSentBy(form) } });
       setStep(3);
     } catch (err) {
       if (err instanceof DonarApiError && err.code === "invalid_amount") {
@@ -1405,10 +1426,10 @@ export function DonarPage() {
                   onChange={(event) => update({ donorDocument: event.target.value })}
                   onBlur={() => {
                     if (form.donorDocumentType === "13" && isValidDui(form.donorDocument)) {
-                      writeForm({ donorDocument: formatDui(form.donorDocument) });
+                      update({ donorDocument: formatDui(form.donorDocument) });
                     }
                     if (form.donorDocumentType === "36" && isValidNitFormat(form.donorDocument)) {
-                      writeForm({ donorDocument: formatNit(form.donorDocument) });
+                      update({ donorDocument: formatNit(form.donorDocument) });
                     }
                   }}
                   placeholder={form.donorDocumentType === "13" ? "00000000-0" : form.donorDocumentType === "36" ? "0000-000000-000-0" : "Documento"}

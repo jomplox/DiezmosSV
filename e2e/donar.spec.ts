@@ -1428,26 +1428,35 @@ for (const source of ["close", "poll", "n1co"] as const) {
 
 for (const [step, goThere] of [
   ["Paso 2", async (page: Page) => {
-    // Going through a field changes nothing, not even when the page tidies the DUI on the way out.
-    await page.getByLabel("Número de documento").focus();
+    // Erasing what one has typed leaves the same gift, also once the page has tidied the DUI.
+    const documento = page.getByLabel("Número de documento");
+    await documento.press("End");
+    await documento.press("1");
+    await documento.press("Backspace");
     await page.getByLabel("Departamento").focus();
     await expect(page.getByLabel("Número de documento")).toHaveValue(DONOR.dui);
     await expect(page.getByRole("button", SV_CONTINUE)).toBeVisible();
   }],
   ["Paso 1", async (page: Page) => {
     await page.getByRole("button", { name: /Atrás/ }).click();
-    await page.getByLabel("Monto").focus();
-    // The amount and type already chosen.
-    await page.getByRole("button", { name: "$150", exact: true }).click();
+    // The same amount, written another way, and the type first chosen.
+    await page.getByLabel("Monto").fill("150");
+    await page.getByRole("radio", { name: "Ofrenda" }).check();
     await page.getByRole("radio", { name: "Diezmo" }).check();
   }],
   ["the chooser", async (page: Page) => {
     await page.getByRole("button", { name: /Atrás/ }).click();
     await page.getByRole("button", { name: /Cambiar opción/ }).click();
     await expect(page.locator(".donar-door")).toHaveCount(2);
+  }],
+  ["Paso 1 of the same door", async (page: Page) => {
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await page.getByRole("button", { name: /Cambiar opción/ }).click();
+    await page.locator(".donar-door").first().click();
+    await expect(page.getByLabel("Monto")).toHaveValue("150.00");
   }]
 ] as const) {
-  test(`a gift received while the donor has changed nothing since its Paso 3 is thanked for in full, on ${step}`, async ({ page }) => {
+  test(`a gift received while the form would send the same one again is thanked for in full, on ${step}`, async ({ page }) => {
     const intents = await stubIntents(page);
     await page.goto("/donar?ruta=sv");
     await page.getByRole("button", { name: "$150", exact: true }).click();
@@ -1468,6 +1477,45 @@ for (const [step, goThere] of [
   });
 }
 
+test("a gift from a company is thanked for in full after the page has tidied its NIT", async ({ page }) => {
+  await stubIntents(page);
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill("100");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+  await page.getByLabel("Municipio").selectOption({ index: 1 });
+  await page.getByLabel("Distrito").selectOption({ index: 1 });
+  await page.getByLabel("Tipo de documento").selectOption("36");
+  await page.getByLabel(/Razón social/).fill("Empresa Ejemplo, S.A. de C.V.");
+  const nit = page.getByLabel("NIT de la empresa");
+  await nit.fill("06140000001121");
+  await nit.press("Enter");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await nit.focus();
+  await page.getByLabel("Departamento").focus();
+  await expect(nit).toHaveValue("0614-000000-112-1");
+  await receiveGift(page, 1);
+  await expectThanksForFirstGift(page);
+});
+
+test("a gift from a donor abroad is thanked for in full on the chooser", async ({ page }) => {
+  await stubIntents(page);
+  await page.goto("/donar?ruta=sv");
+  await page.getByLabel("Monto").fill("100");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
+  await page.getByLabel("Número de documento").fill(DONOR.dui);
+  await page.getByLabel("Resido en el extranjero").check();
+  await page.getByLabel(/País/).selectOption({ label: "Guatemala" });
+  await page.getByRole("button", SV_CONTINUE).click();
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: /Cambiar opción/ }).click();
+  await receiveGift(page, 1);
+  await expectThanksForFirstGift(page);
+});
+
 test("a gift received after the donor has left its Paso 3 is told above what they are typing", async ({ page }) => {
   await stubIntents(page);
   await enterWompiHandoff(page, "100");
@@ -1481,6 +1529,7 @@ test("a gift received after the donor has left its Paso 3 is told above what the
   // Screen readers announce what changes in a region they already know.
   const region = page.locator(".donar-card > [role=status]");
   await expect(region).toBeEmpty();
+  expect(await region.boundingBox()).toMatchObject({ width: 1, height: 1 });
   await rememberNode(region, "region");
   await receiveGift(page, 1);
   await expectNoticeOfFirstGift(page);
@@ -1491,17 +1540,78 @@ test("a gift received after the donor has left its Paso 3 is told above what the
   expect(await isRememberedNode(documento, "documento")).toBe(true);
 });
 
-test("a gift received once the donor has chosen a door again is told above that door's first step", async ({ page }) => {
+test("a gift received once the donor has chosen the other door is told above that door's first step", async ({ page }) => {
   await stubIntents(page);
   await enterWompiHandoff(page, "100");
   await expect(wompiFormOf(page, 1)).toBeVisible();
   await page.getByRole("button", { name: /Atrás/ }).click();
   await page.getByRole("button", { name: /Atrás/ }).click();
   await page.getByRole("button", { name: /Cambiar opción/ }).click();
-  await page.locator(".donar-door").first().click();
+  await page.locator(".donar-door").nth(1).click();
   await receiveGift(page, 1);
   await expectNoticeOfFirstGift(page);
   await expect(page.getByLabel("Monto")).toHaveValue("100");
+});
+
+// Reads which gifts' status the page has asked for since the last look, by number and in order.
+// Noted as the page asks: Playwright hears of a request later than a fast-forwarded clock.
+async function watchGiftsAskedAbout(page: Page): Promise<() => Promise<string[]>> {
+  await page.addInitScript(() => {
+    const asked: string[] = [];
+    (window as Window & { __giftsAsked?: string[] }).__giftsAsked = asked;
+    const send = window.fetch;
+    window.fetch = (...request) => {
+      const number = /di_e2e_(\d+)\/status$/.exec(String(request[0]))?.[1];
+      if (number) asked.push(number);
+      return send.apply(window, request);
+    };
+  });
+  return () => page.evaluate(() => (window as Window & { __giftsAsked?: string[] }).__giftsAsked!.splice(0));
+}
+
+test("a gift paid just before the donor opens another is still thanked for and reported, once", async ({ page }) => {
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", SV_CONTINUE).click();
+  await expect(wompiFormOf(page, 2)).toBeVisible();
+  await receiveGift(page, 1);
+  await expect(noticeOf(page)).toHaveText(`${THANKS} ${FIRST_GIFT}. ${SEPARATE_ENTREGA}`);
+  await expect.poll(() => reportedAmounts(page)).toEqual([100]);
+  await receiveGift(page, 2);
+  await expectThanksFor(page, [FIRST_GIFT, FIRST_GIFT], [100, 100]);
+});
+
+test("the page asks about every gift left open, each for an hour, without asking more often for each one more", async ({ page }) => {
+  await page.clock.install();
+  const askedSince = await watchGiftsAskedAbout(page);
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  const openNext = async (number: number) => {
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await page.getByRole("button", SV_CONTINUE).click();
+    await expect(wompiFormOf(page, number)).toBeVisible();
+  };
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await openNext(2);
+  await openNext(3);
+  await askedSince();
+  // The one on screen every five seconds, and in turns one of the others.
+  await page.clock.runFor(60_000);
+  const asked = await askedSince();
+  expect(["1", "2", "3"].map((number) => asked.filter((one) => one === number).length)).toEqual([6, 6, 12]);
+
+  // Half an hour later the third is left too, so the hour of the first two ends before its own.
+  await page.clock.fastForward("25:00");
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.clock.fastForward("40:00");
+  // The first two are asked about one last time, and their answers take a moment to arrive.
+  await expect.poll(async () => {
+    await askedSince();
+    await page.clock.runFor(30_000);
+    return [...new Set(await askedSince())];
+  }).toEqual(["3"]);
 });
 
 test("the page goes on asking after the Worker fails to answer once", async ({ page }) => {
@@ -1567,23 +1677,23 @@ for (const [answer, response] of [
 ] as const) {
   test(`the page stops asking about a gift whose links have expired (last answer: ${answer})`, async ({ page }) => {
     await page.clock.install();
+    const askedSince = await watchGiftsAskedAbout(page);
     await stubIntents(page);
     await enterWompiHandoff(page, "100");
     await expect(wompiFormOf(page, 1)).toBeVisible();
     await page.getByRole("button", { name: /Atrás/ }).click();
-    const asked: string[] = [];
-    page.on("request", (request) => { if (request.url().endsWith("/status")) asked.push(request.url()); });
+    await askedSince();
     await page.clock.fastForward("59:00");
-    await expect.poll(() => asked.length).toBe(1);
+    expect(await askedSince()).toEqual(["1"]);
     await page.route("**/api/donations/intent/di_e2e_1/status", (route) => route.fulfill({
       status: response.status,
       contentType: "application/json",
       body: JSON.stringify(response.body)
     }));
     await landLateAnswer(page, "**/api/donations/intent/di_e2e_1/status", () => void page.clock.fastForward("01:05"));
-    expect(asked).toHaveLength(2);
+    expect(await askedSince()).toEqual(["1"]);
     await page.clock.runFor(30_000);
-    expect(asked).toHaveLength(2);
+    expect(await askedSince()).toEqual([]);
   });
 }
 

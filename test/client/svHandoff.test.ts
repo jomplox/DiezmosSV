@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  awaitedGift,
   giftReceived,
   SV_HANDOFF_START,
   svHandoffReducer,
@@ -16,7 +15,8 @@ const gift = (n: number, amount: string): GiftIntent => ({
   paymentProvider: "WOMPI",
   n1coAvailable: true,
   amount,
-  giftType: "DIEZMO"
+  giftType: "DIEZMO",
+  sentForm: `form ${n}`
 });
 const first = gift(1, "100");
 const second = gift(2, "250");
@@ -25,9 +25,9 @@ const n1coTab = { name: "n1co", url: "https://n1co.example/1" } as const;
 
 const after = (...events: SvHandoffEvent[]): SvHandoff => events.reduce(svHandoffReducer, SV_HANDOFF_START);
 const opened = (of: GiftIntent): SvHandoffEvent => ({ type: "opened", gift: of });
-const confirmed = (of?: GiftIntent): SvHandoffEvent => ({ type: "confirmed", gift: of });
+// `formNow` is what the form on screen would send at that moment, or null when it would send nothing.
+const confirmed = (of?: GiftIntent, formNow: string | null = null): SvHandoffEvent => ({ type: "confirmed", gift: of, formNow });
 const left: SvHandoffEvent = { type: "left" };
-const changed: SvHandoffEvent = { type: "formChanged" };
 const closed: SvHandoffEvent = { type: "wompiClosed" };
 const timeRanOut: SvHandoffEvent = { type: "timeRanOut" };
 
@@ -90,7 +90,7 @@ describe("moving from one gift to the next", () => {
   it("carries nothing of the gift left behind into the next Paso 3", () => {
     expect(after(...usedUp).providerTab).toEqual(n1coTab);
     expect(after(...usedUp, left)).toEqual(after(opened(first), left));
-    expect(after(...usedUp, changed, opened(second))).toEqual(after(opened(second)));
+    expect(after(...usedUp, opened(second))).toEqual(after(opened(first), opened(second)));
   });
 });
 
@@ -101,20 +101,21 @@ describe("a confirmed gift", () => {
 
   it.each([
     ["the step the donor went back to", [left]],
-    ["the one they opened again and left, still unchanged", [left, opened(second), left]],
-    ["another gift's Paso 3 that has closed, opened without a change", [left, opened(second), timeRanOut]]
+    ["the form they filled in for another gift and then put back as it was", [left, opened(second), left]],
+    ["another gift's Paso 3 that has closed over the same form", [left, opened({ ...second, sentForm: first.sentForm }), timeRanOut]]
   ])("takes the page to the thanks from %s", (_, moves) => {
-    expect(after(opened(first), ...moves, confirmed(first))).toMatchObject({ stage: "thanks", confirmedGifts: [first] });
+    expect(after(opened(first), ...moves, confirmed(first, first.sentForm))).toMatchObject({ stage: "thanks", confirmedGifts: [first] });
   });
 
   it.each([
-    ["a step the donor is filling in", [left, changed]],
-    ["the form open for another gift", [left, opened(second)]],
-    ["the step they went back to from a gift they had changed", [left, changed, opened(second), left]],
-    ["another gift's Paso 3 that has closed", [left, changed, opened(second), timeRanOut]]
-  ])("is told without replacing %s", (_, moves) => {
+    ["a step the donor is filling in", [left], "form 2"],
+    ["a screen that sends no gift of this door", [left], null],
+    ["the form open for another gift, even the same one again", [left, opened(second)], first.sentForm],
+    ["another gift's Paso 3 that has closed", [left, opened(second), timeRanOut], second.sentForm]
+  ])("is told without replacing %s", (_, moves, formNow) => {
     const shown = after(opened(first), ...moves);
-    expect(svHandoffReducer(shown, confirmed(first))).toEqual({ ...shown, confirmedGifts: [first] });
+    const told = svHandoffReducer(shown, confirmed(first, formNow));
+    expect(told).toEqual({ ...shown, confirmedGifts: [first], awaitedGifts: shown.awaitedGifts.filter((other) => other !== first) });
   });
 
   it("goes on being told when the donor leaves the next form or opens a third", () => {
@@ -143,17 +144,22 @@ describe("a confirmed gift", () => {
   });
 });
 
-describe("the gift to go on asking about", () => {
-  it("is the last one opened, on its Paso 3 and after it, until it is confirmed", () => {
-    expect(awaitedGift(SV_HANDOFF_START)).toBeNull();
-    expect(awaitedGift(after(opened(first)))).toBe(first);
-    expect(awaitedGift(after(opened(first), timeRanOut))).toBe(first);
-    expect(awaitedGift(after(opened(first), left))).toBe(first);
-    expect(awaitedGift(after(opened(first), left, confirmed(first)))).toBeNull();
+describe("the gifts to go on asking about", () => {
+  const expired = (of: GiftIntent): SvHandoffEvent => ({ type: "expired", intentId: of.intentId });
+
+  it("are all those opened, on their Paso 3 and after it, until each is confirmed", () => {
+    expect(after(opened(first)).awaitedGifts).toEqual([first]);
+    expect(after(opened(first), timeRanOut).awaitedGifts).toEqual([first]);
+    const both = after(opened(first), left, opened(second), left);
+    expect(both.awaitedGifts).toEqual([first, second]);
+    expect(svHandoffReducer(both, confirmed(first)).awaitedGifts).toEqual([second]);
+    expect(svHandoffReducer(both, confirmed(second)).awaitedGifts).toEqual([first]);
   });
 
-  it("is still the next one when the one before is confirmed", () => {
-    expect(awaitedGift(after(opened(first), opened(second), confirmed(first)))).toBe(second);
+  it("leave out one whose links have expired, which a later answer still confirms", () => {
+    const over = after(opened(first), left, opened(second), left, expired(first));
+    expect(over.awaitedGifts).toEqual([second]);
+    expect(svHandoffReducer(over, confirmed(first)).confirmedGifts).toEqual([first]);
   });
 });
 
