@@ -15,7 +15,8 @@ export interface DonarIntent {
 }
 
 // An intent with the gift it was created for, which outlives what the donor types next.
-export type GiftIntent = DonarIntent & Pick<DonationFormInput, "amount" | "giftType">;
+// `sentForm` is the whole form as it was sent (giftSentBy).
+export type GiftIntent = DonarIntent & Pick<DonationFormInput, "amount" | "giftType"> & { sentForm: string };
 
 export interface SvHandoff {
   // "form" is every step before Paso 3; "closed" is a Paso 3 whose time ran out.
@@ -30,11 +31,12 @@ export interface SvHandoff {
   n1coFrameLoaded: boolean;
   // Set once the donor continues in a provider's own tab.
   providerTab: { name: "Wompi" | "n1co"; url: string } | null;
-  // The last gift Paso 3 opened. It outlives that Paso 3: the donor may still complete it.
+  // The last gift Paso 3 opened.
   lastOpened: GiftIntent | null;
-  // The gifts opened since the donor last changed anything on the form. Until they do, the
-  // form in front of them is still the one of the gift they have just made.
-  unchangedSince: readonly string[];
+  // The gifts to go on asking the Worker about, on any step: all those Paso 3 has opened, until
+  // each is confirmed or its links expire. They outlive that Paso 3: the donor may still
+  // complete them.
+  awaitedGifts: readonly GiftIntent[];
   // The gifts the Worker has confirmed since the page opened, in that order.
   confirmedGifts: readonly GiftIntent[];
 }
@@ -42,8 +44,6 @@ export interface SvHandoff {
 export type SvHandoffEvent =
   | { type: "opened"; gift: GiftIntent }
   | { type: "left" }
-  // The donor chose a door, or gave a field, the amount or the gift type another value.
-  | { type: "formChanged" }
   | { type: "wompiLoaded" }
   | { type: "wompiResized"; height: number }
   | { type: "wompiClosed" }
@@ -53,8 +53,10 @@ export type SvHandoffEvent =
   | { type: "n1coLoaded" }
   | { type: "tabOpened"; tab: NonNullable<SvHandoff["providerTab"]> }
   | { type: "timeRanOut" }
-  // `gift` is omitted by the gracias page, whose message names none.
-  | { type: "confirmed"; gift?: GiftIntent };
+  | { type: "expired"; intentId: string }
+  // `gift` is omitted by the gracias page, whose message names none. `formNow` is what the form
+  // would send at this moment (giftSentBy), or null when it would send no gift of this door.
+  | { type: "confirmed"; gift?: GiftIntent; formNow: string | null };
 
 const NOTHING_OPEN = {
   stage: "form",
@@ -68,7 +70,7 @@ const NOTHING_OPEN = {
   providerTab: null
 } as const;
 
-export const SV_HANDOFF_START: SvHandoff = { ...NOTHING_OPEN, lastOpened: null, unchangedSince: [], confirmedGifts: [] };
+export const SV_HANDOFF_START: SvHandoff = { ...NOTHING_OPEN, lastOpened: null, awaitedGifts: [], confirmedGifts: [] };
 
 /** Whether an intent's status says the gift was received. Hacienda's acceptance comes later. */
 export function giftReceived({ status, paid }: { status: string; paid: boolean }): boolean {
@@ -79,10 +81,8 @@ export function giftReceived({ status, paid }: { status: string; paid: boolean }
 const isConfirmed = (state: SvHandoff, { intentId }: GiftIntent) =>
   state.confirmedGifts.some((gift) => gift.intentId === intentId);
 
-/** The gift to go on asking the Worker about, on any step, or null when there is none. */
-export function awaitedGift(state: SvHandoff): GiftIntent | null {
-  return state.lastOpened && !isConfirmed(state, state.lastOpened) ? state.lastOpened : null;
-}
+const awaitedWithout = (state: SvHandoff, intentId: string) =>
+  state.awaitedGifts.filter((gift) => gift.intentId !== intentId);
 
 export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHandoff {
   const isShown = (intentId: string) => state.intent?.intentId === intentId;
@@ -94,12 +94,10 @@ export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHan
         stage: "widget",
         intent: event.gift,
         lastOpened: event.gift,
-        unchangedSince: [...state.unchangedSince, event.gift.intentId]
+        awaitedGifts: [...state.awaitedGifts, event.gift]
       };
     case "left":
       return { ...state, ...NOTHING_OPEN };
-    case "formChanged":
-      return { ...state, unchangedSince: [] };
     case "wompiLoaded":
       // A page the bank's 3DS challenge loads in the frame does not end the verification.
       return state.wompiForm === "verifying" ? state : { ...state, wompiForm: "ready" };
@@ -123,19 +121,22 @@ export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHan
       return { ...state, providerTab: event.tab };
     case "timeRanOut":
       return state.stage === "widget" ? { ...state, stage: "closed" } : state;
+    case "expired":
+      return { ...state, awaitedGifts: awaitedWithout(state, event.intentId) };
     case "confirmed": {
       const gift = event.gift ?? state.lastOpened;
       if (!gift || isConfirmed(state, gift)) {
         return state;
       }
       // A confirmed gift is always told to the donor. The thanks page takes the place of
-      // that gift's own Paso 3, and of a form unchanged since: left on screen, one tap would
-      // send the same gift again. What the donor has begun for another gift stays, and so
+      // that gift's own Paso 3, and of a form that would send the same gift again: left on
+      // screen, one tap would. What the donor has begun for another gift stays, and so
       // does a provider's form open for one, and the page says it above them.
-      const formIsStillThisGifts = state.stage !== "widget" && state.unchangedSince.includes(gift.intentId);
+      const formIsStillThisGifts = state.stage !== "widget" && event.formNow === gift.sentForm;
       return {
         ...state,
         stage: isShown(gift.intentId) || formIsStillThisGifts ? "thanks" : state.stage,
+        awaitedGifts: awaitedWithout(state, gift.intentId),
         // Told together: the thanks for one gift never takes the place of another's.
         confirmedGifts: [...state.confirmedGifts, gift]
       };

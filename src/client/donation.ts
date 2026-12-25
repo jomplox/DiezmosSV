@@ -15,9 +15,11 @@ import { formatCents } from "../shared/money";
 
 export const DONAR_INTENT_PATH = "/api/donations/intent";
 
-// Poll the last opened intent's status every ~5s, on every step. Paso 3 closes with a
-// neutral message after DONAR_POLL_TIMEOUT_MS (covers slow MH, deferred
-// transmission while MH is down, and abandoned checkouts — never implies failure).
+// While Paso 3 is open, ask for its intent's status every ~5s. Every other gift opened since
+// the page loaded and not yet confirmed is asked about too, one of them each time: at most 24
+// requests a minute, however many there are. Paso 3 closes with a neutral message after
+// DONAR_POLL_TIMEOUT_MS (covers slow MH, deferred transmission while MH is down, and
+// abandoned checkouts — never implies failure).
 export const DONAR_POLL_INTERVAL_MS = 5_000;
 // Matches the window the Worker sets on the Wompi link, so the page never gives up
 // while Wompi still has the donor mid-challenge. See src/shared/checkout.ts.
@@ -681,6 +683,13 @@ export function donationIntentBody(form: DonationFormInput): Record<string, unkn
     distrito: form.foreignResident ? DONAR_FOREIGN_GEOGRAPHY_CODE : form.distrito,
     pais: form.foreignResident ? form.pais : undefined
   };
+}
+
+// The gift the form would send, as the Worker reads it: "150" is "150.00", and a DUI or a NIT
+// is the same with or without its hyphens. Two forms that send the same gift read the same.
+export function giftSentBy(form: DonationFormInput): string {
+  const body = donationIntentBody(form);
+  return JSON.stringify([readGiftAmount(body.amount), body.giftType, readDonorData(body)]);
 }
 
 // The widget consumes urlEnlaceLargo (which already carries a query string), so
