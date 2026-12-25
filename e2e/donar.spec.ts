@@ -94,6 +94,9 @@ async function enterStripeHandoff(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Continuar con su diezmo", exact: true }).click();
 }
 
+// The status messages on screen: the region for a confirmed gift is there from the start, empty.
+const filledStatus = (page: Page) => page.getByRole("status").filter({ hasText: /\S/ });
+
 /** An element's box once the entry animations that move it (each step slides up as it appears) are over. */
 async function settledBox(locator: Locator): Promise<Awaited<ReturnType<Locator["boundingBox"]>>> {
   await locator.evaluate(async (element) => {
@@ -907,7 +910,7 @@ test("offers n1co as a quiet alternative beneath the default Wompi form", async 
   await expect(n1coTab.getByText("mock n1co hosted flow")).toBeVisible();
   expect(await n1coTab.evaluate(() => window.opener)).toBeNull();
   expect(new URL(page.url()).pathname).toBe("/");
-  await expect(page.getByRole("status")).toHaveText(
+  await expect(filledStatus(page)).toHaveText(
     "Complete su entrega en la pestaña de n1co. Al finalizar, verá aquí la confirmación."
   );
   await expect(n1coEmbed).toHaveCount(0);
@@ -951,7 +954,7 @@ test("opens Wompi's escape link in a new tab on desktop and waits for the entreg
   const wompiTab = await opened;
   await expect(wompiTab.getByText("mock wompi hosted flow")).toBeVisible();
   expect(new URL(page.url()).pathname).toBe("/");
-  await expect(page.getByRole("status")).toHaveText(
+  await expect(filledStatus(page)).toHaveText(
     "Complete su entrega en la pestaña de Wompi. Al finalizar, verá aquí la confirmación."
   );
   await expect(page.locator("iframe.donar-embed")).toHaveCount(0);
@@ -1419,7 +1422,49 @@ for (const source of ["close", "poll", "n1co"] as const) {
     await page.getByRole("button", { name: /Atrás/ }).click();
     await expect(page.getByLabel("Número de documento")).toHaveValue(DONOR.dui);
     await confirmation.land();
-    await expectNoticeOfFirstGift(page);
+    await expectThanksForFirstGift(page);
+  });
+}
+
+for (const [step, goThere] of [
+  ["Paso 2", async (page: Page) => {
+    // Going through a field changes nothing, not even when the page tidies the DUI on the way out.
+    await page.getByLabel("Número de documento").focus();
+    await page.getByLabel("Departamento").focus();
+    await expect(page.getByLabel("Número de documento")).toHaveValue(DONOR.dui);
+    await expect(page.getByRole("button", SV_CONTINUE)).toBeVisible();
+  }],
+  ["Paso 1", async (page: Page) => {
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await page.getByLabel("Monto").focus();
+    // The amount and type already chosen.
+    await page.getByRole("button", { name: "$150", exact: true }).click();
+    await page.getByRole("radio", { name: "Diezmo" }).check();
+  }],
+  ["the chooser", async (page: Page) => {
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await page.getByRole("button", { name: /Cambiar opción/ }).click();
+    await expect(page.locator(".donar-door")).toHaveCount(2);
+  }]
+] as const) {
+  test(`a gift received while the donor has changed nothing since its Paso 3 is thanked for in full, on ${step}`, async ({ page }) => {
+    const intents = await stubIntents(page);
+    await page.goto("/donar?ruta=sv");
+    await page.getByRole("button", { name: "$150", exact: true }).click();
+    await page.getByRole("button", { name: "Continuar", exact: true }).click();
+    await page.getByLabel("Departamento").selectOption({ label: "San Salvador" });
+    await page.getByLabel("Municipio").selectOption({ index: 1 });
+    await page.getByLabel("Distrito").selectOption({ index: 1 });
+    await page.getByLabel("Número de documento").fill(DONOR.dui.replace("-", ""));
+    await page.getByLabel("Número de documento").press("Enter");
+    await expect(wompiFormOf(page, 1)).toBeVisible();
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await goThere(page);
+    await receiveGift(page, 1);
+    await expectThanksFor(page, ["Diezmo · Monto: $150.00"], [150]);
+    // Nothing left on the page gives the same gift again.
+    await expect(page.getByRole("button")).toHaveCount(0);
+    expect(intents.sent).toHaveLength(1);
   });
 }
 
@@ -1430,14 +1475,49 @@ test("a gift received after the donor has left its Paso 3 is told above what the
   await page.getByRole("button", { name: /Atrás/ }).click();
   const documento = page.getByLabel("Número de documento");
   await documento.fill("");
-  await documento.pressSequentially("1000");
+  await documento.pressSequentially("10009");
+  await documento.press("ArrowLeft");
   await rememberNode(documento, "documento");
+  // Screen readers announce what changes in a region they already know.
+  const region = page.locator(".donar-card > [role=status]");
+  await expect(region).toBeEmpty();
+  await rememberNode(region, "region");
   await receiveGift(page, 1);
   await expectNoticeOfFirstGift(page);
+  expect(await isRememberedNode(noticeOf(page), "region")).toBe(true);
   await expect(documento).toBeFocused();
-  await documento.pressSequentially("0001-9");
+  await documento.pressSequentially("0001-");
   await expect(documento).toHaveValue(DONOR.dui);
   expect(await isRememberedNode(documento, "documento")).toBe(true);
+});
+
+test("a gift received once the donor has chosen a door again is told above that door's first step", async ({ page }) => {
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: /Cambiar opción/ }).click();
+  await page.locator(".donar-door").first().click();
+  await receiveGift(page, 1);
+  await expectNoticeOfFirstGift(page);
+  await expect(page.getByLabel("Monto")).toHaveValue("100");
+});
+
+test("the page goes on asking after the Worker fails to answer once", async ({ page }) => {
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await receiveGift(page, 1);
+  const statusPath = "**/api/donations/intent/di_e2e_1/status";
+  await page.route(statusPath, (route) => route.fulfill({
+    status: 500,
+    contentType: "application/json",
+    body: JSON.stringify({ error: "internal_error" })
+  }), { times: 1 });
+  expect((await page.waitForResponse(statusPath)).status()).toBe(500);
+  await expectThanksForFirstGift(page);
 });
 
 test("Paso 3 closes when its time runs out, and a gift received after that is still acknowledged", async ({ page }) => {
@@ -1478,7 +1558,7 @@ test("a page that slept past the hour asks one last time, once it is online", as
     return route.abort("internetdisconnected");
   });
   await page.clock.fastForward("03:00:00");
-  await expectNoticeOfFirstGift(page);
+  await expectThanksForFirstGift(page);
 });
 
 for (const [answer, response] of [
@@ -1555,14 +1635,16 @@ test("a gift confirmed late is acknowledged as it was given, not as the screen r
   await expect(page.getByRole("radio", { name: "Ofrenda" })).toBeChecked();
 });
 
-test("a gift sent before the earlier one is confirmed still opens, with that one told above it", async ({ page }) => {
+test("another gift sent before the earlier one is confirmed still opens, with that one told above it", async ({ page }) => {
   const confirmation = await awaitConfirmation(page, "close");
   const second = await delayRoute(page, "**/api/donations/intent", {
     status: 201,
     contentType: "application/json",
     body: JSON.stringify({ intentId: "di_e2e_2", urlEnlace: "https://mock.wompi.sv/2", urlEnlaceLargo: "https://mock.wompi.sv/2/largo?id=2" })
   });
-  await page.getByRole("button", { name: /Atrás/ }).click();
+  await page.getByRole("button", { name: "Editar" }).click();
+  await page.getByLabel("Monto").fill("250");
+  await page.getByRole("button", { name: "Continuar", exact: true }).click();
   await page.getByRole("button", SV_CONTINUE).click();
   await second.held;
   await confirmation.land();
@@ -1572,32 +1654,25 @@ test("a gift sent before the earlier one is confirmed still opens, with that one
   await expect(noticeOf(page)).toHaveText(`${THANKS} ${FIRST_GIFT}. ${SEPARATE_ENTREGA}`);
 });
 
-test("a late refusal of the same amount does not take the thanks away", async ({ page }) => {
-  await stubIntents(page);
-  let refuse!: () => void;
-  const refused = new Promise<void>((resolve) => { refuse = resolve; });
-  page.once("close", refuse);
-  await page.route("**/api/donations/intent", async (route) => {
-    await refused;
-    await route.fulfill({
-      status: 400,
+for (const [answer, response] of [
+  ["link", { status: 201, body: { intentId: "di_e2e_2", urlEnlace: "https://mock.wompi.sv/2", urlEnlaceLargo: "https://mock.wompi.sv/2/largo?id=2" } }],
+  ["refused amount", { status: 400, body: { error: "invalid_amount", message: "El monto debe estar entre $1.00 y $50.00." } }]
+] as const) {
+  test(`the ${answer} of a gift sent meanwhile does not take the acknowledgment away`, async ({ page }) => {
+    const confirmation = await awaitConfirmation(page, "close");
+    const second = await delayRoute(page, "**/api/donations/intent", {
+      status: response.status,
       contentType: "application/json",
-      body: JSON.stringify({ error: "invalid_amount", message: "El monto debe estar entre $1.00 y $50.00." })
-    }).catch(() => {
-      // A RED assertion may close the page before the held answer is released.
+      body: JSON.stringify(response.body)
     });
-  }, { times: 1 });
-  await enterWompiHandoff(page, "100");
-  await page.getByRole("button", { name: /Atrás/ }).click();
-  await page.getByRole("radio", { name: "Ofrenda" }).check();
-  await page.getByRole("button", { name: "Continuar", exact: true }).click();
-  await page.getByRole("button", SV_CONTINUE).click();
-  await expect(wompiFormOf(page, 1)).toBeVisible();
-  await receiveGift(page, 1);
-  await expectThanksFor(page, ["Ofrenda · Monto: $100.00"], [100]);
-  await landLateAnswer(page, "**/api/donations/intent", refuse);
-  await expectThanksFor(page, ["Ofrenda · Monto: $100.00"], [100]);
-});
+    await page.getByRole("button", { name: /Atrás/ }).click();
+    await page.getByRole("button", SV_CONTINUE).click();
+    await second.held;
+    await confirmation.land();
+    await landLateAnswer(page, "**/api/donations/intent", second.release);
+    await expectThanksForFirstGift(page);
+  });
+}
 
 for (const form of ["Wompi", "Stripe"] as const) {
   test(`a late confirmation leaves the ${form} form of the next gift in place and is told above it`, async ({ page }) => {
@@ -2618,7 +2693,7 @@ test("Stripe overlays one loader through a shell iframe until Checkout is render
   const loader = page.locator('.donar-stripe-loading[role="status"]');
   await expect(loader).toHaveCount(1);
   await expect(loader).toHaveText("Preparando su formulario seguro con Stripe…");
-  await expect(page.getByRole("status")).toHaveCount(1);
+  await expect(filledStatus(page)).toHaveCount(1);
   await rememberNode(loader, "stripe-loader");
   expect(sessionDelay.requestCount()).toBe(1);
 
@@ -2627,7 +2702,7 @@ test("Stripe overlays one loader through a shell iframe until Checkout is render
   await expect(page.frameLocator('iframe[title="Formulario seguro de Stripe"]')
     .locator("#stripe-shell")).toHaveCount(1);
   await expect(loader).toBeVisible();
-  await expect(page.getByRole("status")).toHaveCount(1);
+  await expect(filledStatus(page)).toHaveCount(1);
   expect(await isRememberedNode(loader, "stripe-loader")).toBe(true);
   const stripeFrame = page.getByTitle("Formulario seguro de Stripe");
   const loadingFrameBox = await settledBox(stripeFrame);
@@ -2644,7 +2719,7 @@ test("Stripe overlays one loader through a shell iframe until Checkout is render
     window as Window & { __emitStripeAnalyticsEvent: (eventType: string) => void }
   ).__emitStripeAnalyticsEvent("deviceData"));
   await expect(loader).toBeVisible();
-  await expect(page.getByRole("status")).toHaveCount(1);
+  await expect(filledStatus(page)).toHaveCount(1);
   expect(await isRememberedNode(loader, "stripe-loader")).toBe(true);
 
   await page.evaluate(() => (
@@ -2811,7 +2886,7 @@ test("Givebutter keeps a truthful reduced-motion loader until its bounded escape
   const givebutterFrame = page.getByTitle("Formulario de donación Givebutter (en inglés)");
   await expect(loader).toHaveCount(1);
   await expect(loader).toContainText("Preparando su formulario seguro con Givebutter…");
-  await expect(page.getByRole("status")).toHaveCount(1);
+  await expect(filledStatus(page)).toHaveCount(1);
   await rememberNode(loader, "givebutter-loader");
   const spinner = loader.locator(".donar-spinner");
   await expect(spinner).toBeVisible();

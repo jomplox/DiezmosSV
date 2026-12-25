@@ -605,6 +605,9 @@ export function DonarPage() {
     setError("");
     setFieldErrors({});
     handoffEvent({ type: "left" });
+    if (next) {
+      handoffEvent({ type: "formChanged" });
+    }
     setDoor(next);
   };
 
@@ -613,6 +616,13 @@ export function DonarPage() {
   // happens on the next submit). editedFields narrows the clearing when a patch
   // bundles mechanical resets the donor did not type (the departamento cascade).
   const update = (patch: Partial<DonationFormInput>, editedFields?: readonly (keyof DonationFormInput)[]) => {
+    if ((Object.keys(patch) as (keyof DonationFormInput)[]).some((field) => patch[field] !== form[field])) {
+      handoffEvent({ type: "formChanged" });
+    }
+    writeForm(patch, editedFields);
+  };
+  // The same write for what the page tidies by itself, which is no change of the donor's.
+  const writeForm = (patch: Partial<DonationFormInput>, editedFields?: readonly (keyof DonationFormInput)[]) => {
     setForm((current) => ({ ...current, ...patch }));
     setFieldErrors((current) =>
       clearDonationFieldErrors(current, editedFields ?? (Object.keys(patch) as (keyof DonationFormInput)[]))
@@ -1120,10 +1130,15 @@ export function DonarPage() {
 
   // Gifts confirmed away from their own Paso 3, told on every step from then on.
   const providerStep = (step === 2 && usDonation) || (step === 3 && !usDonation);
-  const confirmedNotice = confirmedGifts.length > 0 && (
-    <p className="auth-notice" role="status">
-      {DONAR_THANK_YOU_TITLE} {confirmedGifts.map(giftLine).join(", ")}.
-      {providerStep && stage !== "closed" && ` ${donarSeparateEntregaMessage(confirmedGifts.length)}`}
+  // The region is there before the notice: a screen reader may skip one that arrives filled.
+  const confirmedNotice = (
+    <p className={confirmedGifts.length > 0 ? "auth-notice" : "visually-hidden"} role="status">
+      {confirmedGifts.length > 0 && (
+        <>
+          {DONAR_THANK_YOU_TITLE} {confirmedGifts.map(giftLine).join(", ")}.
+          {providerStep && stage !== "closed" && ` ${donarSeparateEntregaMessage(confirmedGifts.length)}`}
+        </>
+      )}
     </p>
   );
 
@@ -1390,10 +1405,10 @@ export function DonarPage() {
                   onChange={(event) => update({ donorDocument: event.target.value })}
                   onBlur={() => {
                     if (form.donorDocumentType === "13" && isValidDui(form.donorDocument)) {
-                      update({ donorDocument: formatDui(form.donorDocument) });
+                      writeForm({ donorDocument: formatDui(form.donorDocument) });
                     }
                     if (form.donorDocumentType === "36" && isValidNitFormat(form.donorDocument)) {
-                      update({ donorDocument: formatNit(form.donorDocument) });
+                      writeForm({ donorDocument: formatNit(form.donorDocument) });
                     }
                   }}
                   placeholder={form.donorDocumentType === "13" ? "00000000-0" : form.donorDocumentType === "36" ? "0000-000000-000-0" : "Documento"}

@@ -27,6 +27,7 @@ const after = (...events: SvHandoffEvent[]): SvHandoff => events.reduce(svHandof
 const opened = (of: GiftIntent): SvHandoffEvent => ({ type: "opened", gift: of });
 const confirmed = (of?: GiftIntent): SvHandoffEvent => ({ type: "confirmed", gift: of });
 const left: SvHandoffEvent = { type: "left" };
+const changed: SvHandoffEvent = { type: "formChanged" };
 const closed: SvHandoffEvent = { type: "wompiClosed" };
 const timeRanOut: SvHandoffEvent = { type: "timeRanOut" };
 
@@ -88,8 +89,8 @@ describe("moving from one gift to the next", () => {
 
   it("carries nothing of the gift left behind into the next Paso 3", () => {
     expect(after(...usedUp).providerTab).toEqual(n1coTab);
-    expect(after(...usedUp, left)).toEqual({ ...SV_HANDOFF_START, lastOpened: first });
-    expect(after(...usedUp, opened(second))).toEqual(after(opened(second)));
+    expect(after(...usedUp, left)).toEqual(after(opened(first), left));
+    expect(after(...usedUp, changed, opened(second))).toEqual(after(opened(second)));
   });
 });
 
@@ -99,9 +100,18 @@ describe("a confirmed gift", () => {
   });
 
   it.each([
-    ["a step the donor is filling in", [left]],
+    ["the step the donor went back to", [left]],
+    ["the one they opened again and left, still unchanged", [left, opened(second), left]],
+    ["another gift's Paso 3 that has closed, opened without a change", [left, opened(second), timeRanOut]]
+  ])("takes the page to the thanks from %s", (_, moves) => {
+    expect(after(opened(first), ...moves, confirmed(first))).toMatchObject({ stage: "thanks", confirmedGifts: [first] });
+  });
+
+  it.each([
+    ["a step the donor is filling in", [left, changed]],
     ["the form open for another gift", [left, opened(second)]],
-    ["another gift's Paso 3 that has closed", [left, opened(second), timeRanOut]]
+    ["the step they went back to from a gift they had changed", [left, changed, opened(second), left]],
+    ["another gift's Paso 3 that has closed", [left, changed, opened(second), timeRanOut]]
   ])("is told without replacing %s", (_, moves) => {
     const shown = after(opened(first), ...moves);
     expect(svHandoffReducer(shown, confirmed(first))).toEqual({ ...shown, confirmedGifts: [first] });
@@ -126,8 +136,10 @@ describe("a confirmed gift", () => {
   });
 
   it("is told once however many answers confirm it", () => {
-    const once = after(opened(first), confirmed(first));
-    expect(svHandoffReducer(once, confirmed({ ...first })).confirmedGifts).toBe(once.confirmedGifts);
+    const thanked = after(opened(first), confirmed(first));
+    expect(svHandoffReducer(thanked, confirmed({ ...first }))).toEqual(thanked);
+    const toldAboveTheNext = after(opened(first), opened(second), confirmed(first), left);
+    expect(svHandoffReducer(toldAboveTheNext, confirmed({ ...first }))).toEqual(toldAboveTheNext);
   });
 });
 
