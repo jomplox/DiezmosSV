@@ -600,6 +600,7 @@ describe("what each lane says", () => {
       "Constancias de EE. UU. 2026: 1 enviadas, 2 omitidas, 1 con otro envío en curso o sin confirmar, 0 fallidas, 0 en revisión. Los correos en revisión, en curso o sin confirmar pudieron haber llegado: no los envíe por su cuenta; contacte a soporte.",
       expect.stringMatching(/^Constancia de EE\. UU\. 2026 de Ana omitida: ya enviada, con otro envío en curso o sin confirmar/)
     ]);
+    expect(app.staying).toEqual(app.notices);
   });
 
   it.each([
