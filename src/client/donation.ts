@@ -15,13 +15,16 @@ import { formatCents } from "../shared/money";
 
 export const DONAR_INTENT_PATH = "/api/donations/intent";
 
-// Poll the intent status every ~5s while the embedded checkout is open; stop after
-// ~3 minutes with a neutral closing message (covers slow MH, deferred
+// Poll the last opened intent's status every ~5s, on every step. Paso 3 closes with a
+// neutral message after DONAR_POLL_TIMEOUT_MS (covers slow MH, deferred
 // transmission while MH is down, and abandoned checkouts — never implies failure).
 export const DONAR_POLL_INTERVAL_MS = 5_000;
 // Matches the window the Worker sets on the Wompi link, so the page never gives up
 // while Wompi still has the donor mid-challenge. See src/shared/checkout.ts.
 export const DONAR_POLL_TIMEOUT_MS = CHECKOUT_WINDOW_MS;
+// Once the donor has left Paso 3 or it has closed, a tab of Wompi's or n1co's may still be
+// open. Their links last an hour, so the page asks for that long and then stops.
+export const DONAR_LATE_POLL_TIMEOUT_MS = 60 * 60_000;
 // Wompi posts { message: "close" } at the 3DS HAND-OFF, not at payment, so that signal
 // alone must never put "Verificando su entrega…" on screen: the donor is still inside
 // the bank challenge, and a spinner claiming to verify an entrega they have not made
@@ -362,6 +365,8 @@ export function isUsDonation(form: Pick<DonationFormInput, "foreignResident" | "
 }
 
 export const DONAR_THANK_YOU_TITLE = "Dios le bendiga. Su aportación fue recibida.";
+// Under the thanks for one gift when the form of another is open below it.
+export const DONAR_SEPARATE_ENTREGA_MESSAGE = "La entrega de abajo es otra, aparte de la ya recibida.";
 export const DONAR_THANK_YOU_BODY =
   "Recibirá su comprobante de donación por correo electrónico cuando el Ministerio de Hacienda lo confirme.";
 export const DONAR_FALLBACK_MESSAGE =
