@@ -48,7 +48,8 @@ export type SvHandoffEvent =
   | { type: "n1coLoaded" }
   | { type: "tabOpened"; tab: NonNullable<SvHandoff["providerTab"]> }
   | { type: "timeRanOut" }
-  // `gift` is omitted by the gracias page, whose message names none. `usFormOpen`: a U.S. provider's form is on screen.
+  // `gift` is omitted by the gracias page, whose message names none.
+  // `usFormOpen`: a U.S. provider's form is on screen.
   | { type: "confirmed"; gift?: GiftIntent; usFormOpen: boolean };
 
 const NOTHING_OPEN = {
