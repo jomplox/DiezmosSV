@@ -1546,6 +1546,8 @@ for (const form of ["Wompi", "Stripe"] as const) {
     await page.setViewportSize({ width: 393, height: 852 });
     const notice = (await noticeOf(page).boundingBox())!;
     expect(notice.width).toBeGreaterThan(300);
+    const summary = (await page.locator(".donar-provider-head .donar-summary").boundingBox())!;
+    expect(notice.y - summary.y - summary.height).toBeGreaterThanOrEqual(4);
     expect(notice.height).toBeLessThan(80);
     expect((await nextForm.boundingBox())!.y).toBeGreaterThanOrEqual(notice.y + notice.height);
     expect(await isRememberedNode(nextForm, "next-form")).toBe(true);
