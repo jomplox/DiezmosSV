@@ -4,7 +4,7 @@ import svFlag from "./assets/sv-flag.svg";
 import { GIVEBUTTER_ICON_DATA_URI } from "./assets/givebutterIcon";
 import { N1CO_ICON_DATA_URI } from "./assets/n1coIcon";
 import { AlertCircle, CheckCircle2, ShieldCheck, SquareArrowOutUpRight } from "lucide-react";
-import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   DONAR_ALL_COUNTRIES_GROUP_LABEL,
@@ -101,6 +101,7 @@ import {
   unresolvedDonorBranding,
   type DonorBrandingState
 } from "./branding";
+import { giftReceived, SV_HANDOFF_START, svHandoffReducer, type DonarIntent, type GiftIntent } from "./svHandoff";
 import { ORG_LOGO_PATHS, ORG_LOGO_VIEW_BOX } from "../worker/services/orgLogo";
 import { getCat008Districts, getCat013Municipalities, type CatalogOption } from "../shared/catalogs";
 import type { GiftLimits } from "../shared/donorIntake";
@@ -265,7 +266,6 @@ const emptyDonationForm: DonationFormInput = {
   distrito: ""
 };
 
-type DonarStage = "form" | "widget" | "thanks" | "closed";
 type DonarStep = 1 | 2 | 3;
 
 // A desktop pointer gets the provider's page in a new tab (the PayPal pattern);
@@ -291,19 +291,6 @@ function framedBySelf(): boolean {
     return false;
   }
 }
-
-interface DonarIntent {
-  intentId: string;
-  // Null when the gift is above Wompi's tope and the intent was born on n1co.
-  urlEnlace: string | null;
-  urlEnlaceLargo: string | null;
-  paymentProvider?: "WOMPI" | "N1CO";
-  // The server offers n1co only when it can both mint the link and verify its webhook.
-  n1coAvailable?: boolean;
-}
-
-// An intent with the gift it was created for, which outlives what the donor types next.
-type GiftIntent = DonarIntent & Pick<DonationFormInput, "amount" | "giftType">;
 
 // The built-in default logo, reusing the vector paths shared with the worker's PDF
 // renderer (src/worker/services/orgLogo.ts). Monochrome black on the donor landing.
@@ -477,11 +464,21 @@ export function DonarPage() {
   const [fieldErrors, setFieldErrors] = useState<DonationFieldErrors>({});
   // The El Salvador gift whose intent request is on its way, if any (see giftToSend).
   const [sentGift, setSentGift] = useState<string | null>(null);
-  const [stage, setStage] = useState<DonarStage>("form");
   const [step, setStep] = useState<DonarStep>(1);
-  const [intent, setIntent] = useState<GiftIntent | null>(null);
-  // A gift the Worker has confirmed, from any answer received while this page is open.
-  const [confirmedGift, setConfirmedGift] = useState<GiftIntent | null>(null);
+  // Everything about Paso 3 of the El Salvador door, and what its events do to it.
+  const [handoff, handoffEvent] = useReducer(svHandoffReducer, SV_HANDOFF_START);
+  const {
+    stage,
+    intent,
+    wompiForm,
+    wompiHeight,
+    n1coRedirecting,
+    n1coError,
+    n1coEmbedUrl,
+    n1coFrameLoaded,
+    providerTab,
+    confirmedGift
+  } = handoff;
   // The two-door chooser: /donar opens on a landing where the donor picks where
   // the gift goes (SV/mundo vs EE. UU.) before any form appears. Preseeded from
   // ?ruta=sv / ?ruta=eeuu; null keeps the donor on the chooser. Door "eeuu" opens
@@ -520,22 +517,6 @@ export function DonarPage() {
   } | null>(null);
   const stripeSessionSequenceRef = useRef(0);
   const stripeRejectedSessionSequenceRef = useRef<number | null>(null);
-  // Paso 3 widget lifecycle: one stable loader from entry until Wompi's iframe loads,
-  // while the quiet hosted-page escape hatch remains available throughout.
-  const [handoff, setHandoff] = useState<"loading" | "ready" | "verifying">("loading");
-  // Height reported by Wompi's checkout via sizeUpdate; null keeps the CSS fallback
-  // (min(78vh, 820px)) until the first message. Tablet/desktop can then track the full
-  // content height; mobile CSS caps the frame and keeps Wompi's own scrolling available.
-  const [embedHeight, setEmbedHeight] = useState<number | null>(null);
-  // n1co alternative on Paso 3: the switch request in flight, its donor-facing failure,
-  // and the n1co page embedded in place of the Wompi form once the switch succeeds.
-  const [n1coSwitchingIntentId, setN1coSwitchingIntentId] = useState<string | null>(null);
-  const n1coRedirecting = intent !== null && n1coSwitchingIntentId === intent.intentId;
-  const [n1coError, setN1coError] = useState("");
-  const [n1coEmbedUrl, setN1coEmbedUrl] = useState<string | null>(null);
-  const [n1coFrameLoaded, setN1coFrameLoaded] = useState(false);
-  // Set once a provider's page is open in its own tab: this page waits for the entrega.
-  const [providerTab, setProviderTab] = useState<{ name: "Wompi" | "n1co"; url: string } | null>(null);
   const [opensProviderTab] = useState(() => window.matchMedia(DONAR_PROVIDER_TAB_QUERY).matches);
   // Explicit focus targets: the hero amount input after a quick-fill and the
   // summary's Editar control on an embedded handoff step.
@@ -553,12 +534,6 @@ export function DonarPage() {
   const shownGift = stage === "thanks" ? "" : `${door}:${Number.parseFloat(form.amount)}`;
   const shownGiftRef = useRef(shownGift);
   shownGiftRef.current = shownGift;
-
-  // The intent on Paso 3 now, for an answer about one the donor has since left.
-  const shownIntentRef = useRef(intent);
-  shownIntentRef.current = intent;
-  // The last intent Paso 3 opened, for the gracias page's message, which names none.
-  const openedIntentRef = useRef<GiftIntent | null>(null);
 
   // When to render the Stripe wizard instead of the SV fiscal steps: the EE.
   // UU. door, OR the país=US safety net on the SV form (harmless belt-and-braces).
@@ -595,17 +570,10 @@ export function DonarPage() {
   giftToSendRef.current = giftToSend;
   const submitting = sentGift !== null && sentGift === giftToSend;
 
-  // A confirmed gift is always told to the donor, with its own amount and type, even if
-  // they have left its Paso 3. Only a provider's form open for another gift stays: taking
-  // it away could cut that gift short, so the page says it above the form instead.
-  const providerFormOpenRef = useRef(false);
-  providerFormOpenRef.current = usDonation ? step === 2 : stage === "widget";
-  const confirmGift = (gift: GiftIntent) => {
-    setConfirmedGift((current) => (current?.intentId === gift.intentId ? current : gift));
-    if (shownIntentRef.current?.intentId === gift.intentId || !providerFormOpenRef.current) {
-      setStage("thanks");
-    }
-  };
+  // Whether a U.S. provider's form is on screen, for a confirmation that arrives late.
+  const usFormOpenRef = useRef(false);
+  usFormOpenRef.current = usDonation && step === 2;
+  const confirmGift = (gift?: GiftIntent) => handoffEvent({ type: "confirmed", gift, usFormOpen: usFormOpenRef.current });
 
   // Choose a door: record it in ?ruta (composing with — never clobbering — any
   // existing query) so a refresh keeps the door, then swap the view. null returns
@@ -636,8 +604,7 @@ export function DonarPage() {
     setStep(1);
     setError("");
     setFieldErrors({});
-    setIntent(null);
-    setStage("form");
+    handoffEvent({ type: "left" });
     setDoor(next);
   };
 
@@ -792,24 +759,13 @@ export function DonarPage() {
       if (event.origin !== window.location.origin) {
         return;
       }
-      if (event.data === DONAR_COMPLETED_MESSAGE && openedIntentRef.current) {
-        confirmGift(openedIntentRef.current);
+      if (event.data === DONAR_COMPLETED_MESSAGE) {
+        confirmGift();
       }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
-
-  // Once an intent exists, Paso 3 embeds the checkout directly (iframe below). This
-  // effect resets the stable waiting UI. The iframe's onLoad flips it to ready but
-  // cannot cancel a Wompi-close verification already in progress.
-  useEffect(() => {
-    if (stage !== "widget" || !intent) {
-      return;
-    }
-    setHandoff("loading");
-    setEmbedHeight(null);
-  }, [stage, intent]);
 
   // Wompi's checkout posts JSON messages to its parent — the same channel its own
   // modal widget consumes: { message: "sizeUpdate", height } as the content grows
@@ -835,7 +791,7 @@ export function DonarPage() {
         return;
       }
       if (payload?.message === "sizeUpdate" && typeof payload.height === "number") {
-        setEmbedHeight(clampEmbedHeight(payload.height + 35));
+        handoffEvent({ type: "wompiResized", height: clampEmbedHeight(payload.height + 35) });
         return;
       }
       if (payload?.message === "close") {
@@ -843,11 +799,11 @@ export function DonarPage() {
         // "Cerrar" button. Never infer "unpaid" from an early response or a transient
         // fetch failure: hide the checkout, retain the intent, and let the status poll
         // observe Wompi's webhook. The page's own Atrás remains the explicit way back.
-        setHandoff("verifying");
+        handoffEvent({ type: "wompiClosed" });
         const statusPath = `${DONAR_INTENT_PATH}/${activeIntent.intentId}/status`;
         void donarApi<{ status: string; paid: boolean }>(statusPath)
           .then((result) => {
-            if (result.paid || result.status === "COMPLETED") {
+            if (giftReceived(result)) {
               confirmGift(activeIntent);
             }
           })
@@ -868,7 +824,7 @@ export function DonarPage() {
   // leaves "verifying" so a reopened checkout never inherits a stale timer.
   const [verifyingNoticeVisible, setVerifyingNoticeVisible] = useState(false);
   useEffect(() => {
-    if (handoff !== "verifying") {
+    if (wompiForm !== "verifying") {
       setVerifyingNoticeVisible(false);
       return;
     }
@@ -876,13 +832,13 @@ export function DonarPage() {
     return () => {
       window.clearTimeout(notice);
     };
-  }, [handoff]);
+  }, [wompiForm]);
 
   // Poll the intent status while the embedded checkout is open; COMPLETED -> thank-you.
   // Stop after ~3 minutes with a neutral closing message. Entering the post-close
   // verification state restarts that window so a slow checkout never shortens the
   // webhook grace period.
-  const verifyingWompiClose = handoff === "verifying";
+  const verifyingWompiClose = wompiForm === "verifying";
   useEffect(() => {
     if (stage !== "widget" || !intent) {
       return;
@@ -896,16 +852,13 @@ export function DonarPage() {
       if (Date.now() >= deadline) {
         window.clearInterval(timer);
         if (!cancelled) {
-          setStage("closed");
+          handoffEvent({ type: "timeRanOut" });
         }
         return;
       }
       try {
         const result = await donarApi<{ status: string; paid: boolean }>(`${DONAR_INTENT_PATH}/${intent.intentId}/status`);
-        // The donor's "thanks" keys on PAYMENT (result.paid, stamped by Wompi's webhook)
-        // — not on MH acceptance. COMPLETED is kept as the legacy signal so an intent that
-        // was accepted before the poll observed the payment still lands on thanks.
-        if (result.paid || result.status === "COMPLETED") {
+        if (giftReceived(result)) {
           window.clearInterval(timer);
           confirmGift(intent);
         }
@@ -1001,14 +954,7 @@ export function DonarPage() {
       if (!stillShown()) {
         return;
       }
-      setHandoff("loading");
-      setN1coError("");
-      setN1coEmbedUrl(null);
-      setProviderTab(null);
-      const opened = { ...created, amount: form.amount.trim(), giftType: form.giftType };
-      openedIntentRef.current = opened;
-      setIntent(opened);
-      setStage("widget");
+      handoffEvent({ type: "opened", gift: { ...created, amount: form.amount.trim(), giftType: form.giftType } });
       setStep(3);
     } catch (err) {
       if (err instanceof DonarApiError && err.code === "invalid_amount") {
@@ -1032,32 +978,21 @@ export function DonarPage() {
       return;
     }
     const { intentId } = intent;
-    const stillShown = () => shownIntentRef.current?.intentId === intentId;
-    setN1coError("");
-    setN1coSwitchingIntentId(intentId);
+    handoffEvent({ type: "n1coAsked" });
     try {
       const { paymentLinkUrl } = await donarApi<{ paymentLinkUrl: string }>(
         `${DONAR_INTENT_PATH}/${encodeURIComponent(intent.intentId)}/n1co`,
         { method: "POST", body: {} }
       );
-      if (!stillShown()) {
-        return;
-      }
-      setN1coFrameLoaded(false);
-      setN1coEmbedUrl(paymentLinkUrl);
+      handoffEvent({ type: "n1coReady", intentId, url: paymentLinkUrl });
     } catch (err) {
       if (err instanceof DonarApiError && err.code === "intent_already_paid") {
         // Wompi already received this entrega: confirm it instead of offering a second.
-        if (stillShown()) setHandoff("verifying");
-        else confirmGift(intent);
+        handoffEvent({ type: "n1coTooLate", gift: intent, usFormOpen: usFormOpenRef.current });
         return;
       }
-      if (!stillShown()) {
-        return;
-      }
-      setN1coError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setN1coSwitchingIntentId((current) => (current === intentId ? null : current));
+      const message = userFacingErrorMessage(err instanceof Error ? err.message : String(err));
+      handoffEvent({ type: "n1coFailed", intentId, message });
     }
   }
 
@@ -1134,11 +1069,7 @@ export function DonarPage() {
     // Inline errors belong to a submit attempt on the screen being left.
     setFieldErrors({});
     if (step === 3) {
-      setN1coError("");
-      setN1coEmbedUrl(null);
-      setProviderTab(null);
-      setIntent(null);
-      setStage("form");
+      handoffEvent({ type: "left" });
       setStep(2);
       return;
     }
@@ -1164,7 +1095,7 @@ export function DonarPage() {
   function editAmount() {
     setError("");
     setFieldErrors({});
-    setIntent(null);
+    handoffEvent({ type: "left" });
     if (!usDonation) {
       stripeAttemptRef.current = null;
       setStripeSessionAttempt(null);
@@ -1172,7 +1103,6 @@ export function DonarPage() {
       stripeRejectedSessionSequenceRef.current = null;
       setStripeSessionAttempt(null);
     }
-    setStage("form");
     setUsProvider("stripe");
     setGivebutterMounted(false);
     setStep(1);
@@ -1761,12 +1691,12 @@ export function DonarPage() {
                       className="donar-hosted-surface donar-embed donar-n1co-embed"
                       src={n1coEmbedUrl}
                       title="Entrega segura con n1co"
-                      onLoad={() => setN1coFrameLoaded(true)}
+                      onLoad={() => handoffEvent({ type: "n1coLoaded" })}
                     />
                     <a
                       className="link-button donar-wompi-hint"
                       href={n1coEmbedUrl} target="_blank" rel="noopener noreferrer"
-                      onClick={() => setProviderTab({ name: "n1co", url: n1coEmbedUrl })}
+                      onClick={() => handoffEvent({ type: "tabOpened", tab: { name: "n1co", url: n1coEmbedUrl } })}
                     >
                       ¿Problemas con el formulario? Continúe aquí
                     </a>
@@ -1789,7 +1719,7 @@ export function DonarPage() {
                     {DONAR_WIDGET_VERIFYING_MESSAGE}
                   </div>
                 )}
-                {handoff === "loading" && (
+                {wompiForm === "loading" && (
                   <div className="donar-widget-loading" role="status">
                     <span className="donar-spinner" aria-hidden="true" />
                     {DONAR_WIDGET_LOADING_MESSAGE}
@@ -1799,8 +1729,8 @@ export function DonarPage() {
                   className="donar-hosted-surface donar-embed"
                   src={widgetUrlFrom(intent.urlEnlaceLargo ?? "")}
                   title="Entrega segura con Wompi"
-                  style={embedHeight ? { height: embedHeight } : undefined}
-                  onLoad={() => setHandoff((current) => (current === "verifying" ? current : "ready"))}
+                  style={wompiHeight ? { height: wompiHeight } : undefined}
+                  onLoad={() => handoffEvent({ type: "wompiLoaded" })}
                 />
                 <a
                   className="link-button donar-wompi-hint"
@@ -1809,7 +1739,7 @@ export function DonarPage() {
                   rel={opensProviderTab ? "noopener noreferrer" : undefined}
                   onClick={() => {
                     if (opensProviderTab && intent.urlEnlace) {
-                      setProviderTab({ name: "Wompi", url: intent.urlEnlace });
+                      handoffEvent({ type: "tabOpened", tab: { name: "Wompi", url: intent.urlEnlace } });
                     }
                   }}
                 >
@@ -1935,7 +1865,7 @@ export function DonarGraciasPage() {
           `${DONAR_INTENT_PATH}/${encodeURIComponent(intentId)}/status`
         );
         if (cancelled) return;
-        if (result.paid || result.status === "COMPLETED") {
+        if (giftReceived(result)) {
           setVerification("verified");
           return;
         }
