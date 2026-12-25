@@ -4968,6 +4968,13 @@ pre {
     margin: 0;
   }
 
+  /* A row of its own under the label and summary. */
+  .donar-card-provider-step .donar-provider-head .auth-notice {
+    flex: 0 0 100%;
+    box-sizing: border-box;
+    margin: 6px 0 0;
+  }
+
   .donar-card-provider-step .donar-summary {
     gap: 6px;
     border: 0;
