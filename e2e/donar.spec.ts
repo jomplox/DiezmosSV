@@ -1566,8 +1566,14 @@ test("a confirmed gift stays acknowledged on every step, and beside the next one
   };
   await back.click();
   await back.click();
+  const secondPath = "**/api/donations/intent/di_e2e_2/status";
+  const second = await delayRoute(page, secondPath, {
+    contentType: "application/json",
+    body: JSON.stringify({ status: "LINK_CREATED", paid: true })
+  });
   await openGift(2, "250");
   await confirmation.land();
+  await second.held;
 
   // No form is open on these steps, so there is no other entrega to tell apart.
   const received = `${THANKS} ${FIRST_GIFT}.`;
@@ -1587,8 +1593,10 @@ test("a confirmed gift stays acknowledged on every step, and beside the next one
 
   await openGift(3, "75");
   await expect(noticeOf(page)).toHaveText(`${received} ${SEPARATE_ENTREGA}`);
+  await landLateAnswer(page, secondPath, second.release);
+  await expect(noticeOf(page)).toHaveText(`${THANKS} ${FIRST_GIFT}, Ofrenda · Monto: $250.00. ${SEPARATE_ENTREGA}`);
   await receiveGift(page, 3);
-  await expectThanksFor(page, [FIRST_GIFT, "Ofrenda · Monto: $75.00"], [100, 75]);
+  await expectThanksFor(page, [FIRST_GIFT, "Ofrenda · Monto: $250.00", "Ofrenda · Monto: $75.00"], [100, 250, 75]);
 });
 
 test("the error of a gift the donor has changed is not shown on the new one", async ({ page }) => {
