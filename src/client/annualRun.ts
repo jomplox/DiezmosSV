@@ -279,7 +279,7 @@ function createLaneRun<Donor extends { donorName: string }, Preview extends Annu
             commit(() => {
               batch = { year: asked.year, cursor: result.nextCursor, started: true, hasMore: result.hasMore };
               changed();
-              const show = result.failed + result.review > 0 ? notifyFailure : notify;
+              const show = result.failed + result.review + (result.held ?? 0) > 0 ? notifyFailure : notify;
               show(lane.batchSent(result));
             });
           });
