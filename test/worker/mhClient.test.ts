@@ -335,6 +335,39 @@ describe("MH client", () => {
       }
     });
 
+    it("keeps the usual reason, with nothing left unhandled, when the unread body cannot be cancelled", async () => {
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      vi.useFakeTimers();
+      try {
+        const stuck = new ReadableStream({ cancel: () => Promise.reject(new Error("cancel failed")) });
+        const failing = signInFails([new Response(stuck, { status: 401 })]);
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect((await failing).message).toBe(HTTP_401);
+        vi.useRealTimers();
+        // Node reports an unhandled rejection after the current turn.
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        process.off("unhandledRejection", unhandled);
+      }
+    });
+
+    it("reads the whole reason of a failed sign-in when it arrives in pieces", async () => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ body: { codigoMsg: "103", descripcionMsg: "CONTRASEÑA EXPIRADA" } }));
+      const insideTheAccent = bytes.indexOf(0xc3) + 1;
+      const pieces = new ReadableStream({
+        start: (body) => {
+          body.enqueue(bytes.slice(0, insideTheAccent));
+          body.enqueue(bytes.slice(insideTheAccent));
+          body.close();
+        }
+      });
+      const seen = await signInFails([new Response(pieces, { status: 401 })]);
+      expect(seen.message).toBe(`${HTTP_401} (pruebas respondió 103 CONTRASEÑA EXPIRADA)`);
+    });
+
     it("does not put the three-second limit on a sign-in that gives a token", async () => {
       vi.useFakeTimers();
       try {
