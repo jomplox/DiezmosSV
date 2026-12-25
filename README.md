@@ -777,8 +777,10 @@ before n1co's own success page finishes its countdown.
 exact intent amount (`orderReference` = the intent id; success returns to `/donar/gracias`, cancel to
 `/donar?ruta=sv`; the link expires with the intent, within 5–60 minutes). Only then does it
 deactivate the intent's Wompi link and re-read it: if Wompi already received the gift, the switch is
-refused with `409 intent_already_paid`. A D1 trigger makes the switch one-way (`WOMPI → N1CO`, unpaid
-intents only), and a late Wompi payment on a switched intent is quarantined, not issued.
+refused with `409 intent_already_paid`. A gift already recorded on the intent, from either provider,
+gets the same answer at once, before any link is minted. A D1 trigger makes the switch one-way
+(`WOMPI → N1CO`, unpaid intents only), and a late Wompi payment on a switched intent is quarantined,
+not issued.
 
 **Environment.** The deployment selects the n1co environment: `production` talks to
 `api-pay.n1co.shop`, every other deployment to the sandbox (`api-pay-sandbox.n1co.shop`). The

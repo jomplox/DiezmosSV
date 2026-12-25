@@ -25,7 +25,7 @@ const n1coTab = { name: "n1co", url: "https://n1co.example/1" } as const;
 
 const after = (...events: SvHandoffEvent[]): SvHandoff => events.reduce(svHandoffReducer, SV_HANDOFF_START);
 const opened = (of: GiftIntent): SvHandoffEvent => ({ type: "opened", gift: of });
-const confirmed = (of?: GiftIntent, usFormOpen = false): SvHandoffEvent => ({ type: "confirmed", gift: of, usFormOpen });
+const confirmed = (of?: GiftIntent): SvHandoffEvent => ({ type: "confirmed", gift: of });
 const left: SvHandoffEvent = { type: "left" };
 const closed: SvHandoffEvent = { type: "wompiClosed" };
 const timeRanOut: SvHandoffEvent = { type: "timeRanOut" };
@@ -94,17 +94,17 @@ describe("moving from one gift to the next", () => {
 });
 
 describe("a confirmed gift", () => {
-  it("thanks on its own Paso 3 and on any screen without a provider's form", () => {
+  it("takes the page to the thanks from its own Paso 3", () => {
     expect(after(opened(first), confirmed(first))).toMatchObject({ stage: "thanks", confirmedGifts: [first] });
-    expect(after(opened(first), left, confirmed(first))).toMatchObject({ stage: "thanks", confirmedGifts: [first] });
-    expect(after(opened(first), opened(second), timeRanOut, confirmed(first)))
-      .toMatchObject({ stage: "thanks", confirmedGifts: [first] });
   });
 
-  it("leaves a form open for another gift in place, on either door", () => {
-    const next = after(opened(first), left, opened(second));
-    expect(svHandoffReducer(next, confirmed(first))).toEqual({ ...next, confirmedGifts: [first] });
-    expect(after(opened(first), left, confirmed(first, true))).toMatchObject({ stage: "form", confirmedGifts: [first] });
+  it.each([
+    ["a step the donor is filling in", [left]],
+    ["the form open for another gift", [left, opened(second)]],
+    ["another gift's Paso 3 that has closed", [left, opened(second), timeRanOut]]
+  ])("is told without replacing %s", (_, moves) => {
+    const shown = after(opened(first), ...moves);
+    expect(svHandoffReducer(shown, confirmed(first))).toEqual({ ...shown, confirmedGifts: [first] });
   });
 
   it("goes on being told when the donor leaves the next form or opens a third", () => {

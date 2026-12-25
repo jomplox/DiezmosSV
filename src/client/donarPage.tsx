@@ -573,10 +573,7 @@ export function DonarPage() {
   giftToSendRef.current = giftToSend;
   const submitting = sentGift !== null && sentGift === giftToSend;
 
-  // Whether a U.S. provider's form is on screen, for a confirmation that arrives late.
-  const usFormOpenRef = useRef(false);
-  usFormOpenRef.current = usDonation && step === 2;
-  const confirmGift = (gift?: GiftIntent) => handoffEvent({ type: "confirmed", gift, usFormOpen: usFormOpenRef.current });
+  const confirmGift = (gift?: GiftIntent) => handoffEvent({ type: "confirmed", gift });
 
   // Choose a door: record it in ?ruta (composing with — never clobbering — any
   // existing query) so a refresh keeps the door, then swap the view. null returns
@@ -840,7 +837,8 @@ export function DonarPage() {
   // Ask about the last gift opened until it is confirmed, also after the donor has left its
   // Paso 3: they may have completed it. Paso 3 itself closes with a neutral message when its
   // time runs out. Entering the post-close verification state restarts that window so a slow
-  // checkout never shortens the webhook grace period.
+  // checkout never shortens the webhook grace period. Away from Paso 3 the page asks one last
+  // time once its hour is up: it may have slept through it.
   const verifyingWompiClose = wompiForm === "verifying";
   useEffect(() => {
     if (!awaited) {
@@ -852,21 +850,27 @@ export function DonarPage() {
       if (cancelled) {
         return;
       }
-      if (Date.now() >= deadline) {
+      const timeIsUp = Date.now() >= deadline;
+      if (timeIsUp && stage === "widget") {
         window.clearInterval(timer);
-        if (!cancelled) {
-          handoffEvent({ type: "timeRanOut" });
-        }
+        handoffEvent({ type: "timeRanOut" });
         return;
       }
       try {
         const result = await donarApi<{ status: string; paid: boolean }>(`${DONAR_INTENT_PATH}/${awaited.intentId}/status`);
-        if (giftReceived(result)) {
+        const received = giftReceived(result);
+        if (received || timeIsUp) {
           window.clearInterval(timer);
+        }
+        if (received) {
           confirmGift(awaited);
         }
-      } catch {
-        // Transient poll errors are ignored; the deadline still ends polling.
+      } catch (err) {
+        // Transient poll errors are ignored until the time is up. Then any answer is the last
+        // one, but a page that has just woken may still be offline and asks until it gets one.
+        if (timeIsUp && err instanceof DonarApiError) {
+          window.clearInterval(timer);
+        }
       }
     }, DONAR_POLL_INTERVAL_MS);
     return () => {
@@ -1114,7 +1118,7 @@ export function DonarPage() {
     return <DonarThankYou gifts={confirmedGifts} supportEmail={branding.supportEmail} />;
   }
 
-  // Gifts confirmed while another's form was open, told on every step from then on.
+  // Gifts confirmed away from their own Paso 3, told on every step from then on.
   const providerStep = (step === 2 && usDonation) || (step === 3 && !usDonation);
   const confirmedNotice = confirmedGifts.length > 0 && (
     <p className="auth-notice" role="status">

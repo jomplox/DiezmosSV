@@ -49,8 +49,7 @@ export type SvHandoffEvent =
   | { type: "tabOpened"; tab: NonNullable<SvHandoff["providerTab"]> }
   | { type: "timeRanOut" }
   // `gift` is omitted by the gracias page, whose message names none.
-  // `usFormOpen`: a U.S. provider's form is on screen.
-  | { type: "confirmed"; gift?: GiftIntent; usFormOpen: boolean };
+  | { type: "confirmed"; gift?: GiftIntent };
 
 const NOTHING_OPEN = {
   stage: "form",
@@ -115,13 +114,12 @@ export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHan
       if (!gift) {
         return state;
       }
-      // A confirmed gift is always told to the donor, even if they have left its Paso 3.
-      // Only a provider's form open for another gift stays: taking it away could cut that
-      // gift short, so the page says it above the form instead.
-      const otherFormOpen = !isShown(gift.intentId) && (event.usFormOpen || state.stage === "widget");
+      // A confirmed gift is always told to the donor. The thanks page takes the place of
+      // that gift's own Paso 3 only: any other screen may hold what the donor is typing, or
+      // another gift's form, so there the page says it above.
       return {
         ...state,
-        stage: otherFormOpen ? state.stage : "thanks",
+        stage: isShown(gift.intentId) ? "thanks" : state.stage,
         // Told together: the thanks for one gift never takes the place of another's.
         confirmedGifts: isConfirmed(state, gift) ? state.confirmedGifts : [...state.confirmedGifts, gift]
       };

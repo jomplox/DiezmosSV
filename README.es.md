@@ -810,9 +810,10 @@ regresiva.
 monto exacto del intento (`orderReference` = el id del intento; el éxito regresa a `/donar/gracias` y la
 cancelación a `/donar?ruta=sv`; el enlace vence con el intento, entre 5 y 60 minutos). Solo entonces
 desactiva el enlace de Wompi del intento y lo vuelve a leer: si Wompi ya recibió la entrega, el cambio
-se rechaza con `409 intent_already_paid`. Un trigger de D1 hace el cambio de una sola vía
-(`WOMPI → N1CO`, solo intentos sin entrega recibida), y una transacción tardía de Wompi sobre un
-intento cambiado queda en cuarentena, no se emite.
+se rechaza con `409 intent_already_paid`. Si la entrega ya está registrada en el intento, de
+cualquiera de los dos proveedores, la respuesta es la misma de inmediato, sin generar ningún enlace. Un
+trigger de D1 hace el cambio de una sola vía (`WOMPI → N1CO`, solo intentos sin entrega recibida), y
+una transacción tardía de Wompi sobre un intento cambiado queda en cuarentena, no se emite.
 
 **Ambiente.** El despliegue selecciona el ambiente de n1co: `production` habla con `api-pay.n1co.shop`
 y cualquier otro despliegue con el sandbox (`api-pay-sandbox.n1co.shop`). El `EsProductiva` resultante
