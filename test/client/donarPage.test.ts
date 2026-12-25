@@ -599,7 +599,7 @@ describe("donar widget handoff", () => {
     const pollBlock = donarSource.slice(pollType, pollType + 400);
     expect(pollBlock).toContain("result.paid");
     expect(pollBlock).toContain('result.status === "COMPLETED"');
-    expect(pollBlock).toContain('setStage("thanks")');
+    expect(pollBlock).toContain("confirmGift(");
   });
 
   it("closes the poll with a neutral message that never implies failure", () => {
@@ -645,7 +645,7 @@ describe("donar thank-you page", () => {
     // The redirect's monto never reaches the screen. Once the server confirms the gift,
     // it is only the value reported to Google Ads.
     expect(graciasBlock.replace(/reportDonationConversion\(\{[^}]*\}\)/, "")).not.toContain("display.monto");
-    expect(graciasBlock).not.toContain("<DonarThankYou monto=");
+    expect(graciasBlock).not.toContain("<DonarThankYou gift=");
   });
 });
 
@@ -998,7 +998,7 @@ describe("donar wizard source contract", () => {
     // next poll, but a stale unpaid response or transient failure must keep polling.
     expect(closeBlock).toContain(`${"$"}{DONAR_INTENT_PATH}/${"$"}{activeIntent.intentId}/status`);
     expect(closeBlock).toContain('setHandoff("verifying")');
-    expect(closeBlock).toContain('setStage("thanks")');
+    expect(closeBlock).toContain("confirmGift(activeIntent)");
     expect(closeBlock).not.toContain("setIntent(null)");
     expect(closeBlock).not.toContain('setStage("form")');
     expect(closeBlock).not.toContain("setStep(2)");

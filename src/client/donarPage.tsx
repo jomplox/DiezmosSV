@@ -302,6 +302,9 @@ interface DonarIntent {
   n1coAvailable?: boolean;
 }
 
+// An intent with the gift it was created for, which outlives what the donor types next.
+type GiftIntent = DonarIntent & Pick<DonationFormInput, "amount" | "giftType">;
+
 // The built-in default logo, reusing the vector paths shared with the worker's PDF
 // renderer (src/worker/services/orgLogo.ts). Monochrome black on the donor landing.
 export function OrganizationLogo({ organizationName }: { organizationName: string | null }) {
@@ -476,7 +479,9 @@ export function DonarPage() {
   const [sentGift, setSentGift] = useState<string | null>(null);
   const [stage, setStage] = useState<DonarStage>("form");
   const [step, setStep] = useState<DonarStep>(1);
-  const [intent, setIntent] = useState<DonarIntent | null>(null);
+  const [intent, setIntent] = useState<GiftIntent | null>(null);
+  // A gift the Worker has confirmed, from any answer received while this page is open.
+  const [confirmedGift, setConfirmedGift] = useState<GiftIntent | null>(null);
   // The two-door chooser: /donar opens on a landing where the donor picks where
   // the gift goes (SV/mundo vs EE. UU.) before any form appears. Preseeded from
   // ?ruta=sv / ?ruta=eeuu; null keeps the donor on the chooser. Door "eeuu" opens
@@ -544,13 +549,16 @@ export function DonarPage() {
   const usProviderSwitchedRef = useRef(false);
 
   // The door and amount on screen now, for a refusal that arrives after the donor moved on.
-  const shownGift = `${door}:${Number.parseFloat(form.amount)}`;
+  // The thank-you page shows neither, so no refusal applies to it.
+  const shownGift = stage === "thanks" ? "" : `${door}:${Number.parseFloat(form.amount)}`;
   const shownGiftRef = useRef(shownGift);
   shownGiftRef.current = shownGift;
 
   // The intent on Paso 3 now, for an answer about one the donor has since left.
   const shownIntentRef = useRef(intent);
   shownIntentRef.current = intent;
+  // The last intent Paso 3 opened, for the gracias page's message, which names none.
+  const openedIntentRef = useRef<GiftIntent | null>(null);
 
   // When to render the Stripe wizard instead of the SV fiscal steps: the EE.
   // UU. door, OR the país=US safety net on the SV form (harmless belt-and-braces).
@@ -582,10 +590,22 @@ export function DonarPage() {
   // The El Salvador gift that Paso 2 would send as it stands, or null on any other screen.
   // Paso 3 opens only while this is still the gift that was sent: the donor must never
   // see one gift over the form of another.
-  const giftToSend = step === 2 && !usDonation ? JSON.stringify(donationIntentBody(form)) : null;
+  const giftToSend = stage === "form" && step === 2 && !usDonation ? JSON.stringify(donationIntentBody(form)) : null;
   const giftToSendRef = useRef(giftToSend);
   giftToSendRef.current = giftToSend;
   const submitting = sentGift !== null && sentGift === giftToSend;
+
+  // A confirmed gift is always told to the donor, with its own amount and type, even if
+  // they have left its Paso 3. Only a provider's form open for another gift stays: taking
+  // it away could cut that gift short, so the page says it above the form instead.
+  const providerFormOpenRef = useRef(false);
+  providerFormOpenRef.current = usDonation ? step === 2 : stage === "widget";
+  const confirmGift = (gift: GiftIntent) => {
+    setConfirmedGift((current) => (current?.intentId === gift.intentId ? current : gift));
+    if (shownIntentRef.current?.intentId === gift.intentId || !providerFormOpenRef.current) {
+      setStage("thanks");
+    }
+  };
 
   // Choose a door: record it in ?ruta (composing with — never clobbering — any
   // existing query) so a refresh keeps the door, then swap the view. null returns
@@ -757,10 +777,10 @@ export function DonarPage() {
 
   // Every route into thanks follows the server's word that the gift was received.
   useEffect(() => {
-    if (stage === "thanks" && intent) {
-      void reportDonationConversion({ amount: Number.parseFloat(form.amount), reference: intent.intentId });
+    if (confirmedGift) {
+      void reportDonationConversion({ amount: Number.parseFloat(confirmedGift.amount), reference: confirmedGift.intentId });
     }
-  }, [stage, intent, form.amount]);
+  }, [confirmedGift]);
 
   // Listen for the thank-you page's postMessage (fired when it runs inside the
   // widget iframe modal) so we can swap to the thank-you state directly.
@@ -772,8 +792,8 @@ export function DonarPage() {
       if (event.origin !== window.location.origin) {
         return;
       }
-      if (event.data === DONAR_COMPLETED_MESSAGE) {
-        setStage("thanks");
+      if (event.data === DONAR_COMPLETED_MESSAGE && openedIntentRef.current) {
+        confirmGift(openedIntentRef.current);
       }
     }
     window.addEventListener("message", onMessage);
@@ -827,11 +847,8 @@ export function DonarPage() {
         const statusPath = `${DONAR_INTENT_PATH}/${activeIntent.intentId}/status`;
         void donarApi<{ status: string; paid: boolean }>(statusPath)
           .then((result) => {
-            if (shownIntentRef.current !== activeIntent) {
-              return;
-            }
             if (result.paid || result.status === "COMPLETED") {
-              setStage("thanks");
+              confirmGift(activeIntent);
             }
           })
           .catch(() => {
@@ -888,9 +905,9 @@ export function DonarPage() {
         // The donor's "thanks" keys on PAYMENT (result.paid, stamped by Wompi's webhook)
         // — not on MH acceptance. COMPLETED is kept as the legacy signal so an intent that
         // was accepted before the poll observed the payment still lands on thanks.
-        if (!cancelled && (result.paid || result.status === "COMPLETED")) {
+        if (result.paid || result.status === "COMPLETED") {
           window.clearInterval(timer);
-          setStage("thanks");
+          confirmGift(intent);
         }
       } catch {
         // Transient poll errors are ignored; the deadline still ends polling.
@@ -988,7 +1005,9 @@ export function DonarPage() {
       setN1coError("");
       setN1coEmbedUrl(null);
       setProviderTab(null);
-      setIntent(created);
+      const opened = { ...created, amount: form.amount.trim(), giftType: form.giftType };
+      openedIntentRef.current = opened;
+      setIntent(opened);
       setStage("widget");
       setStep(3);
     } catch (err) {
@@ -1027,12 +1046,13 @@ export function DonarPage() {
       setN1coFrameLoaded(false);
       setN1coEmbedUrl(paymentLinkUrl);
     } catch (err) {
-      if (!stillShown()) {
-        return;
-      }
       if (err instanceof DonarApiError && err.code === "intent_already_paid") {
         // Wompi already received this entrega: confirm it instead of offering a second.
-        setHandoff("verifying");
+        if (stillShown()) setHandoff("verifying");
+        else confirmGift(intent);
+        return;
+      }
+      if (!stillShown()) {
         return;
       }
       setN1coError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
@@ -1159,7 +1179,7 @@ export function DonarPage() {
   }
 
   if (stage === "thanks") {
-    return <DonarThankYou monto={form.amount.trim()} supportEmail={branding.supportEmail} />;
+    return <DonarThankYou gift={confirmedGift} supportEmail={branding.supportEmail} />;
   }
 
   // The chooser is the first sight of /donar: no door picked yet and no payment
@@ -1251,6 +1271,12 @@ export function DonarPage() {
           <div className="donar-provider-head">
             <p className="donar-step-label">{DONAR_STEP_TITLE_ENTREGA}</p>
             {summary}
+            {confirmedGift && (
+              <p className="auth-notice" role="status">
+                {DONAR_THANK_YOU_TITLE} {confirmedGift.giftType && `${DONAR_GIFT_TYPE_LABEL[confirmedGift.giftType]} · `}
+                Monto: {formatUsdAmount(confirmedGift.amount)}
+              </p>
+            )}
           </div>
         )}
 
@@ -1830,7 +1856,7 @@ export function DonarPage() {
   );
 }
 
-function DonarThankYou({ monto, supportEmail }: { monto?: string; supportEmail: string }) {
+function DonarThankYou({ gift, supportEmail }: { gift?: GiftIntent | null; supportEmail: string }) {
   return (
     <div className="donar-screen">
       <div className="donar-card card donar-thanks">
@@ -1838,7 +1864,11 @@ function DonarThankYou({ monto, supportEmail }: { monto?: string; supportEmail: 
           <CheckCircle2 size={56} />
         </div>
         <h1>{DONAR_THANK_YOU_TITLE}</h1>
-        {monto && <p className="donar-thanks-amount">Monto: {formatUsdAmount(monto)}</p>}
+        {gift && (
+          <p className="donar-thanks-amount">
+            {gift.giftType && `${DONAR_GIFT_TYPE_LABEL[gift.giftType]} · `}Monto: {formatUsdAmount(gift.amount)}
+          </p>
+        )}
         <DonarSupport supportEmail={supportEmail} />
         <p className="donar-intro">{DONAR_THANK_YOU_BODY}</p>
       </div>
