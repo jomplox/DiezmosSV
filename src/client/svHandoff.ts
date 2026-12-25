@@ -32,6 +32,9 @@ export interface SvHandoff {
   providerTab: { name: "Wompi" | "n1co"; url: string } | null;
   // The last gift Paso 3 opened. It outlives that Paso 3: the donor may still complete it.
   lastOpened: GiftIntent | null;
+  // The gifts opened since the donor last changed anything on the form. Until they do, the
+  // form in front of them is still the one of the gift they have just made.
+  unchangedSince: readonly string[];
   // The gifts the Worker has confirmed since the page opened, in that order.
   confirmedGifts: readonly GiftIntent[];
 }
@@ -39,6 +42,8 @@ export interface SvHandoff {
 export type SvHandoffEvent =
   | { type: "opened"; gift: GiftIntent }
   | { type: "left" }
+  // The donor chose a door, or gave a field, the amount or the gift type another value.
+  | { type: "formChanged" }
   | { type: "wompiLoaded" }
   | { type: "wompiResized"; height: number }
   | { type: "wompiClosed" }
@@ -49,8 +54,7 @@ export type SvHandoffEvent =
   | { type: "tabOpened"; tab: NonNullable<SvHandoff["providerTab"]> }
   | { type: "timeRanOut" }
   // `gift` is omitted by the gracias page, whose message names none.
-  // `usFormOpen`: a U.S. provider's form is on screen.
-  | { type: "confirmed"; gift?: GiftIntent; usFormOpen: boolean };
+  | { type: "confirmed"; gift?: GiftIntent };
 
 const NOTHING_OPEN = {
   stage: "form",
@@ -64,7 +68,7 @@ const NOTHING_OPEN = {
   providerTab: null
 } as const;
 
-export const SV_HANDOFF_START: SvHandoff = { ...NOTHING_OPEN, lastOpened: null, confirmedGifts: [] };
+export const SV_HANDOFF_START: SvHandoff = { ...NOTHING_OPEN, lastOpened: null, unchangedSince: [], confirmedGifts: [] };
 
 /** Whether an intent's status says the gift was received. Hacienda's acceptance comes later. */
 export function giftReceived({ status, paid }: { status: string; paid: boolean }): boolean {
@@ -84,9 +88,18 @@ export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHan
   const isShown = (intentId: string) => state.intent?.intentId === intentId;
   switch (event.type) {
     case "opened":
-      return { ...state, ...NOTHING_OPEN, stage: "widget", intent: event.gift, lastOpened: event.gift };
+      return {
+        ...state,
+        ...NOTHING_OPEN,
+        stage: "widget",
+        intent: event.gift,
+        lastOpened: event.gift,
+        unchangedSince: [...state.unchangedSince, event.gift.intentId]
+      };
     case "left":
       return { ...state, ...NOTHING_OPEN };
+    case "formChanged":
+      return { ...state, unchangedSince: [] };
     case "wompiLoaded":
       // A page the bank's 3DS challenge loads in the frame does not end the verification.
       return state.wompiForm === "verifying" ? state : { ...state, wompiForm: "ready" };
@@ -112,18 +125,19 @@ export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHan
       return state.stage === "widget" ? { ...state, stage: "closed" } : state;
     case "confirmed": {
       const gift = event.gift ?? state.lastOpened;
-      if (!gift) {
+      if (!gift || isConfirmed(state, gift)) {
         return state;
       }
-      // A confirmed gift is always told to the donor, even if they have left its Paso 3.
-      // Only a provider's form open for another gift stays: taking it away could cut that
-      // gift short, so the page says it above the form instead.
-      const otherFormOpen = !isShown(gift.intentId) && (event.usFormOpen || state.stage === "widget");
+      // A confirmed gift is always told to the donor. The thanks page takes the place of
+      // that gift's own Paso 3, and of a form unchanged since: left on screen, one tap would
+      // send the same gift again. What the donor has begun for another gift stays, and so
+      // does a provider's form open for one, and the page says it above them.
+      const formIsStillThisGifts = state.stage !== "widget" && state.unchangedSince.includes(gift.intentId);
       return {
         ...state,
-        stage: otherFormOpen ? state.stage : "thanks",
+        stage: isShown(gift.intentId) || formIsStillThisGifts ? "thanks" : state.stage,
         // Told together: the thanks for one gift never takes the place of another's.
-        confirmedGifts: isConfirmed(state, gift) ? state.confirmedGifts : [...state.confirmedGifts, gift]
+        confirmedGifts: [...state.confirmedGifts, gift]
       };
     }
   }

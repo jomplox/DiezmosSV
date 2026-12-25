@@ -23,7 +23,7 @@ export const DONAR_POLL_INTERVAL_MS = 5_000;
 // while Wompi still has the donor mid-challenge. See src/shared/checkout.ts.
 export const DONAR_POLL_TIMEOUT_MS = CHECKOUT_WINDOW_MS;
 // Once the donor has left Paso 3 or it has closed, a tab of Wompi's or n1co's may still be
-// open. Their links last an hour, so the page asks for that long and then stops.
+// open. Their links last an hour, so the page asks for that long, once more, and then stops.
 export const DONAR_LATE_POLL_TIMEOUT_MS = 60 * 60_000;
 // Wompi posts { message: "close" } at the 3DS HAND-OFF, not at payment, so that signal
 // alone must never put "Verificando su entrega…" on screen: the donor is still inside
@@ -365,8 +365,9 @@ export function isUsDonation(form: Pick<DonationFormInput, "foreignResident" | "
 }
 
 export const DONAR_THANK_YOU_TITLE = "Dios le bendiga. Su aportación fue recibida.";
-// Under the thanks for one gift when the form of another is open below it.
-export const DONAR_SEPARATE_ENTREGA_MESSAGE = "La entrega de abajo es otra, aparte de la ya recibida.";
+// Beside the thanks for the gifts received when the form of another is open below it.
+export const donarSeparateEntregaMessage = (received: number): string =>
+  `El formulario de abajo es para otra entrega, aparte de ${received === 1 ? "la" : "las"} que ya recibimos.`;
 export const DONAR_THANK_YOU_BODY =
   "Recibirá su comprobante de donación por correo electrónico cuando el Ministerio de Hacienda lo confirme.";
 export const DONAR_FALLBACK_MESSAGE =
