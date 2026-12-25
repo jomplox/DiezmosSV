@@ -30,10 +30,10 @@ export interface SvHandoff {
   n1coFrameLoaded: boolean;
   // Set once the donor continues in a provider's own tab.
   providerTab: { name: "Wompi" | "n1co"; url: string } | null;
-  // The last gift Paso 3 opened, for the gracias page's message, which names none.
+  // The last gift Paso 3 opened. It outlives that Paso 3: the donor may still complete it.
   lastOpened: GiftIntent | null;
-  // The gift the Worker has confirmed, from any answer received while the page is open.
-  confirmedGift: GiftIntent | null;
+  // The gifts the Worker has confirmed since the page opened, in that order.
+  confirmedGifts: readonly GiftIntent[];
 }
 
 export type SvHandoffEvent =
@@ -45,12 +45,11 @@ export type SvHandoffEvent =
   | { type: "n1coAsked" }
   | { type: "n1coReady"; intentId: string; url: string }
   | { type: "n1coFailed"; intentId: string; message: string }
-  // Wompi had already received the gift when the donor asked for n1co.
-  | { type: "n1coTooLate"; gift: GiftIntent; usFormOpen: boolean }
   | { type: "n1coLoaded" }
   | { type: "tabOpened"; tab: NonNullable<SvHandoff["providerTab"]> }
   | { type: "timeRanOut" }
-  // `gift` is omitted by the gracias page. `usFormOpen`: a U.S. provider's form is on screen.
+  // `gift` is omitted by the gracias page, whose message names none.
+  // `usFormOpen`: a U.S. provider's form is on screen.
   | { type: "confirmed"; gift?: GiftIntent; usFormOpen: boolean };
 
 const NOTHING_OPEN = {
@@ -65,12 +64,20 @@ const NOTHING_OPEN = {
   providerTab: null
 } as const;
 
-export const SV_HANDOFF_START: SvHandoff = { ...NOTHING_OPEN, lastOpened: null, confirmedGift: null };
+export const SV_HANDOFF_START: SvHandoff = { ...NOTHING_OPEN, lastOpened: null, confirmedGifts: [] };
 
 /** Whether an intent's status says the gift was received. Hacienda's acceptance comes later. */
 export function giftReceived({ status, paid }: { status: string; paid: boolean }): boolean {
   // COMPLETED is the legacy signal, for an intent accepted before `paid` existed.
   return paid || status === "COMPLETED";
+}
+
+const isConfirmed = (state: SvHandoff, { intentId }: GiftIntent) =>
+  state.confirmedGifts.some((gift) => gift.intentId === intentId);
+
+/** The gift to go on asking the Worker about, on any step, or null when there is none. */
+export function awaitedGift(state: SvHandoff): GiftIntent | null {
+  return state.lastOpened && !isConfirmed(state, state.lastOpened) ? state.lastOpened : null;
 }
 
 export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHandoff {
@@ -97,16 +104,12 @@ export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHan
         : state;
     case "n1coFailed":
       return isShown(event.intentId) ? { ...state, n1coRedirecting: false, n1coError: event.message } : state;
-    case "n1coTooLate":
-      return isShown(event.gift.intentId)
-        ? { ...state, n1coRedirecting: false, wompiForm: "verifying" }
-        : svHandoffReducer(state, { ...event, type: "confirmed" });
     case "n1coLoaded":
       return { ...state, n1coFrameLoaded: true };
     case "tabOpened":
       return { ...state, providerTab: event.tab };
     case "timeRanOut":
-      return { ...state, stage: "closed" };
+      return state.stage === "widget" ? { ...state, stage: "closed" } : state;
     case "confirmed": {
       const gift = event.gift ?? state.lastOpened;
       if (!gift) {
@@ -119,7 +122,8 @@ export function svHandoffReducer(state: SvHandoff, event: SvHandoffEvent): SvHan
       return {
         ...state,
         stage: otherFormOpen ? state.stage : "thanks",
-        confirmedGift: state.confirmedGift?.intentId === gift.intentId ? state.confirmedGift : gift
+        // Told together: the thanks for one gift never takes the place of another's.
+        confirmedGifts: isConfirmed(state, gift) ? state.confirmedGifts : [...state.confirmedGifts, gift]
       };
     }
   }

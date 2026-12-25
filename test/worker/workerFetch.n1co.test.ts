@@ -261,7 +261,6 @@ describe("n1co secondary provider", () => {
 
     it.each([
       ["fiscal data is not attached yet", { donor_document: null }],
-      ["the intent is paid", { paid_at: NOW }],
       ["the intent expired", { expires_at: "2026-10-10T17:59:00.000Z" }],
       ["the intent is still PENDING", { status: "PENDING", wompi_id_enlace: null }]
     ])("refuses when %s, before any provider call", async (_label, overrides) => {
@@ -273,6 +272,23 @@ describe("n1co secondary provider", () => {
       expect(response.status).toBe(409);
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(intentRow(h.database).payment_provider).toBe("WOMPI");
+    });
+
+    // The donor page thanks for this answer; "Inicie una nueva entrega" would invite a second gift.
+    it.each(["WOMPI", "N1CO"])("says a gift already recorded through %s was received, before any provider call", async (provider) => {
+      seedIntent(h.database);
+      if (provider === "N1CO") moveToN1co(h.database);
+      h.database.prepare("UPDATE donation_intents SET paid_at = ? WHERE id = ?").run(NOW, INTENT_ID);
+      const fetchSpy = stubFetch();
+
+      const response = await worker.fetch(switchRequest(), await realModeEnv(h));
+
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({
+        error: "intent_already_paid",
+        message: "Su entrega ya fue recibida."
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it("is unavailable without both n1co secrets", async () => {

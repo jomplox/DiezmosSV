@@ -1382,11 +1382,28 @@ async function awaitConfirmation(page: Page, source: "close" | "poll" | "n1co") 
   return { land: () => landLateAnswer(page, path, answer.release) };
 }
 
-async function expectThanksForFirstGift(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: THANKS })).toBeVisible();
-  await expect(page.locator(".donar-thanks-amount")).toHaveText("Diezmo · Monto: $100.00");
-  await expect.poll(async () => (await adsConversions(page)).map(({ value }) => value)).toEqual([100]);
+const FIRST_GIFT = "Diezmo · Monto: $100.00";
+const SEPARATE_ENTREGA = "La entrega de abajo es otra, aparte de la ya recibida.";
+
+const reportedAmounts = async (page: Page) => (await adsConversions(page)).map(({ value }) => value);
+
+async function expectThanksFor(page: Page, gifts: string[], amounts: number[]): Promise<void> {
+  // The page asks every five seconds.
+  await expect(page.getByRole("heading", { name: THANKS })).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".donar-thanks-amount")).toHaveText(gifts);
+  await expect.poll(() => reportedAmounts(page)).toEqual(amounts);
 }
+
+const expectThanksForFirstGift = (page: Page) => expectThanksFor(page, [FIRST_GIFT], [100]);
+
+// From now on the Worker says it received this gift.
+const receiveGift = (page: Page, number: number) =>
+  page.route(`**/api/donations/intent/di_e2e_${number}/status`, (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ status: "LINK_CREATED", paid: true })
+  }));
+
+const noticeOf = (page: Page) => page.getByRole("status").filter({ hasText: THANKS });
 
 for (const source of ["close", "poll", "n1co"] as const) {
   test(`a gift confirmed after the donor leaves its Paso 3 is still acknowledged (${source})`, async ({ page }) => {
@@ -1397,6 +1414,81 @@ for (const source of ["close", "poll", "n1co"] as const) {
     await expectThanksForFirstGift(page);
   });
 }
+
+test("a gift received after the donor has left its Paso 3 is still acknowledged", async ({ page }) => {
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  await expect(page.getByLabel("Número de documento")).toHaveValue(DONOR.dui);
+  await receiveGift(page, 1);
+  await expectThanksForFirstGift(page);
+});
+
+test("Paso 3 closes when its time runs out, and a gift received after that is still acknowledged", async ({ page }) => {
+  await page.clock.install();
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.clock.fastForward("30:05");
+  await expect(page.locator(".donar-wompi > .auth-notice")).toBeVisible();
+  await expect(wompiFormOf(page, 1)).toHaveCount(0);
+  await receiveGift(page, 1);
+  await expectThanksForFirstGift(page);
+});
+
+test("the page stops asking about a gift whose links have expired", async ({ page }) => {
+  await page.clock.install();
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.getByRole("button", { name: /Atrás/ }).click();
+  const asked: string[] = [];
+  page.on("request", (request) => { if (request.url().endsWith("/status")) asked.push(request.url()); });
+  await page.clock.fastForward("59:00");
+  await expect.poll(() => asked.length).toBe(1);
+  await page.clock.fastForward("01:05");
+  asked.length = 0;
+  await page.clock.runFor(30_000);
+  expect(asked).toEqual([]);
+});
+
+test("a gift already received when the donor asks for n1co is acknowledged at once", async ({ page }) => {
+  const confirmation = await awaitConfirmation(page, "n1co");
+  await confirmation.land();
+  await expectThanksForFirstGift(page);
+});
+
+test("the gracias page's message acknowledges the gift on Paso 3", async ({ page }) => {
+  await stubIntents(page);
+  await enterWompiHandoff(page, "100");
+  await expect(wompiFormOf(page, 1)).toBeVisible();
+  await page.evaluate(() => window.postMessage("diezmos:donation-completed", window.location.origin));
+  await expectThanksForFirstGift(page);
+});
+
+test("n1co says it is being prepared until its page has loaded", async ({ page }) => {
+  await stubIntents(page);
+  const link = await delayRoute(page, "**/api/donations/intent/di_e2e_1/n1co", {
+    contentType: "application/json",
+    body: JSON.stringify({ paymentLinkUrl: "https://pay-sandbox.n1co.shop/first" })
+  });
+  const n1coPage = await delayRoute(page, "https://pay-sandbox.n1co.shop/**", {
+    contentType: "text/html",
+    body: "<html><body>mock n1co hosted flow</body></html>"
+  });
+  await enterWompiHandoff(page, "100");
+  await page.getByRole("button", { name: /^Diezmar con n1co/ }).click();
+  await expect(page.getByRole("button", { name: /^Preparando su entrega con n1co…/ })).toBeDisabled();
+  await link.held;
+  link.release();
+  const preparing = page.getByRole("status").filter({ hasText: "Preparando su entrega con n1co…" });
+  await n1coPage.held;
+  await expect(preparing).toBeVisible();
+  n1coPage.release();
+  await expect(page.frameLocator("iframe.donar-n1co-embed").getByText("mock n1co hosted flow")).toBeVisible();
+  await expect(preparing).toHaveCount(0);
+});
 
 test("a gift confirmed late is acknowledged as it was given, not as the screen reads now", async ({ page }) => {
   const confirmation = await awaitConfirmation(page, "close");
@@ -1438,6 +1530,8 @@ for (const form of ["Wompi", "Stripe"] as const) {
       await page.locator(".donar-door").nth(1).click();
     }
     await page.getByLabel("Monto").fill("250");
+    // The notice names the type of the gift received, not of the one on screen.
+    if (form === "Wompi") await page.getByRole("radio", { name: "Ofrenda" }).check();
     await page.getByRole("button", { name: /^Continuar/ }).click();
     if (form === "Wompi") await page.getByRole("button", SV_CONTINUE).click();
     const nextForm = form === "Wompi"
@@ -1446,18 +1540,66 @@ for (const form of ["Wompi", "Stripe"] as const) {
     await expect(nextForm).toBeVisible();
     await rememberNode(nextForm, "next-form");
     await confirmation.land();
-    await expect(page.getByRole("status").filter({ hasText: THANKS })).toHaveText(`${THANKS} Diezmo · Monto: $100.00`);
-    // On a phone too it is one short row that leaves the form its room.
+    await expect(noticeOf(page)).toHaveText(`${THANKS} ${FIRST_GIFT}. ${SEPARATE_ENTREGA}`);
+    await expect.poll(() => reportedAmounts(page)).toEqual([100]);
+    // On a phone too it is one full-width row, of three short lines, that leaves the form its room.
     await page.setViewportSize({ width: 393, height: 852 });
-    const notice = (await page.getByRole("status").filter({ hasText: THANKS }).boundingBox())!;
+    const notice = (await noticeOf(page).boundingBox())!;
     expect(notice.width).toBeGreaterThan(300);
-    expect(notice.height).toBeLessThan(70);
+    const summary = (await page.locator(".donar-provider-head .donar-summary").boundingBox())!;
+    expect(notice.y - summary.y - summary.height).toBeGreaterThanOrEqual(4);
+    expect(notice.height).toBeLessThan(80);
     expect((await nextForm.boundingBox())!.y).toBeGreaterThanOrEqual(notice.y + notice.height);
     expect(await isRememberedNode(nextForm, "next-form")).toBe(true);
     await expect(page.getByRole("heading", { name: THANKS })).toHaveCount(0);
     await expect(page.locator(".donar-summary-line")).toContainText("$250.00");
   });
 }
+
+test("a confirmed gift stays acknowledged on every step, and beside the next one confirmed", async ({ page }) => {
+  const confirmation = await awaitConfirmation(page, "close");
+  const back = page.getByRole("button", { name: /Atrás/ });
+  const openGift = async (number: number, amount: string) => {
+    await page.getByLabel("Monto").fill(amount);
+    await page.getByRole("radio", { name: "Ofrenda" }).check();
+    await page.getByRole("button", { name: "Continuar", exact: true }).click();
+    await page.getByRole("button", SV_CONTINUE).click();
+    await expect(wompiFormOf(page, number)).toBeVisible();
+  };
+  await back.click();
+  await back.click();
+  const secondPath = "**/api/donations/intent/di_e2e_2/status";
+  const second = await delayRoute(page, secondPath, {
+    contentType: "application/json",
+    body: JSON.stringify({ status: "LINK_CREATED", paid: true })
+  });
+  await openGift(2, "250");
+  await confirmation.land();
+  await second.held;
+
+  // No form is open on these steps, so there is no other entrega to tell apart.
+  const received = `${THANKS} ${FIRST_GIFT}.`;
+  await back.click();
+  await expect(page.getByLabel("Número de documento")).toBeVisible();
+  await expect(noticeOf(page)).toHaveText(received);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Diezmos y Ofrendas");
+  await back.click();
+  await expect(page.getByLabel("Monto")).toBeVisible();
+  await expect(noticeOf(page)).toHaveText(received);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Diezmos y Ofrendas");
+  await page.getByRole("button", { name: /Cambiar opción/ }).click();
+  await expect(page.locator(".donar-door")).toHaveCount(2);
+  await expect(noticeOf(page)).toHaveText(received);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Diezmos y Ofrendas");
+  await page.locator(".donar-door").first().click();
+
+  await openGift(3, "75");
+  await expect(noticeOf(page)).toHaveText(`${received} ${SEPARATE_ENTREGA}`);
+  await landLateAnswer(page, secondPath, second.release);
+  await expect(noticeOf(page)).toHaveText(`${THANKS} ${FIRST_GIFT}, Ofrenda · Monto: $250.00. ${SEPARATE_ENTREGA}`);
+  await receiveGift(page, 3);
+  await expectThanksFor(page, [FIRST_GIFT, "Ofrenda · Monto: $250.00", "Ofrenda · Monto: $75.00"], [100, 250, 75]);
+});
 
 test("the error of a gift the donor has changed is not shown on the new one", async ({ page }) => {
   const message = "Demasiados intentos. Espere 15 minutos e intente de nuevo.";

@@ -2139,15 +2139,21 @@ async function handleDonationIntentN1co(ctx: ApiRouteContext): Promise<Response>
     { error: "intent_n1co_unavailable", message: "Esta entrega ya no puede continuar con n1co. Inicie una nueva entrega." },
     { status: 409 }
   );
+  const alreadyReceived = () => jsonResponse(
+    { error: "intent_already_paid", message: "Su entrega ya fue recibida." },
+    { status: 409 }
+  );
+  if (intent.paid_at != null) {
+    return alreadyReceived();
+  }
   // Idempotent for a double click or a browser back-and-forward.
   if (intent.payment_provider === "N1CO") {
-    return intent.paid_at == null && intent.status === "LINK_CREATED" && intent.n1co_payment_link_url
+    return intent.status === "LINK_CREATED" && intent.n1co_payment_link_url
       ? jsonResponse({ paymentLinkUrl: intent.n1co_payment_link_url })
       : unavailable();
   }
   if (
     intent.status !== "LINK_CREATED"
-    || intent.paid_at != null
     || !intent.donor_document
     || intent.wompi_id_enlace === null
     || Date.parse(intent.expires_at) <= Date.now()
@@ -2174,7 +2180,7 @@ async function handleDonationIntentN1co(ctx: ApiRouteContext): Promise<Response>
     if (!isMockMode(ctx.env)) {
       const paid = wompiWebhookFromPaymentLink(intent, await wompi.getPaymentLink(intent.wompi_id_enlace));
       if (paid) {
-        return jsonResponse({ error: "intent_already_paid", message: "Su entrega con Wompi ya fue recibida." }, { status: 409 });
+        return alreadyReceived();
       }
     }
   } catch (error) {
