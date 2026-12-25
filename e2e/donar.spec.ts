@@ -1383,7 +1383,8 @@ async function awaitConfirmation(page: Page, source: "close" | "poll" | "n1co") 
 }
 
 const FIRST_GIFT = "Diezmo · Monto: $100.00";
-const SEPARATE_ENTREGA = "La entrega de abajo es otra, aparte de lo ya recibido.";
+const SEPARATE_ENTREGA = "El formulario de abajo es para otra entrega, aparte de la que ya recibimos.";
+const SEPARATE_ENTREGA_FROM_SEVERAL = "El formulario de abajo es para otra entrega, aparte de las que ya recibimos.";
 
 const reportedAmounts = async (page: Page) => (await adsConversions(page)).map(({ value }) => value);
 
@@ -1621,13 +1622,13 @@ for (const form of ["Wompi", "Stripe"] as const) {
     await confirmation.land();
     await expect(noticeOf(page)).toHaveText(`${THANKS} ${FIRST_GIFT}. ${SEPARATE_ENTREGA}`);
     await expect.poll(() => reportedAmounts(page)).toEqual([100]);
-    // On a phone too it is one full-width row, of three short lines, that leaves the form its room.
+    // On a phone too it is one full-width row, of four short lines, that leaves the form its room.
     await page.setViewportSize({ width: 393, height: 852 });
     const notice = (await noticeOf(page).boundingBox())!;
     expect(notice.width).toBeGreaterThan(300);
     const summary = (await page.locator(".donar-provider-head .donar-summary").boundingBox())!;
     expect(notice.y - summary.y - summary.height).toBeGreaterThanOrEqual(4);
-    expect(notice.height).toBeLessThan(80);
+    expect(notice.height).toBeLessThan(100);
     expect((await nextForm.boundingBox())!.y).toBeGreaterThanOrEqual(notice.y + notice.height);
     expect(await isRememberedNode(nextForm, "next-form")).toBe(true);
     await expect(page.getByRole("heading", { name: THANKS })).toHaveCount(0);
@@ -1675,7 +1676,7 @@ test("a confirmed gift stays acknowledged on every step, and beside the next one
   await openGift(3, "75");
   await expect(noticeOf(page)).toHaveText(`${received} ${SEPARATE_ENTREGA}`);
   await landLateAnswer(page, secondPath, second.release);
-  await expect(noticeOf(page)).toHaveText(`${THANKS} ${FIRST_GIFT}, Ofrenda · Monto: $250.00. ${SEPARATE_ENTREGA}`);
+  await expect(noticeOf(page)).toHaveText(`${THANKS} ${FIRST_GIFT}, Ofrenda · Monto: $250.00. ${SEPARATE_ENTREGA_FROM_SEVERAL}`);
   await receiveGift(page, 3);
   await expectThanksFor(page, [FIRST_GIFT, "Ofrenda · Monto: $250.00", "Ofrenda · Monto: $75.00"], [100, 250, 75]);
 });

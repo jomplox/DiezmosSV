@@ -365,8 +365,9 @@ export function isUsDonation(form: Pick<DonationFormInput, "foreignResident" | "
 }
 
 export const DONAR_THANK_YOU_TITLE = "Dios le bendiga. Su aportación fue recibida.";
-// Under the thanks for one gift when the form of another is open below it.
-export const DONAR_SEPARATE_ENTREGA_MESSAGE = "La entrega de abajo es otra, aparte de lo ya recibido.";
+// Beside the thanks for the gifts received when the form of another is open below it.
+export const donarSeparateEntregaMessage = (received: number): string =>
+  `El formulario de abajo es para otra entrega, aparte de ${received === 1 ? "la" : "las"} que ya recibimos.`;
 export const DONAR_THANK_YOU_BODY =
   "Recibirá su comprobante de donación por correo electrónico cuando el Ministerio de Hacienda lo confirme.";
 export const DONAR_FALLBACK_MESSAGE =

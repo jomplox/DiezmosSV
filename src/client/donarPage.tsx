@@ -42,7 +42,6 @@ import {
   DONAR_SUPPORT_EMAIL,
   DONAR_STEP_COUNT_US,
   DONAR_THANK_YOU_BODY,
-  DONAR_SEPARATE_ENTREGA_MESSAGE,
   DONAR_THANK_YOU_TITLE,
   DONAR_WIDGET_LOADING_MESSAGE,
   DONAR_WIDGET_VERIFYING_MESSAGE,
@@ -65,6 +64,7 @@ import {
   clearDonationFieldErrors,
   donarAmountDisplay,
   donarLandingUnifierChurch,
+  donarSeparateEntregaMessage,
   donarStepIndicator,
   donationAmountValidationMessage,
   donationIntentBody,
@@ -1123,7 +1123,7 @@ export function DonarPage() {
   const confirmedNotice = confirmedGifts.length > 0 && (
     <p className="auth-notice" role="status">
       {DONAR_THANK_YOU_TITLE} {confirmedGifts.map(giftLine).join(", ")}.
-      {providerStep && stage !== "closed" && ` ${DONAR_SEPARATE_ENTREGA_MESSAGE}`}
+      {providerStep && stage !== "closed" && ` ${donarSeparateEntregaMessage(confirmedGifts.length)}`}
     </p>
   );
 
