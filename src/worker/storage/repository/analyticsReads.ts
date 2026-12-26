@@ -1,4 +1,5 @@
 import type { Ambiente, DonationIntentRecord, DteDocumentRecord } from "../../types";
+import { donorDocumentKeySql } from "./donorIdentity";
 
 export async function earliestDteDocumentCreatedAt(
   db: D1Database
@@ -18,7 +19,7 @@ export async function listDocumentsForAnalytics(
     Pick<
       DteDocumentRecord,
       "id" | "wompi_event_id" | "environment" | "status" | "donor_email" | "donor_name" | "amount_cents" | "issued_at" | "accepted_at" | "transmission_deferred_at"
-    > & { direccion_departamento: string | null; direccion_municipio: string | null; donor_pais: string | null; gift_type: string | null }
+    > & { donor_document_key: string | null; direccion_departamento: string | null; direccion_municipio: string | null; donor_pais: string | null; gift_type: string | null }
   >
 > {
   const conditions = [
@@ -36,6 +37,7 @@ export async function listDocumentsForAnalytics(
     .prepare(
       `SELECT d.id, d.wompi_event_id, d.environment, d.status, d.donor_email, d.donor_name,
               d.amount_cents, d.issued_at, d.accepted_at, d.transmission_deferred_at,
+              ${donorDocumentKeySql("d.plain_json")} AS donor_document_key,
               i.direccion_departamento AS direccion_departamento, i.direccion_municipio AS direccion_municipio,
               i.donor_pais AS donor_pais, i.gift_type AS gift_type
        FROM dte_documents d
@@ -48,7 +50,7 @@ export async function listDocumentsForAnalytics(
       Pick<
         DteDocumentRecord,
         "id" | "wompi_event_id" | "environment" | "status" | "donor_email" | "donor_name" | "amount_cents" | "issued_at" | "accepted_at" | "transmission_deferred_at"
-      > & { direccion_departamento: string | null; direccion_municipio: string | null; donor_pais: string | null; gift_type: string | null }
+      > & { donor_document_key: string | null; direccion_departamento: string | null; direccion_municipio: string | null; donor_pais: string | null; gift_type: string | null }
     >();
   return rows.results ?? [];
 }

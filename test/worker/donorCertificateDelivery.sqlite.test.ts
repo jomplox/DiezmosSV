@@ -210,16 +210,38 @@ describe("annual certificate delivery on real SQLite", () => {
     expect(providerSend).toHaveBeenCalledTimes(1);
   });
 
-  it("does not e-mail a donor whose only record is a sent audit from an earlier release", async () => {
-    database.prepare(
-      `INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary)
-       VALUES ('old_sent', 'SYSTEM', 'DONOR_CERTIFICATE_SENT', 'donor_certificate', ?, 'sent before claims')`
-    ).run(ENTITY_ID);
+  // Earlier releases kept one statement per e-mail and recorded it under that e-mail.
+  describe("with only a sent audit from an earlier release", () => {
+    beforeEach(() => {
+      database.prepare(
+        `INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary)
+         VALUES ('old_sent', 'SYSTEM', 'DONOR_CERTIFICATE_SENT', 'donor_certificate', ?, 'sent before claims')`
+      ).run(ENTITY_ID);
+    });
 
-    const result = await run();
+    it.each([["an e-mail", null], ["a DUI", "100000001"]])("does not e-mail a donor known by %s again", async (_label, dui) => {
+      if (dui) setDui(database, dui);
 
-    expect(providerSend).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ sent: 0, failed: 0, review: 0 });
+      const result = await run();
+
+      expect(providerSend).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ processed: 0, sent: 0, failed: 0, review: 0 });
+    });
+
+    it("sends the complete statement to a donor whose other e-mail it left out", async () => {
+      seedAcceptedDocument(database, { id: "gift_3", donorEmail: "new@example.org", issuedAt: "2025-04-01T16:00:00.000Z" });
+      setDui(database, "100000001");
+
+      expect(await run()).toMatchObject({ processed: 1, sent: 1 });
+      expect(providerSend).toHaveBeenCalledWith(expect.objectContaining({ to: "new@example.org" }));
+    });
+
+    it("sends their own statement to each person it had put together under one e-mail", async () => {
+      setDui(database, "100000001", "gift_1");
+      setDui(database, "100000019", "gift_2");
+
+      expect(await run()).toMatchObject({ processed: 2, sent: 2 });
+    });
   });
 
   it("lets staff send one more copy on purpose, also to a donor held for review", async () => {
@@ -238,6 +260,14 @@ describe("annual certificate delivery on real SQLite", () => {
   });
 });
 
+function setDui(database: DatabaseSync, dui: string, id = "%"): void {
+  database.prepare(
+    `UPDATE dte_documents
+        SET plain_json = json_set(plain_json, '$.receptor.tipoDocumento', '13', '$.receptor.numDocumento', ?)
+      WHERE id LIKE ?`
+  ).run(dui, id);
+}
+
 function audits(database: DatabaseSync, action: string): Array<{ entity_id: string; summary: string }> {
   return database.prepare(
     "SELECT entity_id, summary FROM audit_logs WHERE action = ? ORDER BY rowid"
@@ -252,7 +282,7 @@ function seedAcceptedDocument(
   const plainJson = JSON.stringify({
     identificacion: { version: 2, fecEmi: input.issuedAt.slice(0, 10), horEmi: "10:00:00", tipoMoneda: "USD" },
     emisor: { nombre: "MISION EXAMPLEORGANIZATION", numDocumento: "10000003520015" },
-    receptor: { nombre: "Ana Prueba", correo: donorEmail, tipoDocumento: "13", numDocumento: "100000001" },
+    receptor: { nombre: "Ana Prueba", correo: donorEmail, tipoDocumento: "37", numDocumento: "SIN-DOCUMENTO" },
     cuerpoDocumento: [{ cantidad: 1, descripcion: "DONACIÓN", valor: 1 }],
     resumen: { valorTotal: 1, totalLetras: null }
   });

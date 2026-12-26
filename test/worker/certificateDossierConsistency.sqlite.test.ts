@@ -126,8 +126,69 @@ describe("annual-certificate dossier consistency with real SQLite", () => {
 
       expect(result).toMatchObject({ processed: 1, sent: 1, skipped: 0, failed: 0 });
       expect(harness.emailSend).toHaveBeenCalledTimes(1);
-      expect(harness.emailSend.mock.calls[0]?.[0]).toMatchObject({ to: "Race@Example.org" });
-      expect(auditCount(database, "DONOR_CERTIFICATE_SENT", "Race@Example.org")).toBe(1);
+      expect(harness.emailSend.mock.calls[0]?.[0]).toMatchObject({ to: "race@example.org" });
+      expect(auditCount(database, "DONOR_CERTIFICATE_SENT", "race@example.org")).toBe(1);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("sends one complete statement to a donor who gave under two emails, at the latest one", async () => {
+    const database = migratedDatabase();
+    try {
+      seedCertificateDocument(database, {
+        id: "dui_old",
+        donorEmail: "old@example.org",
+        dui: "100000001",
+        amountCents: 100,
+        issuedAt: "2025-02-01T16:00:00.000Z"
+      });
+      seedCertificateDocument(database, {
+        id: "dui_new",
+        donorEmail: "new@example.org",
+        dui: "10000000-1",
+        amountCents: 250,
+        issuedAt: "2025-03-01T16:00:00.000Z"
+      });
+      const harness = buildHarness(database);
+
+      const result = await sendAnnualCertificates(harness.workerEnv, harness.repository, 2025, "reviewer", {});
+      const again = await sendAnnualCertificates(harness.workerEnv, harness.repository, 2025, "reviewer", {});
+
+      expect(result).toMatchObject({ processed: 1, sent: 1, skipped: 0, failed: 0 });
+      expect(again).toMatchObject({ processed: 0, sent: 0 });
+      expect(harness.emailSend).toHaveBeenCalledTimes(1);
+      expect(harness.emailSend.mock.calls[0]?.[0]).toMatchObject({
+        to: "new@example.org",
+        text: expect.stringContaining("2 donaciones, total $3.50")
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it("sends each person who shares an email their own statement", async () => {
+    const database = migratedDatabase();
+    try {
+      for (const [id, dui, donorName] of [["one", "100000001", "First Person"], ["two", "100000019", "Second Person"]]) {
+        seedCertificateDocument(database, {
+          id,
+          donorEmail: "family@example.org",
+          donorName,
+          dui,
+          amountCents: 100,
+          issuedAt: "2025-02-01T16:00:00.000Z"
+        });
+      }
+      const harness = buildHarness(database);
+
+      const result = await sendAnnualCertificates(harness.workerEnv, harness.repository, 2025, "reviewer", {});
+
+      expect(result).toMatchObject({ processed: 2, sent: 2, skipped: 0, failed: 0 });
+      const messages = harness.emailSend.mock.calls.map(([message]) => message as { to: string; text: string });
+      expect(messages.map((message) => message.to)).toEqual(["family@example.org", "family@example.org"]);
+      expect(messages[0].text).toContain("First Person");
+      expect(messages[1].text).toContain("Second Person");
     } finally {
       database.close();
     }
@@ -252,7 +313,7 @@ function controlNumber(id: string): string {
 
 function seedCertificateDocument(
   database: DatabaseSync,
-  input: { id: string; donorEmail?: string; donorName?: string; amountCents: number; issuedAt: string }
+  input: { id: string; donorEmail?: string; donorName?: string; dui?: string; amountCents: number; issuedAt: string }
 ): void {
   const donorEmail = input.donorEmail ?? DONOR_EMAIL;
   const donorName = input.donorName ?? "Race Donor";
@@ -260,7 +321,12 @@ function seedCertificateDocument(
   const plainJson = JSON.stringify({
     identificacion: { version: 2, fecEmi: input.issuedAt.slice(0, 10), horEmi: "10:00:00", tipoMoneda: "USD" },
     emisor: { nombre: "MISION EXAMPLEORGANIZATION", numDocumento: "10000003520015" },
-    receptor: { nombre: donorName, correo: donorEmail, tipoDocumento: "13", numDocumento: "100000001" },
+    receptor: {
+      nombre: donorName,
+      correo: donorEmail,
+      tipoDocumento: input.dui ? "13" : "37",
+      numDocumento: input.dui ?? "SIN-DOCUMENTO"
+    },
     cuerpoDocumento: [{ cantidad: 1, descripcion: "DONACIÓN", valor: input.amountCents / 100 }],
     resumen: { valorTotal: input.amountCents / 100, totalLetras: null }
   });

@@ -22,6 +22,7 @@ function doc(overrides: Partial<AnalyticsDocumentRow>): AnalyticsDocumentRow {
     status: overrides.status ?? "ACCEPTED",
     donor_email: "donor_email" in overrides ? overrides.donor_email! : "donor@example.org",
     donor_name: "donor_name" in overrides ? overrides.donor_name! : "Donante Uno",
+    donor_document_key: overrides.donor_document_key ?? null,
     amount_cents: overrides.amount_cents ?? 1000,
     issued_at: overrides.issued_at ?? "2026-05-04T18:00:00.000Z",
     accepted_at: "accepted_at" in overrides ? overrides.accepted_at! : "2026-05-04T18:00:30.000Z",
@@ -537,6 +538,30 @@ describe("buildAnalytics — every channel", () => {
     expect(result.giving.topDonors).toHaveLength(1);
     expect(result.giving.topDonors[0]).toMatchObject({ count: 2, totalCents: 3000 });
     expect(result.cohorts).toEqual([expect.objectContaining({ cohort: "2026-05", size: 1 })]);
+  });
+
+  it("tells donors apart by DUI, and joins a Stripe gift to the one DUI its email belongs to", () => {
+    const ana = "document:13:100000001";
+    const beto = "document:13:100000019";
+    const result = buildAnalytics({
+      documents: [
+        doc({ id: "a1", donor_document_key: ana, donor_email: "old@example.org", donor_name: "Ana" }),
+        doc({ id: "a2", donor_document_key: ana, donor_email: "family@example.org", donor_name: "Ana" }),
+        doc({ id: "b1", donor_document_key: beto, donor_email: "family@example.org", donor_name: "Beto" })
+      ],
+      stripeGifts: [stripeGift({ donor_email: "Old@Example.org", donor_name: "Ana", amount_cents: 2000 })],
+      intents: [],
+      emails: [],
+      range: FULL_RANGE,
+      now: NOW
+    });
+
+    expect(result.giving.topDonors.map(({ donorName, count, totalCents }) => [donorName, count, totalCents])).toEqual([
+      ["Ana", 3, 4000],
+      ["Beto", 1, 1000]
+    ]);
+    expect(result.giving.donorMix).toEqual([{ key: "2026-05", newDonors: 2, returningDonors: 0 }]);
+    expect(result.cohorts).toEqual([expect.objectContaining({ cohort: "2026-05", size: 2 })]);
   });
 
   it("keeps hand-issued CDEs out of the hour heatmap, whose hour is the operator's", () => {

@@ -4,6 +4,7 @@ import { elSalvadorYearWindow } from "../../shared/elSalvadorCalendar";
 import { EL_SALVADOR_TIME_ZONE, formatElSalvadorDate } from "../../shared/legalWindows";
 import { formatCents } from "../../shared/money";
 import type { AnnualCertificateDonorTarget, Repository } from "../storage/repository";
+import { donorDocumentKey } from "../storage/repository/donorIdentity";
 import { getEmisorConfig } from "../config";
 import type { DteDocumentRecord, Env } from "../types";
 import { newId } from "../utils/ids";
@@ -39,9 +40,7 @@ interface CertificateDonation {
 }
 
 export interface DonorCertificateSummary {
-  // Grouping identity: donor_email when present, else donor_name (pragmatic v1 —
-  // the dte_documents table has no receptor-document column, and parsing plain_json
-  // per row to recover the receptor NIT/DUI would be prohibitively heavy).
+  // Grouping identity: the donor's DUI or NIT, else their email, else their name.
   groupKey: string;
   donorName: string;
   donorEmail: string | null;
@@ -452,7 +451,8 @@ export async function sendAnnualCertificates(
     result.processed += 1;
     const donorEmail = target.donorEmail;
     if (!donorEmail) continue;
-    const entityId = `${year}:${donorEmail}`;
+    // Per donor, not per email: a family can share one address.
+    const entityId = `${year}:${target.groupKey}`;
     if (!single) {
       const alreadySent = await repo.countAuditEntries(DONOR_CERTIFICATE_SENT_ACTION, entityId);
       if (alreadySent > 0) {
@@ -489,11 +489,11 @@ export async function sendAnnualCertificates(
       const donor = donorSummary(documents, snapshot);
       const pdfBytes = await renderCertificateDossierPdf({ year, donor, emisor, issuedOnLabel, accentColor: branding.brandColor, logo });
       const totalLabel = formatCents(donor.totalCents);
-      // The group key is the e-mail as the donor list groups it, so two donors never share a claim.
+      // Claimed by the key the donor list groups by, so two donors never share a claim.
       const claimAs = (incidentId: string) => repo.claimOperationalAlertDelivery({
         kind: DONOR_CERTIFICATE_CLAIM_KIND,
         entityType: DONOR_CERTIFICATE_ENTITY_TYPE,
-        entityId: `${year}:${target.groupKey}`,
+        entityId,
         incidentId,
         channel: "email",
         targetKey: target.groupKey
@@ -648,12 +648,17 @@ function donorSummary(
 }
 
 function dossierSnapshot(documents: DteDocumentRecord[]): CertificateDossierSnapshot {
-  const first = [...documents].sort(compareDossierDocuments)[0];
-  const donorName = normalizedDossierIdentityText(first?.donor_name);
-  const donorEmail = normalizedDossierIdentityText(first?.donor_email);
+  const latestFirst = [...documents].sort(compareDossierDocuments).reverse();
+  const latest = (field: "donor_name" | "donor_email") =>
+    latestFirst.map((document) => normalizedDossierIdentityText(document[field])).find((value) => value !== null) ?? null;
+  const donorName = latest("donor_name");
+  const donorEmail = latest("donor_email");
   return {
-    // Same key the repository groups by: the email with its ASCII letters in lower case.
-    groupKey: donorEmail?.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) ?? donorName ?? "(sin identificar)",
+    // Same key the repository groups by; an email counts with its ASCII letters in lower case.
+    groupKey: (latestFirst[0] ? donorDocumentKey(latestFirst[0].plain_json) : null)
+      ?? donorEmail?.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+      ?? donorName
+      ?? "(sin identificar)",
     donorName: donorName ?? donorEmail ?? "(sin identificar)",
     donorEmail,
     count: documents.length,

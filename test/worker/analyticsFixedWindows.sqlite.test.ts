@@ -85,6 +85,18 @@ describe("Analítica numbers that do not belong to the chosen period (real SQLit
     ]);
   });
 
+  it("reads each CDE's DUI, so a donor who changed email is not lapsed", async () => {
+    database.prepare(
+      `UPDATE dte_documents
+          SET plain_json = '{"receptor":{"tipoDocumento":"13","numDocumento":"100000001"}}'
+        WHERE donor_email IN ('carla@example.org', 'dina@example.org')`
+    ).run();
+
+    const { lapsed } = await analyticsFor(SHORT_PERIOD);
+
+    expect(lapsed.donors.map((donor) => donor.donorEmail)).toEqual(["ana@example.org"]);
+  });
+
   it("still totals only the gifts of the period", async () => {
     const shortPeriod = await analyticsFor(SHORT_PERIOD);
 
