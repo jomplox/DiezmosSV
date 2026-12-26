@@ -1,8 +1,13 @@
 import { CHECKOUT_WINDOW_MS } from "../shared/checkout";
 import { CAT012_DEPARTMENTS, CAT020_COUNTRIES } from "../shared/catalogs";
-import { isValidDui } from "../shared/dui";
+import {
+  readDonorData,
+  readGiftAmount,
+  type DonorDataProblem,
+  type DonorDocumentType,
+  type GiftLimits
+} from "../shared/donorIntake";
 import { formatCents } from "../shared/money";
-import { isValidNitFormat } from "../shared/nit";
 
 // Public donor-checkout view logic, extracted so the source-contract tests can
 // import the pure helpers. The two routes render WITHOUT a session and never
@@ -10,13 +15,18 @@ import { isValidNitFormat } from "../shared/nit";
 
 export const DONAR_INTENT_PATH = "/api/donations/intent";
 
-// Poll the intent status every ~5s while the embedded checkout is open; stop after
-// ~3 minutes with a neutral closing message (covers slow MH, deferred
-// transmission while MH is down, and abandoned checkouts — never implies failure).
+// While Paso 3 is open, ask for its intent's status every ~5s. Every other gift opened since
+// the page loaded and not yet confirmed is asked about too, one of them each time: at most 24
+// requests a minute, however many there are. Paso 3 closes with a neutral message after
+// DONAR_POLL_TIMEOUT_MS (covers slow MH, deferred transmission while MH is down, and
+// abandoned checkouts — never implies failure).
 export const DONAR_POLL_INTERVAL_MS = 5_000;
 // Matches the window the Worker sets on the Wompi link, so the page never gives up
 // while Wompi still has the donor mid-challenge. See src/shared/checkout.ts.
 export const DONAR_POLL_TIMEOUT_MS = CHECKOUT_WINDOW_MS;
+// Once the donor has left Paso 3 or it has closed, a tab of Wompi's or n1co's may still be
+// open. Their links last an hour, so the page asks for that long, once more, and then stops.
+export const DONAR_LATE_POLL_TIMEOUT_MS = 60 * 60_000;
 // Wompi posts { message: "close" } at the 3DS HAND-OFF, not at payment, so that signal
 // alone must never put "Verificando su entrega…" on screen: the donor is still inside
 // the bank challenge, and a spinner claiming to verify an entrega they have not made
@@ -71,7 +81,10 @@ export function donarAmountDisplay(amount: string): string {
 // configuration: browser code intentionally sends no method list.
 export const STRIPE_CHECKOUT_PATH = "/api/donations/stripe/checkout";
 export const STRIPE_PORTAL_PATH = "/api/donations/stripe/portal";
+export const STRIPE_PORTAL_LINK_PATH = "/api/donations/stripe/portal/link";
 export const STRIPE_RESULT_PATH = "/donar/stripe/resultado";
+// Opened from the personal link in each monthly acknowledgment email.
+export const STRIPE_MANAGE_PATH = "/donar/stripe/administrar";
 export const STRIPE_US_COUNTRY_CODE = "US";
 export type StripeGiftType = "TITHE" | "OFFERING";
 export const STRIPE_GIFT_TYPE_LABEL = "Tipo de entrega";
@@ -82,6 +95,20 @@ export const STRIPE_FREQ_ONCE_LABEL = "Única";
 export const STRIPE_FREQ_MONTHLY_LABEL = "Mensual";
 export const STRIPE_CANCELED_MESSAGE =
   "Su entrega no se completó. Puede revisar los datos e intentarlo de nuevo cuando desee.";
+// The line under Única | Mensual on the U.S. Paso 1, always visible. With Única it
+// invites the donor to Mensual; with Mensual it says when the gift is delivered and
+// that the donor ends it, so the terms are read before the Stripe form opens.
+export function stripeFrequencyNote(input: { monthly: boolean; giftType: StripeGiftType }): string {
+  const tithe = input.giftType === "TITHE";
+  if (input.monthly) {
+    return tithe
+      ? "Su diezmo se entregará hoy y cada mes en esta fecha, hasta que usted lo cancele."
+      : "Su ofrenda se entregará hoy y cada mes en esta fecha, hasta que usted la cancele.";
+  }
+  return tithe
+    ? `¿Diezma cada mes? Elija ${STRIPE_FREQ_MONTHLY_LABEL} y su diezmo se entregará cada mes, hasta que usted lo cancele.`
+    : `¿Desea ofrendar cada mes? Elija ${STRIPE_FREQ_MONTHLY_LABEL} y su ofrenda se entregará cada mes, hasta que usted la cancele.`;
+}
 export const STRIPE_RESULT_POLL_INTERVAL_MS = 5_000;
 export const STRIPE_RESULT_POLL_TIMEOUT_MS = 3 * 60 * 1_000;
 
@@ -109,9 +136,22 @@ export const GIVEBUTTER_CAMPAIGN =
   buildEnv.VITE_GIVEBUTTER_CAMPAIGN?.trim() || GIVEBUTTER_CAMPAIGN_FALLBACK;
 export const GIVEBUTTER_EMBED_BASE_URL =
   `https://givebutter.com/embed/c/${GIVEBUTTER_CAMPAIGN}`;
-export const GIVEBUTTER_ABOUT_URL = "https://givebutter.com/amigos-de-elim/about";
+// The campaign page the U.S. organization's name links to. The build supplies it;
+// anything but an https address leaves the name as plain text.
+export const GIVEBUTTER_ABOUT_URL = (() => {
+  const value = buildEnv.VITE_GIVEBUTTER_ABOUT_URL?.trim() ?? "";
+  try {
+    // The parsed address, because a browser reads "https:host/about" as a page of this site.
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+})();
 export const GIVEBUTTER_RENDER_TIMEOUT_MS = 4_000;
 export const GIVEBUTTER_LOADING_MESSAGE = "Preparando su formulario seguro con Givebutter…";
+// Shown on the U.S. Paso 2 when the amount is above Stripe's maximum.
+export const GIVEBUTTER_ONLY_MESSAGE = "Para este monto, complete su entrega con Givebutter, en inglés.";
 export const US_PROVIDER_PRECONNECT_ORIGINS = [
   "https://js.stripe.com",
   "https://checkout.stripe.com",
@@ -227,6 +267,16 @@ export function isStripeResultPath(pathname: string): boolean {
   return pathname === STRIPE_RESULT_PATH || pathname === `${STRIPE_RESULT_PATH}/`;
 }
 
+export function isStripeManagePath(pathname: string): boolean {
+  return pathname === STRIPE_MANAGE_PATH || pathname === `${STRIPE_MANAGE_PATH}/`;
+}
+
+// The token rides in the fragment, which browsers never send to a server.
+export function stripeManageTokenFromHash(hash: string): string | null {
+  const value = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash).get("acceso") ?? "";
+  return /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;
+}
+
 export function stripeSessionIdFromSearch(search: string): string | null {
   const value = new URLSearchParams(search).get("session_id")?.trim() ?? "";
   return /^cs_(?:test|live)_[A-Za-z0-9_-]{8,200}$/.test(value) ? value : null;
@@ -317,6 +367,9 @@ export function isUsDonation(form: Pick<DonationFormInput, "foreignResident" | "
 }
 
 export const DONAR_THANK_YOU_TITLE = "Dios le bendiga. Su aportación fue recibida.";
+// Beside the thanks for the gifts received when the form of another is open below it.
+export const donarSeparateEntregaMessage = (received: number): string =>
+  `El formulario de abajo es para otra entrega, aparte de ${received === 1 ? "la" : "las"} que ya recibimos.`;
 export const DONAR_THANK_YOU_BODY =
   "Recibirá su comprobante de donación por correo electrónico cuando el Ministerio de Hacienda lo confirme.";
 export const DONAR_FALLBACK_MESSAGE =
@@ -338,7 +391,7 @@ export const DONAR_WOMPI_CHECKOUT_ORIGIN = "https://pagos.wompi.sv";
 export const DONAR_COMPLETED_MESSAGE = "diezmos:donation-completed";
 
 // All five CAT-022 receptor document types the /donar form accepts.
-export type DonorDocumentType = "13" | "36" | "37" | "03" | "02";
+export type { DonorDocumentType };
 
 // Diezmo vs Ofrenda, the REQUIRED first field on the SV (Wompi/CDE) form. "" is the
 // unselected state (the form client-validates it as required before submitting).
@@ -400,17 +453,38 @@ export function isDonarGraciasPath(pathname: string): boolean {
   return pathname === "/donar/gracias" || pathname === "/donar/gracias/";
 }
 
-// The amount rule is shared by both doors' Paso 1. The U.S. door keeps its own
-// explicit Stripe gift type state, while the SV validator below uses form.giftType.
-export function donationAmountValidationMessage(amount: string): string {
+// The U.S. door's Paso 1 amount rule. It stays apart from the El Salvador rule in
+// src/shared/donorIntake.ts: the Stripe lane has its own bounds and its own parsing.
+// `maxCents` is Stripe's maximum. The caller leaves it out where Givebutter takes the rest.
+export function donationAmountValidationMessage(amount: string, maxCents?: number): string {
   const parsed = Number.parseFloat(amount.trim());
-  if (!amount.trim() || !Number.isFinite(parsed)) {
+  if (!amount.trim() || !Number.isFinite(parsed) || amount.trim().endsWith(".")) {
     return "Ingrese un monto válido en dólares.";
   }
   if (parsed < DONAR_MIN_AMOUNT) {
     return "El monto mínimo de donación es $1.00.";
   }
+  if (maxCents !== undefined && Math.round(parsed * 100) > maxCents) {
+    return donationAmountRangeMessage(DONAR_MIN_AMOUNT * 100, maxCents);
+  }
   return "";
+}
+
+function donationAmountRangeMessage(minCents: number, maxCents: number): string {
+  return `El monto debe estar entre ${formatCents(minCents)} y ${formatCents(maxCents)}.`;
+}
+
+// The gift limits inside the /api/branding payload. Null when they are absent or
+// malformed: Paso 1 then skips the active maximum and the Worker refuses on submit.
+export function giftLimitsFrom(data: unknown): GiftLimits | null {
+  const limits = (data as { giftLimits?: Partial<GiftLimits> | null } | null)?.giftLimits;
+  const svMaxCents = limits?.svMaxCents;
+  const stripeMaxCents = limits?.stripeMaxCents;
+  return isCents(svMaxCents) && isCents(stripeMaxCents) ? { svMaxCents, stripeMaxCents } : null;
+}
+
+function isCents(value: unknown): value is number {
+  return Number.isInteger(value) && Number(value) > 0;
 }
 
 // ── Per-field validation ────────────────────────────────────────────────────
@@ -419,7 +493,7 @@ export function donationAmountValidationMessage(amount: string): string {
 // control (aria-describedby), and clears a field's error the moment the donor
 // edits it — no one-error-at-a-time whack-a-mole, no stale messages. The
 // single-message validators below reduce these maps in field order, so the
-// server mirror and the pre-wizard message contract stay byte-identical.
+// pre-wizard message contract stays byte-identical.
 
 // Every donor-form control that can carry its own inline error.
 export type DonationField =
@@ -458,8 +532,11 @@ export function firstDonationFieldError(
 }
 
 // Paso 1 (SV door): diezmo/ofrenda choice + amount. The U.S. door uses its own
-// Stripe gift type state and shares donationAmountValidationMessage for its amount.
-export function donationStep1FieldErrors(input: Pick<DonationFormInput, "giftType" | "amount">): DonationFieldErrors {
+// Stripe gift type state and donationAmountValidationMessage for its amount.
+export function donationStep1FieldErrors(
+  input: Pick<DonationFormInput, "giftType" | "amount">,
+  maxCents?: number
+): DonationFieldErrors {
   const errors: DonationFieldErrors = {};
   // The SV form requires the donor to state whether the gift is a diezmo or an
   // ofrenda before anything else. (The US/Stripe path renders no fiscal form and
@@ -467,64 +544,71 @@ export function donationStep1FieldErrors(input: Pick<DonationFormInput, "giftTyp
   if (input.giftType !== "DIEZMO" && input.giftType !== "OFRENDA") {
     errors.giftType = "Seleccione si es diezmo u ofrenda.";
   }
-  const amountMessage = donationAmountValidationMessage(input.amount);
-  if (amountMessage) {
-    errors.amount = amountMessage;
+  const amount = readGiftAmount(input.amount, maxCents);
+  if (!amount.ok) {
+    const { reason, minCents } = amount.problem;
+    errors.amount =
+      reason === "not_a_number"
+        ? "Ingrese un monto válido en dólares."
+        : reason === "above_maximum"
+          ? donationAmountRangeMessage(minCents, amount.problem.maxCents)
+          : `El monto mínimo de donación es ${formatCents(minCents)}.`;
   }
   return errors;
 }
 
-// Mirrors the server-side validation codes (src/worker/services/donations.ts) but
-// with donor-facing usted-form messages shown inline. Each CAT-022 document type
-// carries its own rule: DUI check digit (13), NIT 14-digit format (36, plus a
-// required razón social), pasaporte/carnet 5-30 chars (03/02), and free text for
-// Otro (37). Name and email are NOT validated here — the donor enters them on
-// Wompi's hosted sheet (razón social is the one exception, for NIT donors).
-// Paso 2 (SV door): identity + address. Ignores the Paso-1 fields entirely.
+// Paso 2 (SV door): identity + address. Runs the intake rules the Worker runs
+// (src/shared/donorIntake.ts) on the very body Paso 2 submits, and words each problem
+// for the donor. Ignores the Paso-1 fields entirely. Name and email are NOT validated
+// here — the donor enters them on Wompi's hosted sheet (razón social is the one
+// exception, for NIT donors).
 export function donationStep2FieldErrors(input: DonationFormInput): DonationFieldErrors {
   const errors: DonationFieldErrors = {};
-  if (input.donorDocumentType === "13") {
-    if (!isValidDui(input.donorDocument)) {
-      errors.donorDocument = "Revise el número de DUI.";
-    }
-  } else if (input.donorDocumentType === "36") {
-    // Donor-facing framing: the select labels 36 as "Empresa", so the copy asks for
-    // the empresa's NIT (a natural person's document is the DUI post-reform).
-    if (!isValidNitFormat(input.donorDocument)) {
-      errors.donorDocument = "Ingrese el NIT de la empresa (14 dígitos).";
-    }
-    if (!input.donorName.trim()) {
-      errors.donorName = "Ingrese la razón social.";
-    } else if (input.donorName.trim().length > 200) {
-      errors.donorName = "La razón social no debe exceder 200 caracteres.";
-    }
-  } else if (input.donorDocumentType === "03" || input.donorDocumentType === "02") {
-    const documentLength = input.donorDocument.trim().length;
-    if (documentLength < 5 || documentLength > 30) {
-      errors.donorDocument = "Ingrese su documento (entre 5 y 30 caracteres).";
-    }
-  } else if (!input.donorDocument.trim()) {
-    errors.donorDocument = "Ingrese su documento.";
-  } else if (input.donorDocument.trim().length > 50) {
-    errors.donorDocument = "El documento no debe exceder 50 caracteres.";
+  const read = readDonorData(donationIntentBody(input));
+  if (read.ok) {
+    return errors;
   }
-
-  if (input.foreignResident) {
-    if (!input.pais) {
-      errors.pais = "Seleccione su país de residencia.";
-    }
-  } else {
-    if (!input.departamento) {
-      errors.departamento = "Seleccione un departamento.";
-    }
-    if (!input.municipio) {
-      errors.municipio = "Seleccione un municipio.";
-    }
-    if (!input.distrito) {
-      errors.distrito = "Seleccione un distrito.";
+  for (const problem of read.problems) {
+    if (isPaso2Problem(problem)) {
+      errors[problem.field] = donorDataProblemMessage(problem);
     }
   }
   return errors;
+}
+
+// Paso 2 has no control for these three: the type is a closed select, and Wompi
+// collects phone and address.
+type Paso2Problem = Exclude<DonorDataProblem, { field: "donorDocumentType" | "donorPhone" | "complemento" }>;
+
+function isPaso2Problem(problem: DonorDataProblem): problem is Paso2Problem {
+  return (DONATION_STEP2_FIELD_ORDER as readonly string[]).includes(problem.field);
+}
+
+function donorDataProblemMessage(problem: Paso2Problem): string {
+  switch (problem.code) {
+    case "invalid_dui":
+      return "Revise el número de DUI.";
+    case "invalid_nit":
+      // Donor-facing framing: the select labels 36 as "Empresa", so the copy asks for
+      // the empresa's NIT (a natural person's document is the DUI post-reform).
+      return "Ingrese el NIT de la empresa (14 dígitos).";
+    case "invalid_identity_document":
+      return `Ingrese su documento (entre ${problem.min} y ${problem.max} caracteres).`;
+    case "invalid_document":
+      return problem.empty ? "Ingrese su documento." : `El documento no debe exceder ${problem.max} caracteres.`;
+    case "invalid_razon_social":
+      return problem.empty ? "Ingrese la razón social." : `La razón social no debe exceder ${problem.max} caracteres.`;
+    case "invalid_pais":
+      return "Seleccione su país de residencia.";
+    case "invalid_pais_sv":
+      return "Si reside en El Salvador, seleccione su departamento, municipio y distrito.";
+    case "invalid_departamento":
+      return "Seleccione un departamento.";
+    case "invalid_municipio":
+      return "Seleccione un municipio.";
+    case "invalid_distrito":
+      return "Seleccione un distrito.";
+  }
 }
 
 // Editing a field must clear its own error — and only errors its edit can affect.
@@ -577,7 +661,7 @@ export function donationStep2ValidationMessage(input: DonationFormInput): string
 }
 
 // The whole-form validator is exactly Paso 1 then Paso 2 — same messages, same
-// order as the pre-wizard single-form validator (and the server mirror).
+// order as the pre-wizard single-form validator.
 export function donationFormValidationMessage(input: DonationFormInput): string {
   return donationStep1ValidationMessage(input) || donationStep2ValidationMessage(input);
 }
@@ -599,6 +683,13 @@ export function donationIntentBody(form: DonationFormInput): Record<string, unkn
     distrito: form.foreignResident ? DONAR_FOREIGN_GEOGRAPHY_CODE : form.distrito,
     pais: form.foreignResident ? form.pais : undefined
   };
+}
+
+// The gift the form would send, as the Worker reads it: "150" is "150.00", and a DUI or a NIT
+// is the same with or without its hyphens. Two forms that send the same gift read the same.
+export function giftSentBy(form: DonationFormInput): string {
+  const body = donationIntentBody(form);
+  return JSON.stringify([readGiftAmount(body.amount), body.giftType, readDonorData(body)]);
 }
 
 // The widget consumes urlEnlaceLargo (which already carries a query string), so

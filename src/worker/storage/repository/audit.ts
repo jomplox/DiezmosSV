@@ -30,33 +30,26 @@ export async function getLatestRetentionExportCompletionAudit(
     .first<RetentionExportCompletionAudit>();
 }
 
+interface AuditInput {
+  actorType?: "SYSTEM" | "USER";
+  actorId?: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  summary: string;
+  metadata?: unknown;
+  // Explicit overrides win over the request-scoped context injected at construction;
+  // callers rarely need them since handleApi/webhook inject the context once.
+  actorIp?: string | null;
+  actorContext?: unknown;
+  rateLimitClaimId?: string | null;
+}
+
 export async function createAudit(
   db: D1Database,
   auditContext: AuditRequestContext | undefined,
-  input: {
-    actorType?: "SYSTEM" | "USER";
-    actorId?: string | null;
-    action: string;
-    entityType: string;
-    entityId: string;
-    summary: string;
-    metadata?: unknown;
-    // Explicit overrides win over the request-scoped context injected at construction;
-    // callers rarely need them since handleApi/webhook inject the context once.
-    actorIp?: string | null;
-    actorContext?: unknown;
-    rateLimitClaimId?: string | null;
-  }
+  input: AuditInput
 ): Promise<void> {
-  const actorIp = normalizeAuditIp(
-    input.actorIp ?? auditContext?.ip ?? null
-  );
-  // Persist context only when there is something to persist; an absent request
-  // (cron/queue) or an all-undefined cf blob leaves actor_context NULL.
-  const actorContext = serializeAuditContext(
-    input.actorContext ?? auditContext?.context
-  );
-  const metadataJson = JSON.stringify(input.metadata ?? {});
   if (input.action === "WOMPI_EVENT_STALLED") {
     const episodeId = stalledRequeueEpisodeId(input.metadata);
     await db
@@ -96,17 +89,7 @@ export async function createAudit(
           )`
       )
       .bind(
-        newId("audit"),
-        input.actorType ?? "SYSTEM",
-        input.actorId ?? null,
-        input.action,
-        input.entityType,
-        input.entityId,
-        input.summary,
-        metadataJson,
-        actorIp,
-        actorContext,
-        input.rateLimitClaimId ?? null,
+        ...auditValues(auditContext, input),
         input.action,
         input.entityType,
         input.entityId,
@@ -117,25 +100,45 @@ export async function createAudit(
       .run();
     return;
   }
-  await db
+  await auditInsert(db, auditContext, input).run();
+}
+
+/** The insert alone, for a caller that must run it in a batch. */
+export function auditInsert(
+  db: D1Database,
+  auditContext: AuditRequestContext | undefined,
+  input: AuditInput
+): D1PreparedStatement {
+  return db
     .prepare(
       `INSERT INTO audit_logs (id, actor_type, actor_id, action, entity_type, entity_id, summary, metadata_json, actor_ip, actor_context, rate_limit_claim_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .bind(
-      newId("audit"),
-      input.actorType ?? "SYSTEM",
-      input.actorId ?? null,
-      input.action,
-      input.entityType,
-      input.entityId,
-      input.summary,
-      metadataJson,
-      actorIp,
-      actorContext,
-      input.rateLimitClaimId ?? null
-    )
-    .run();
+    .bind(...auditValues(auditContext, input));
+}
+
+function auditValues(auditContext: AuditRequestContext | undefined, input: AuditInput): Array<string | null> {
+  const actorIp = normalizeAuditIp(
+    input.actorIp ?? auditContext?.ip ?? null
+  );
+  // Persist context only when there is something to persist; an absent request
+  // (cron/queue) or an all-undefined cf blob leaves actor_context NULL.
+  const actorContext = serializeAuditContext(
+    input.actorContext ?? auditContext?.context
+  );
+  return [
+    newId("audit"),
+    input.actorType ?? "SYSTEM",
+    input.actorId ?? null,
+    input.action,
+    input.entityType,
+    input.entityId,
+    input.summary,
+    JSON.stringify(input.metadata ?? {}),
+    actorIp,
+    actorContext,
+    input.rateLimitClaimId ?? null
+  ];
 }
 
 function stalledRequeueEpisodeId(metadata: unknown): string | null {

@@ -131,7 +131,10 @@ En **Exportar**, el ADMIN verá dos carriles: **El Salvador — CDE** conserva l
 constancia se calcula sobre entregas Stripe liquidadas en el año de la organización, netas de reembolsos.
 No sustituye ni debe llamarse CDE. Una fila sin correo puede revisarse, pero no enviarse; una constancia
 corregida tras un reembolso conserva su propio historial. Si el sistema informa un resultado de envío
-desconocido, no reenvíe: contacte a soporte para conciliar primero con el proveedor de correo.
+desconocido (**en revisión** o **no se pudo confirmar el envío**), o dice **omitida** o **con otro envío en curso o sin confirmar** y el donante no la
+tiene, el correo pudo haber llegado o no: no la envíe por su cuenta. Contacte a soporte para conciliar primero
+con el proveedor de correo; el procedimiento está en
+[«Constancia anual sin resultado conocido»](stripe-us-giving.md#constancia-anual-sin-resultado-conocido).
 
 La configuración técnica, eventos de webhook, prueba sandbox y handoff live están en
 [`docs/stripe-us-giving.md`](stripe-us-giving.md).
@@ -190,7 +193,7 @@ Cada CDE muestra una etiqueta de color con su estado:
 
 ## 6. Cuando aparece algo en Fallos
 
-La sección **Fallos** reúne dos situaciones distintas:
+La sección **Fallos** reúne varias situaciones distintas:
 
 - Una tarjeta **CDE NO CREADO** significa que el pago de Wompi sí llegó, pero el error
   ocurrió antes de crear el CDE. No es un CDE **Fallido** ni **Rechazado**: todavía no
@@ -202,11 +205,21 @@ La sección **Fallos** reúne dos situaciones distintas:
   seleccione el documento en la lista y use el panel de detalle a la derecha. Cuando el
   rechazo corresponde a datos del receptor, **Corregir y reintentar** preserva el CDE
   rechazado como evidencia y crea un nuevo intento fiscal con identificadores nuevos.
+- Un CDE **Firmado** o **Pendiente** aparece aquí cuando su mensaje agotó los reintentos
+  automáticos antes de empezar a enviarlo a Hacienda. El sistema ya no lo enviará solo. Si está
+  **Firmado**, pulse una sola vez **Reintentar DTE**; si está **Pendiente**, o si vuelve a
+  aparecer, anote el código de generación y contacte a soporte técnico. Los pasos de soporte para
+  uno **Pendiente** están en
+  [Sending a CDE that is still PENDING](fiscal-claim-reconciliation.md#sending-a-cde-that-is-still-pending).
 - Un CDE **Aceptado** también aparece aquí cuando el comprobante fiscal quedó correcto
   pero su correo falló o quedó con resultado incierto. La fila muestra **Correo fallido**
   cuando el proveedor confirmó un fallo y **Correo por revisar** cuando el sistema no
   puede confirmar si el proveedor lo aceptó. El detalle explica si el envío se puede
   intentar otra vez con seguridad o necesita revisión.
+- Un CDE **Invalidado** aparece aquí con **Aviso por revisar** cuando el donante quizá no
+  recibió el aviso de su invalidación y el sistema ya no lo enviará por su cuenta. El detalle
+  dice qué hacer. Sale de la lista cuando el aviso queda registrado como enviado. Vea la
+  sección 8.
 
 En una tarjeta **CDE NO CREADO**, **Número reservado** significa que el sistema apartó ese
 número para crear el mismo comprobante al reintentar; no significa que el CDE ya fue
@@ -230,6 +243,11 @@ reintentar**. El sistema guarda la corrección primero y luego la coloca en cola
 ventana o perder la conexión después de pulsar no autoriza a crear otro intento: vuelva a
 cargar **Fallos** para ver **Corrección en cola** o **Procesando corrección**.
 
+Si Hacienda no está disponible en ese momento, el CDE corregido queda **En trámite** y sale
+de **Fallos**. En **Auditoría** verá **Corrección fiscal fallida** con el aviso de que el
+sistema lo enviará automáticamente. **No haga nada más:** la corrección ya está en el CDE
+(sección 7).
+
 Si aparece **Revisión necesaria**, Hacienda pudo haber recibido el intento, pero el
 sistema no pudo confirmar su respuesta. **No vuelva a pulsar Guardar y reintentar, no use
 Reintentar DTE y no cree otro CDE.** Anote el código de generación y escale a soporte
@@ -250,6 +268,10 @@ Para un CDE **Fallido**, **Rechazado** o con fallo de correo:
   aviso rojo. Púlselo una sola vez; si el sistema no puede confirmar el resultado
   anterior, el botón queda bloqueado para evitar dos correos y pide revisión manual.
   No intente sortear un aviso **Correo por revisar** con otro navegador o usuario.
+- **Reenviar correo** no está disponible mientras Hacienda no haya aceptado el CDE, salvo si
+  está **En trámite**: todavía no hay un comprobante que enviar. Corrija o reintente el CDE; el
+  comprobante sale solo cuando Hacienda lo acepta. Tampoco está disponible si el CDE no tiene
+  correo: agréguelo con el lápiz junto a **Correo de envío**.
 
 **Cuándo escalar a soporte técnico:** si un mismo CDE sigue en **Fallido** o **Rechazado**
 después de un reintento seguro, o si el mensaje de error menciona credenciales, firma o
@@ -291,6 +313,15 @@ una segunda operación legal o un comprobante incorrecto. Anote el código de ge
 contacte a la persona que despliega la aplicación; debe seguir el procedimiento técnico
 de [conciliación fiscal](fiscal-claim-reconciliation.md) con evidencia oficial de MH.
 
+Si pasa una hora sin resultado, el CDE aparece en **Fallos** con la etiqueta **Resultado por
+conciliar**, **Corrección por conciliar** si se enviaba una corrección, o **Invalidación por
+conciliar** si se invalidaba, y llega un correo de alerta, que se repite una vez al día hasta
+conciliarlo.
+
+Si Hacienda confirma que no recibió el CDE, quien hizo la conciliación le avisará que ya puede
+enviarlo. El CDE ya no aparece en **Fallos**: búsquelo por su código de generación y pulse una sola
+vez **Reintentar DTE**. Si está **En trámite**, no haga nada: el sistema lo envía solo.
+
 ---
 
 ## 8. Cómo y cuándo invalidar un CDE
@@ -302,7 +333,20 @@ o una operación que se deja sin efecto). Reglas importantes:
 - Hay una **ventana legal**: hasta el **décimo día hábil del mes siguiente** al sello. El
   panel muestra el tiempo restante y bloquea el botón cuando la ventana cierra.
 - Cuando Hacienda acepta la invalidación, **el donante recibe automáticamente un aviso por
-  correo**.
+  correo**. Si el correo no sale, el sistema lo reintenta durante 24 horas: no lo envíe por
+  su cuenta. Si el resultado queda en duda o el plazo se agota, el CDE aparece en **Fallos**
+  con **Aviso por revisar** y llega la alerta **Aviso de invalidación pendiente de
+  revisión**. Solo entonces le toca a una persona.
+- **Para enviar ese aviso, abra el CDE y pulse una sola vez Reenviar aviso.** El sistema lo
+  registra y, si estaba en **Fallos** con **Aviso por revisar**, sale de la lista. Si responde
+  que ya está en curso, no insista: el sistema lo está enviando. Si el aviso no salió, vuelva
+  a abrir el CDE más tarde: el sistema puede haberlo enviado, porque lo reintenta 24 horas.
+- Si no se sabe si el aviso llegó, **Reenviar aviso** queda bloqueado para no enviarlo dos
+  veces. Pida a soporte que lo revise con el proveedor de correo y lo registre
+  ([cómo revisarlo y registrarlo](fiscal-claim-reconciliation.md#sending-an-invalidation-notice-by-hand)).
+- **No envíe el aviso por otro medio sin revisar antes su estado con soporte:** el donante
+  podría recibirlo dos veces. Las invalidaciones que soporte concilió con Hacienda no aparecen
+  en **Fallos**; de ese aviso se encarga soporte.
 
 Para invalidar: seleccione el CDE, pulse **Invalidar** y, en la ventana **Confirmar
 invalidación**, elija el **Tipo de invalidación**:
@@ -325,15 +369,24 @@ recibirá automáticamente avisos cuando algo necesite atención:
 | Alerta | Qué significa |
 |---|---|
 | **Hacienda no disponible** | Hay CDE **En trámite** desde hace más de una hora porque Hacienda no responde. Los donantes ya tienen su comprobante transitorio; el sistema sigue reintentando cada 15 minutos. |
+| **CDE sin resultado de Hacienda** | Un CDE se empezó a enviar a Hacienda hace más de una hora y no hay un resultado registrado; Hacienda pudo haberlo recibido. El sistema no lo reenvía. Siga **Resultado fiscal pendiente de conciliación** (sección 7). |
+| **Corrección de CDE sin enviar a Hacienda** | Una corrección lleva más de una hora sin terminar y todavía no se ha enviado a Hacienda. No la repita: anote el código de generación y contacte a la persona que despliega la aplicación. |
+| **Invalidación de CDE sin resultado de Hacienda** | Una invalidación se empezó a enviar hace más de una hora y no hay un resultado registrado; Hacienda pudo haberla recibido. No la repita. Siga **Resultado fiscal pendiente de conciliación** (sección 7). |
+| **Invalidación de CDE sin enviar a Hacienda** | Una invalidación quedó a medias y no se envió a Hacienda; el CDE sigue siendo válido. Anote el código de generación y contacte a la persona que despliega la aplicación. |
+| **CDE aceptado sin terminar** | Hacienda aceptó el CDE hace más de una hora, pero el sistema no ha podido terminar su proceso y es posible que el donante no haya recibido su comprobante. El CDE es válido: no emita otro. Aparece en **Fallos** con **Comprobante por completar**; si sigue allí, anote el código de generación y contacte a la persona que despliega la aplicación. La alerta se repite una vez al día. |
 | **Mensaje de emisión agotó reintentos** | El caso agotó sus intentos automáticos. Si corresponde a un evento o pago de Wompi sin documento, abra **Fallos → CDE NO CREADO**, revise el error exacto guardado (sin datos sensibles) y pulse **Reintentar creación**. Si corresponde a un CDE avanzado o ya existente, abra ese CDE fallido en **Fallos** y revise el error del documento. En ambos casos, si el mismo error de validación se repite, contacte a soporte en vez de seguir reintentando. |
 | **Evento Wompi sin procesar** | Un pago de Wompi quedó estancado; el sistema intenta recuperarlo, pero conviene revisarlo. |
 | **Certificado del firmador por vencer** | El certificado de firma de Hacienda está por vencer (avisos a 30, 14 y 3 días). Coordine su renovación con soporte técnico. |
+| **Aviso de invalidación pendiente de revisión** | Hacienda aceptó la invalidación, pero el aviso al donante no pudo enviarse o no se sabe si llegó. El correo dice qué hacer, y el CDE queda en **Fallos** con **Aviso por revisar** aunque no haya correo de alertas. |
 
 Para configurar o cambiar esa dirección (rol Propietario): vaya a **Configuración → Correo**,
 escriba el correo en **Correo para avisos operativos** y pulse **Guardar correo de alertas**.
 
 El sistema evita repetir un aviso ya confirmado; si no puede confirmar si el proveedor lo aceptó,
-deja el caso para revisión técnica en vez de enviarlo otra vez automáticamente.
+deja el caso para revisión técnica en vez de enviarlo otra vez automáticamente. La excepción es
+**Aviso de invalidación pendiente de revisión**: si el proveedor no confirma la alerta, el sistema
+la repite cada hora durante un día y después una vez al día, hasta que una quede confirmada. Por eso
+puede llegar más de una vez.
 
 Además del correo, soporte supervisa cada incidente en **Workers Observability** de Cloudflare con
 el evento `operational_alert` y recibe la notificación mediante una política de **Cloudflare

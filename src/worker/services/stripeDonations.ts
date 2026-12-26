@@ -1,19 +1,21 @@
 import type Stripe from "stripe";
 import {
-  STRIPE_US_LEGAL_NAME_MAX_LENGTH,
-  STRIPE_US_MAILING_ADDRESS_LINE_MAX_LENGTH,
-  STRIPE_US_SIGNER_NAME_MAX_LENGTH,
-  STRIPE_US_SIGNER_TITLE_MAX_LENGTH,
-  STRIPE_US_WEBSITE_MAX_LENGTH,
-  stripeUsConfiguredLegalNameForDisplay
-} from "../../shared/stripeUsConfiguration";
+  checkUsEin,
+  checkUsLegalName,
+  checkUsMailingAddress,
+  checkUsPhone,
+  checkUsSignerName,
+  checkUsSignerTitle,
+  checkUsWebsite,
+  type UsOrganizationCheck
+} from "../domain/usOrganizationRules";
 import type { StripeGiftFrequency, StripeGiftType } from "../storage/repository/stripeDonations";
 import { sha256Hex, utf8Bytes } from "../utils/encoding";
+import type { MockStripeAccount } from "./stripeClient";
 
-const MIN_AMOUNT_CENTS = 100;
-const MAX_AMOUNT_CENTS = 500_000;
+export const MIN_AMOUNT_CENTS = 100;
+export const MAX_AMOUNT_CENTS = 2_500_000;
 const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const EIN_PATTERN = /^\d{2}-\d{7}$/;
 
 export const STRIPE_API_VERSION = "2026-07-29.dahlia" as const;
 
@@ -55,6 +57,7 @@ export interface StripeRuntimeConfiguration {
   signerTitle: string;
   livemode: boolean;
   mock: boolean;
+  mockAccount?: MockStripeAccount;
 }
 
 export interface StripeConfigurationEnv {
@@ -74,6 +77,7 @@ export interface StripeConfigurationEnv {
   STRIPE_US_SIGNER_NAME?: string;
   STRIPE_US_SIGNER_TITLE?: string;
   STRIPE_MOCK_MODE?: string;
+  STRIPE_MOCK_ACCOUNT?: MockStripeAccount;
 }
 
 export function validateStripeCheckoutInput(body: unknown): ValidatedStripeCheckoutInput {
@@ -106,7 +110,7 @@ export function validateStripeCheckoutInput(body: unknown): ValidatedStripeCheck
   ) {
     throw new StripeDonationValidationError(
       "invalid_amount",
-      "El monto debe estar entre $1.00 y $5,000.00."
+      "El monto debe estar entre $1.00 y $25,000.00."
     );
   }
   const frequency = body.frequency === "once"
@@ -152,6 +156,7 @@ export function buildStripeCheckoutSessionParams(input: {
   amountCents: number;
   frequency: StripeGiftFrequency;
   giftType: Exclude<StripeGiftType, "UNSPECIFIED">;
+  giftPurpose?: string | null;
   organizationName: string;
   appOrigin: string;
   paymentMethodConfigurationId: string;
@@ -165,12 +170,13 @@ export function buildStripeCheckoutSessionParams(input: {
     gift_type: input.giftType === "TITHE" ? "tithe" : "offering",
     lane: "eeuu_501c3"
   };
+  const description = input.frequency === "MONTHLY" ? "Entrega mensual" : "Entrega única";
   const priceData: Stripe.Checkout.SessionCreateParams.LineItem.PriceData = {
     currency: "usd",
     unit_amount: input.amountCents,
     product_data: {
       name: `Donación a ${cleanOrganizationName(input.organizationName)}`,
-      description: input.frequency === "MONTHLY" ? "Entrega mensual" : "Entrega única"
+      description: input.giftPurpose ? `${description} · ${input.giftPurpose}` : description
     }
   };
   if (input.frequency === "MONTHLY") {
@@ -207,6 +213,7 @@ export function buildStripeCheckoutSessionParams(input: {
   return params;
 }
 
+/** `v3:<account asked>:<whole request>`. The account is told by its restricted key and address, as digests. */
 export async function stripeCheckoutRequestFingerprint(
   params: Stripe.Checkout.SessionCreateParams,
   configuration: StripeRuntimeConfiguration
@@ -221,7 +228,21 @@ export async function stripeCheckoutRequestFingerprint(
     mock: configuration.mock,
     params
   });
-  return `v2:${await sha256Hex(utf8Bytes(canonical))}`;
+  const account = await sha256Hex(utf8Bytes(stableJson({
+    account_key_sha256: accountKeyDigest,
+    api_proxy_url: configuration.apiProxyUrl
+  })));
+  return `v3:${account}:${await sha256Hex(utf8Bytes(canonical))}`;
+}
+
+/**
+ * Whether two requests certainly went to the same Stripe account. A rotated key of one
+ * account looks like another account, and a fingerprint older than `v3` never matches.
+ */
+export function isSameStripeAccount(fingerprint: string, other: string): boolean {
+  const [version, account] = fingerprint.split(":");
+  const [otherVersion, otherAccount] = other.split(":");
+  return version === "v3" && otherVersion === "v3" && account === otherAccount;
 }
 
 export function resolveStripeConfiguration(
@@ -252,7 +273,8 @@ export function resolveStripeConfiguration(
       signerName: "Authorized Representative",
       signerTitle: "Treasurer",
       livemode: false,
-      mock: true
+      mock: true,
+      mockAccount: env.STRIPE_MOCK_ACCOUNT
     };
   }
 
@@ -288,29 +310,33 @@ export function resolveStripeConfiguration(
   if (!billingPortalConfigurationId.startsWith("bpc_")) {
     throw new StripeConfigurationError("invalid_billing_portal_configuration");
   }
-  const configuredLegalName = requiredValue(env.STRIPE_US_LEGAL_NAME, "missing_legal_name");
-  if (configuredLegalName.length > STRIPE_US_LEGAL_NAME_MAX_LENGTH) {
-    throw new StripeConfigurationError("invalid_legal_name");
-  }
-  const legalName = stripeUsConfiguredLegalNameForDisplay(env.STRIPE_US_LEGAL_NAME);
-  const ein = requiredValue(env.STRIPE_US_EIN, "missing_ein");
-  if (!EIN_PATTERN.test(ein) || ein === "00-0000000") {
-    throw new StripeConfigurationError("invalid_ein");
-  }
-  const organizationPhone = requiredValue(env.STRIPE_US_PHONE, "missing_us_phone");
-  if (organizationPhone.length < 7 || organizationPhone.length > 40 || hasControlCharacters(organizationPhone)) {
-    throw new StripeConfigurationError("invalid_us_phone");
-  }
-  const organizationWebsite = validatedOrganizationWebsite(env.STRIPE_US_WEBSITE);
-  const organizationMailingAddress = validatedMailingAddress(env.STRIPE_US_MAILING_ADDRESS);
-  const signerName = requiredValue(env.STRIPE_US_SIGNER_NAME, "missing_us_signer_name");
-  if (signerName.length > STRIPE_US_SIGNER_NAME_MAX_LENGTH || hasControlCharacters(signerName)) {
-    throw new StripeConfigurationError("invalid_us_signer_name");
-  }
-  const signerTitle = requiredValue(env.STRIPE_US_SIGNER_TITLE, "missing_us_signer_title");
-  if (signerTitle.length > STRIPE_US_SIGNER_TITLE_MAX_LENGTH || hasControlCharacters(signerTitle)) {
-    throw new StripeConfigurationError("invalid_us_signer_title");
-  }
+  const legalName = requiredField(
+    checkUsLegalName(env.STRIPE_US_LEGAL_NAME, { controlCharacters: "accept" }),
+    "missing_legal_name",
+    "invalid_legal_name"
+  );
+  const ein = requiredField(checkUsEin(env.STRIPE_US_EIN), "missing_ein", "invalid_ein");
+  const organizationPhone = requiredField(checkUsPhone(env.STRIPE_US_PHONE), "missing_us_phone", "invalid_us_phone");
+  const organizationWebsite = requiredField(
+    checkUsWebsite(env.STRIPE_US_WEBSITE),
+    "missing_us_website",
+    "invalid_us_website"
+  );
+  const organizationMailingAddress = requiredField(
+    checkUsMailingAddress(env.STRIPE_US_MAILING_ADDRESS),
+    "missing_us_mailing_address",
+    "invalid_us_mailing_address"
+  );
+  const signerName = requiredField(
+    checkUsSignerName(env.STRIPE_US_SIGNER_NAME),
+    "missing_us_signer_name",
+    "invalid_us_signer_name"
+  );
+  const signerTitle = requiredField(
+    checkUsSignerTitle(env.STRIPE_US_SIGNER_TITLE),
+    "missing_us_signer_title",
+    "invalid_us_signer_title"
+  );
   return {
     apiKey,
     apiProxyUrl,
@@ -331,36 +357,15 @@ export function resolveStripeConfiguration(
   };
 }
 
-function validatedOrganizationWebsite(value: string | undefined): string {
-  const configured = requiredValue(value, "missing_us_website");
-  if (configured.length > STRIPE_US_WEBSITE_MAX_LENGTH || hasControlCharacters(configured)) {
-    throw new StripeConfigurationError("invalid_us_website");
+function requiredField<Value>(
+  result: UsOrganizationCheck<Value>,
+  missingCode: string,
+  invalidCode: string
+): Value {
+  if (!result.ok) {
+    throw new StripeConfigurationError(result.reason === "missing" ? missingCode : invalidCode);
   }
-  try {
-    const parsed = new URL(configured);
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
-      throw new Error("invalid");
-    }
-  } catch {
-    throw new StripeConfigurationError("invalid_us_website");
-  }
-  return configured;
-}
-
-function validatedMailingAddress(value: string | undefined): string[] {
-  const configured = requiredValue(value, "missing_us_mailing_address");
-  if (configured.length > 600 || hasControlCharacters(configured.replace(/\r?\n/gu, ""))) {
-    throw new StripeConfigurationError("invalid_us_mailing_address");
-  }
-  const lines = configured.split(/\r?\n/gu).map((line) => line.trim()).filter(Boolean);
-  if (lines.length < 2 || lines.length > 4 || lines.some((line) => line.length > STRIPE_US_MAILING_ADDRESS_LINE_MAX_LENGTH)) {
-    throw new StripeConfigurationError("invalid_us_mailing_address");
-  }
-  return lines;
-}
-
-function hasControlCharacters(value: string): boolean {
-  return /[\u0000-\u001f\u007f-\u009f]/u.test(value);
+  return result.value;
 }
 
 function resolveLocalStripeApiProxy(value: string | undefined, appEnv: string): string | null {

@@ -3,7 +3,11 @@ import wompiSample from "../../examples/wompi-webhook.sample.json";
 import worker from "../../src/worker/index";
 import { Repository } from "../../src/worker/storage/repository";
 import type { IssuanceMessage } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { makeIntent } from "./fixtures";
+import { env } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertRow, nextSequence, openSession, storedRow, storedRows, updateRow } from "./support/rows";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { wompiEventForReservation } from "./support/wompiEventFixtures";
 
@@ -11,88 +15,91 @@ installWorkerFetchGlobals();
 
 describe("Wompi document identifier reservation", () => {
   it("returns the same identifiers without consuming a second sequence", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(wompiEventForReservation());
-    const repo = new Repository(db as unknown as D1Database);
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", wompiEventForReservation());
+    const repo = new Repository(sqliteD1(db));
 
-    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
-    const repeated = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
+    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
+    const repeated = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
 
     expect(identifiers).toMatchObject({
       sequence: 1,
       numeroControl: "DTE-15-M001P004-000000000000001"
     });
     expect(repeated).toEqual(identifiers);
-    expect(db.nextSequence).toBe(2);
+    expect(nextSequence(db)).toBe(2);
   });
 
   it("normalizes a lowercase punctuated control prefix before reserving", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(wompiEventForReservation());
-    const repo = new Repository(db as unknown as D1Database);
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", wompiEventForReservation());
+    const repo = new Repository(sqliteD1(db));
 
-    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004");
+    const identifiers = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004", "2026-07-18");
 
     expect(identifiers.numeroControl).toBe("DTE-15-M001P004-000000000000001");
   });
 
   it("normalizes the direct allocator prefix identically", async () => {
-    const db = new InMemoryD1();
-    const repo = new Repository(db as unknown as D1Database);
+    const db = migratedDatabase();
+    const repo = new Repository(sqliteD1(db));
 
-    await repo.nextControlSequence("00", "m001-p004");
+    await repo.nextControlSequence("00", "m001-p004", "2026-07-18");
 
-    expect(db.sequencePrefixes).toEqual(["M001P004"]);
+    expect(storedRows(db, "document_sequences").map((row) => row.control_prefix)).toEqual(["M001P004"]);
   });
 
   it("rejects prefix drift after identifiers have already been reserved", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(wompiEventForReservation());
-    const repo = new Repository(db as unknown as D1Database);
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", wompiEventForReservation());
+    const repo = new Repository(sqliteD1(db));
 
-    const reserved = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004");
+    const reserved = await repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18");
 
     await expect(
-      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P005")
+      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P005", "2026-07-18")
     ).rejects.toThrow(/prefijo/i);
     await expect(
-      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004")
+      repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "m001-p004", "2026-07-18")
     ).resolves.toEqual(reserved);
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRow(db, "wompi_events", "wompi_1")).toMatchObject({
       control_prefix: "M001P004",
       reserved_numero_control: reserved.numeroControl,
       reserved_codigo_generacion: reserved.codigoGeneracion
     });
-    expect(db.nextSequence).toBe(2);
+    expect(nextSequence(db)).toBe(2);
   });
 
   it("rejects a control prefix that does not normalize to eight characters", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(wompiEventForReservation());
-    const repo = new Repository(db as unknown as D1Database);
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", wompiEventForReservation());
+    const repo = new Repository(sqliteD1(db));
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "short")).rejects.toThrow();
-    expect(db.nextSequence).toBe(1);
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "short", "2026-07-18")).rejects.toThrow();
+    expect(nextSequence(db)).toBe(1);
   });
 
   it("rejects an environment that differs from the Wompi event", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(wompiEventForReservation());
-    const repo = new Repository(db as unknown as D1Database);
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", wompiEventForReservation());
+    const repo = new Repository(sqliteD1(db));
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "01", "M001P004")).rejects.toThrow();
-    expect(db.nextSequence).toBe(1);
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "01", "M001P004", "2026-07-18")).rejects.toThrow();
+    expect(nextSequence(db)).toBe(1);
   });
 
   it("rejects a partial identifier reservation", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(wompiEventForReservation({ control_prefix: "M001P004" }));
-    const repo = new Repository(db as unknown as D1Database);
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", wompiEventForReservation({ control_prefix: "M001P004" }));
+    const repo = new Repository(sqliteD1(db));
 
-    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004")).rejects.toThrow();
-    expect(db.nextSequence).toBe(1);
+    await expect(repo.reserveWompiDocumentIdentifiers("wompi_1", "00", "M001P004", "2026-07-18")).rejects.toThrow();
+    expect(nextSequence(db)).toBe(1);
   });
 });
+
+// The claim that moves a failed event back to the queue.
+const CLAIM_RETRY = "AND stalled_requeue_epoch_at IS ?";
 
 describe("Wompi issuance failure recovery API", () => {
   const authorization = { Authorization: "Bearer test-token" };
@@ -110,7 +117,7 @@ describe("Wompi issuance failure recovery API", () => {
   function failedWompiEvent(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return wompiEventForReservation({
       id: "wompi_failed",
-      transaction_id: "transaction_failed",
+      transaction_id: `transaction_${overrides.id ?? "wompi_failed"}`,
       amount_cents: 111,
       donor_name: "Example Person",
       donor_email: "donor@example.org",
@@ -156,39 +163,39 @@ describe("Wompi issuance failure recovery API", () => {
   }
 
   it("requires authentication before listing or looking up a retry target", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(failedWompiEvent());
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    insertRow(db, "wompi_events", failedWompiEvent());
 
     const list = await worker.fetch(
       new Request("https://example.org/api/wompi-events/issuance-failures"),
-      env(db)
+      env(d1.database)
     );
     const retry = await worker.fetch(
       new Request("https://example.org/api/wompi-events/wompi_failed/retry", { method: "POST" }),
-      env(db)
+      env(d1.database)
     );
 
     expect(list.status).toBe(401);
     expect(retry.status).toBe(401);
-    expect(db.wompiIssuanceFailureLookupCount).toBe(0);
-    expect(db.wompiIssuanceRetryClaimCount).toBe(0);
+    expect(d1.statements.filter(({ sql }) => sql.includes("wompi_events"))).toEqual([]);
   });
 
   it("lets a VIEWER list only the exact allowlisted unresolved failure shape", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
-    db.wompiEvents.push(failedWompiEvent());
-    db.wompiEvents.push(failedWompiEvent({
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
+    insertRow(db, "wompi_events", failedWompiEvent());
+    insertRow(db, "wompi_events", failedWompiEvent({
       id: "wompi_created",
       created_document_id: "dte_created",
       issuance_status: "DOCUMENT_CREATED"
     }));
-    db.wompiEvents.push(failedWompiEvent({ id: "wompi_ignored", issuance_status: "IGNORED" }));
-    db.wompiEvents.push(failedWompiEvent({ id: "wompi_without_error", issuance_error_message: null }));
+    insertRow(db, "wompi_events", failedWompiEvent({ id: "wompi_ignored", issuance_status: "IGNORED" }));
+    insertRow(db, "wompi_events", failedWompiEvent({ id: "wompi_without_error", issuance_error_message: null }));
 
     const response = await worker.fetch(
       new Request("https://example.org/api/wompi-events/issuance-failures", { headers: authorization }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -200,10 +207,10 @@ describe("Wompi issuance failure recovery API", () => {
   });
 
   it("orders failures newest-first and caps an oversized repository limit at 100", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     for (let index = 0; index < 101; index += 1) {
       const failedAt = new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
-      db.wompiEvents.push(failedWompiEvent({
+      insertRow(db, "wompi_events", failedWompiEvent({
         id: `wompi_failed_${String(index).padStart(3, "0")}`,
         issuance_status: "FAILED",
         issuance_failed_at: failedAt,
@@ -211,7 +218,7 @@ describe("Wompi issuance failure recovery API", () => {
         issuance_dead_lettered_at: null
       }));
     }
-    const repo = new Repository(db as unknown as D1Database);
+    const repo = new Repository(sqliteD1(db));
 
     const failures = await repo.listWompiIssuanceFailures(1_000);
 
@@ -221,30 +228,30 @@ describe("Wompi issuance failure recovery API", () => {
   });
 
   it("rejects a VIEWER retry before looking up either an existing or missing event", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
-    db.wompiEvents.push(failedWompiEvent());
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "VIEWER");
+    insertRow(db, "wompi_events", failedWompiEvent());
     const init = { method: "POST", headers: authorization };
 
     const existing = await worker.fetch(
       new Request("https://example.org/api/wompi-events/wompi_failed/retry", init),
-      env(db)
+      env(d1.database)
     );
     const missing = await worker.fetch(
       new Request("https://example.org/api/wompi-events/wompi_missing/retry", init),
-      env(db)
+      env(d1.database)
     );
 
     expect(existing.status).toBe(403);
     expect(missing.status).toBe(403);
-    expect(db.wompiIssuanceFailureLookupCount).toBe(0);
-    expect(db.wompiIssuanceRetryClaimCount).toBe(0);
+    expect(d1.statements.filter(({ sql }) => sql.includes("wompi_events"))).toEqual([]);
   });
 
   it("lets an OPERATOR claim before queueing the same event id and audits the retry", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.wompiEvents.push(failedWompiEvent({ issuance_status: "FAILED", processed_at: null }));
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    insertRow(db, "wompi_events", failedWompiEvent({ issuance_status: "FAILED", processed_at: null }));
     const queued: IssuanceMessage[] = [];
 
     const response = await worker.fetch(
@@ -252,10 +259,10 @@ describe("Wompi issuance failure recovery API", () => {
         method: "POST",
         headers: authorization
       }),
-      env(db, {
+      env(sqliteD1(db), {
         ISSUANCE_QUEUE: {
           send: async (message: IssuanceMessage) => {
-            expect(db.wompiEvents[0].issuance_status).toBe("RETRY_QUEUED");
+            expect(storedRow(db, "wompi_events", "wompi_failed").issuance_status).toBe("RETRY_QUEUED");
             queued.push(message);
           }
         } as unknown as Queue<IssuanceMessage>
@@ -268,8 +275,8 @@ describe("Wompi issuance failure recovery API", () => {
       wompiEventId: "wompi_failed",
       issuanceAttemptId: expect.any(String)
     }]);
-    expect(db.wompiEvents[0].issuance_last_attempt_at).not.toBe("2026-07-13T22:06:49.000Z");
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRow(db, "wompi_events", "wompi_failed").issuance_last_attempt_at).not.toBe("2026-07-13T22:06:49.000Z");
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       actor_id: "user_operator",
       action: "WOMPI_ISSUANCE_RETRY_QUEUED",
       entity_type: "wompi_event",
@@ -281,9 +288,9 @@ describe("Wompi issuance failure recovery API", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-07-14T10:00:00.000Z"));
-      const db = new InMemoryD1();
-      db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-      db.wompiEvents.push(failedWompiEvent({
+      const db = migratedDatabase();
+      openSession(db, "OPERATOR");
+      insertRow(db, "wompi_events", failedWompiEvent({
         issuance_status: "FAILED",
         processed_at: null,
         stalled_requeue_epoch_at: "2026-07-13T18:00:00.000Z"
@@ -294,11 +301,11 @@ describe("Wompi issuance failure recovery API", () => {
           method: "POST",
           headers: authorization
         }),
-        env(db)
+        env(sqliteD1(db))
       );
 
       expect(response.status).toBe(202);
-      expect(db.wompiEvents[0]).toMatchObject({
+      expect(storedRow(db, "wompi_events", "wompi_failed")).toMatchObject({
         issuance_status: "RETRY_QUEUED",
         issuance_last_attempt_at: "2026-07-14T10:00:00.000Z",
         stalled_requeue_epoch_at: "2026-07-14T10:00:00.000Z"
@@ -313,16 +320,16 @@ describe("Wompi issuance failure recovery API", () => {
     try {
       const boundary = "2026-07-14T10:00:00.000Z";
       vi.setSystemTime(new Date(boundary));
-      const db = new InMemoryD1();
-      db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-      db.wompiEvents.push(failedWompiEvent({
+      const db = migratedDatabase();
+      openSession(db, "OPERATOR");
+      insertRow(db, "wompi_events", failedWompiEvent({
         issuance_status: "FAILED",
         processed_at: null,
         issuance_last_attempt_at: boundary,
         stalled_requeue_epoch_at: boundary
       }));
       const queued: IssuanceMessage[] = [];
-      const workerEnv = env(db, {
+      const workerEnv = env(sqliteD1(db), {
         ISSUANCE_QUEUE: {
           send: async (message: IssuanceMessage) => queued.push(message)
         } as unknown as Queue<IssuanceMessage>
@@ -336,19 +343,19 @@ describe("Wompi issuance failure recovery API", () => {
       );
 
       expect((await retry()).status).toBe(202);
-      expect(db.wompiEvents[0]).toMatchObject({
+      expect(storedRow(db, "wompi_events", "wompi_failed")).toMatchObject({
         issuance_last_attempt_at: "2026-07-14T10:00:00.001Z",
         stalled_requeue_epoch_at: "2026-07-14T10:00:00.001Z"
       });
 
-      Object.assign(db.wompiEvents[0], {
+      updateRow(db, "wompi_events", "wompi_failed", {
         issuance_status: "FAILED",
         issuance_error_code: "ISSUANCE_ERROR",
         issuance_error_message: "Fallo transitorio",
         processed_at: null
       });
       expect((await retry()).status).toBe(202);
-      expect(db.wompiEvents[0]).toMatchObject({
+      expect(storedRow(db, "wompi_events", "wompi_failed")).toMatchObject({
         issuance_last_attempt_at: "2026-07-14T10:00:00.002Z",
         stalled_requeue_epoch_at: "2026-07-14T10:00:00.002Z"
       });
@@ -362,16 +369,17 @@ describe("Wompi issuance failure recovery API", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-07-14T10:00:00.000Z"));
-      const db = new InMemoryD1();
-      db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-      db.wompiEvents.push(failedWompiEvent({
+      const db = migratedDatabase();
+      const d1 = new SqliteD1(db);
+      openSession(db, "OPERATOR");
+      insertRow(db, "wompi_events", failedWompiEvent({
         issuance_status: "FAILED",
         processed_at: null,
         stalled_requeue_epoch_at: "2026-07-13T18:00:00.000Z"
       }));
-      db.beforeWompiIssuanceRetryClaim = () => {
-        db.wompiEvents[0].issuance_error_message = "Otro proceso cambió el fallo";
-      };
+      d1.pauseBefore(CLAIM_RETRY, () => updateRow(db, "wompi_events", "wompi_failed", {
+        issuance_error_message: "Otro proceso cambió el fallo"
+      }));
       const queued: IssuanceMessage[] = [];
 
       const response = await worker.fetch(
@@ -379,7 +387,7 @@ describe("Wompi issuance failure recovery API", () => {
           method: "POST",
           headers: authorization
         }),
-        env(db, {
+        env(d1.database, {
           ISSUANCE_QUEUE: {
             send: async (message: IssuanceMessage) => queued.push(message)
           } as unknown as Queue<IssuanceMessage>
@@ -387,12 +395,12 @@ describe("Wompi issuance failure recovery API", () => {
       );
 
       expect(response.status).toBe(409);
-      expect(db.wompiEvents[0]).toMatchObject({
+      expect(storedRow(db, "wompi_events", "wompi_failed")).toMatchObject({
         issuance_last_attempt_at: "2026-07-13T22:06:49.000Z",
         stalled_requeue_epoch_at: "2026-07-13T18:00:00.000Z"
       });
       expect(queued).toHaveLength(0);
-      expect(db.audits.filter(
+      expect(storedRows(db, "audit_logs").filter(
         (audit) => audit.action === "WOMPI_ISSUANCE_RETRY_QUEUED"
       )).toHaveLength(0);
     } finally {
@@ -406,17 +414,18 @@ describe("Wompi issuance failure recovery API", () => {
       const boundary = "2026-07-14T10:00:00.000Z";
       const concurrentAttemptAt = "2026-07-14T10:00:00.005Z";
       vi.setSystemTime(new Date(boundary));
-      const db = new InMemoryD1();
-      db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-      db.wompiEvents.push(failedWompiEvent({
+      const db = migratedDatabase();
+      const d1 = new SqliteD1(db);
+      openSession(db, "OPERATOR");
+      insertRow(db, "wompi_events", failedWompiEvent({
         issuance_status: "FAILED",
         processed_at: null,
         issuance_last_attempt_at: boundary,
         stalled_requeue_epoch_at: boundary
       }));
-      db.beforeWompiIssuanceRetryClaim = () => {
-        db.wompiEvents[0].issuance_last_attempt_at = concurrentAttemptAt;
-      };
+      d1.pauseBefore(CLAIM_RETRY, () => updateRow(db, "wompi_events", "wompi_failed", {
+        issuance_last_attempt_at: concurrentAttemptAt
+      }));
       const queued: IssuanceMessage[] = [];
 
       const response = await worker.fetch(
@@ -424,7 +433,7 @@ describe("Wompi issuance failure recovery API", () => {
           method: "POST",
           headers: authorization
         }),
-        env(db, {
+        env(d1.database, {
           ISSUANCE_QUEUE: {
             send: async (message: IssuanceMessage) => queued.push(message)
           } as unknown as Queue<IssuanceMessage>
@@ -432,13 +441,13 @@ describe("Wompi issuance failure recovery API", () => {
       );
 
       expect(response.status).toBe(409);
-      expect(db.wompiEvents[0]).toMatchObject({
+      expect(storedRow(db, "wompi_events", "wompi_failed")).toMatchObject({
         issuance_status: "FAILED",
         issuance_last_attempt_at: concurrentAttemptAt,
         stalled_requeue_epoch_at: boundary
       });
       expect(queued).toHaveLength(0);
-      expect(db.audits.filter(
+      expect(storedRows(db, "audit_logs").filter(
         (audit) => audit.action === "WOMPI_ISSUANCE_RETRY_QUEUED"
       )).toHaveLength(0);
     } finally {
@@ -447,19 +456,19 @@ describe("Wompi issuance failure recovery API", () => {
   });
 
   it("returns correction_required when the failure becomes correctable between read and retry claim", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.wompiEvents.push(failedWompiEvent({
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "OPERATOR");
+    insertRow(db, "wompi_events", failedWompiEvent({
       issuance_status: "FAILED",
       processed_at: null,
       issuance_error_code: "ISSUANCE_ERROR",
       issuance_error_message: "El proveedor no respondió."
     }));
-    db.beforeWompiIssuanceRetryClaim = () => {
-      db.wompiEvents[0].issuance_error_code = "WOMPI_INVALID_DONOR_DUI";
-      db.wompiEvents[0].issuance_error_message =
-        "Los datos del donante contienen un DUI inválido.";
-    };
+    d1.pauseBefore(CLAIM_RETRY, () => updateRow(db, "wompi_events", "wompi_failed", {
+      issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
+      issuance_error_message: "Los datos del donante contienen un DUI inválido."
+    }));
     const queued: IssuanceMessage[] = [];
 
     const response = await worker.fetch(
@@ -467,7 +476,7 @@ describe("Wompi issuance failure recovery API", () => {
         method: "POST",
         headers: authorization
       }),
-      env(db, {
+      env(d1.database, {
         ISSUANCE_QUEUE: {
           send: async (message: IssuanceMessage) => queued.push(message)
         } as unknown as Queue<IssuanceMessage>
@@ -479,7 +488,7 @@ describe("Wompi issuance failure recovery API", () => {
       error: "correction_required",
       message: "Corrija los datos del donante antes de reintentar la creación del CDE."
     });
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRow(db, "wompi_events", "wompi_failed")).toMatchObject({
       issuance_status: "FAILED",
       issuance_error_code: "WOMPI_INVALID_DONOR_DUI"
     });
@@ -487,8 +496,8 @@ describe("Wompi issuance failure recovery API", () => {
   });
 
   it("projects correction availability without resolving bindings for transient failures", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
     const legacyPayload = {
       ...wompiSample,
       IdTransaccion: "list_legacy",
@@ -515,43 +524,41 @@ describe("Wompi issuance failure recovery API", () => {
         IdentificadorEnlaceComercio: "di_list_missing"
       }
     };
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_list_bound",
       status: "LINK_CREATED",
       wompi_id_enlace: 987654
-    });
-    db.wompiEvents.push(
-      failedWompiEvent({
-        id: "wompi_list_legacy",
-        raw_body: JSON.stringify(legacyPayload),
-        issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
-        issuance_error_message: "Los datos del donante contienen un DUI inválido."
-      }),
-      failedWompiEvent({
-        id: "wompi_list_bound",
-        raw_body: JSON.stringify(boundPayload),
-        issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
-        issuance_error_message: "Los datos del donante contienen un DUI inválido."
-      }),
-      failedWompiEvent({
-        id: "wompi_list_unbound",
-        raw_body: JSON.stringify(unboundPayload),
-        issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
-        issuance_error_message: "Los datos del donante contienen un DUI inválido."
-      }),
-      failedWompiEvent({
-        id: "wompi_list_transient",
-        issuance_error_code: "ISSUANCE_ERROR",
-        issuance_error_message: "El proveedor no respondió."
-      })
-    );
+    }));
+    insertRow(db, "wompi_events", failedWompiEvent({
+      id: "wompi_list_legacy",
+      raw_body: JSON.stringify(legacyPayload),
+      issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
+      issuance_error_message: "Los datos del donante contienen un DUI inválido."
+    }));
+    insertRow(db, "wompi_events", failedWompiEvent({
+      id: "wompi_list_bound",
+      raw_body: JSON.stringify(boundPayload),
+      issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
+      issuance_error_message: "Los datos del donante contienen un DUI inválido."
+    }));
+    insertRow(db, "wompi_events", failedWompiEvent({
+      id: "wompi_list_unbound",
+      raw_body: JSON.stringify(unboundPayload),
+      issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
+      issuance_error_message: "Los datos del donante contienen un DUI inválido."
+    }));
+    insertRow(db, "wompi_events", failedWompiEvent({
+      id: "wompi_list_transient",
+      issuance_error_code: "ISSUANCE_ERROR",
+      issuance_error_message: "El proveedor no respondió."
+    }));
     const intentLookups = vi.spyOn(Repository.prototype, "getDonationIntent");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/wompi-events/issuance-failures", {
         headers: authorization
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -572,9 +579,9 @@ describe("Wompi issuance failure recovery API", () => {
   });
 
   it("queues a generic retry for a non-correctable legacy terminal row stuck in PROCESSING", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.wompiEvents.push(failedWompiEvent({
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    insertRow(db, "wompi_events", failedWompiEvent({
       issuance_status: "PROCESSING",
       processed_at: "2026-07-13T22:06:52.000Z",
       issuance_attempt_id: "legacy-stuck-attempt",
@@ -588,7 +595,7 @@ describe("Wompi issuance failure recovery API", () => {
         method: "POST",
         headers: authorization
       }),
-      env(db, {
+      env(sqliteD1(db), {
         ISSUANCE_QUEUE: {
           send: async (message: IssuanceMessage) => queued.push(message)
         } as unknown as Queue<IssuanceMessage>
@@ -597,14 +604,14 @@ describe("Wompi issuance failure recovery API", () => {
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toEqual({ ok: true, queued: true });
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRow(db, "wompi_events", "wompi_failed")).toMatchObject({
       issuance_status: "RETRY_QUEUED",
       processed_at: null,
       issuance_attempt_id: expect.not.stringMatching(/^legacy-/)
     });
     expect(queued).toEqual([{
       wompiEventId: "wompi_failed",
-      issuanceAttemptId: db.wompiEvents[0].issuance_attempt_id
+      issuanceAttemptId: storedRow(db, "wompi_events", "wompi_failed").issuance_attempt_id
     }]);
   });
 
@@ -625,9 +632,10 @@ describe("Wompi issuance failure recovery API", () => {
       }
     }
   ])("requires guarded correction instead of generic retry for a correctable $label", async ({ overrides }) => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.wompiEvents.push(failedWompiEvent({
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "OPERATOR");
+    insertRow(db, "wompi_events", failedWompiEvent({
       ...overrides,
       issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
       issuance_error_message: "Los datos del donante contienen un DUI inválido."
@@ -639,7 +647,7 @@ describe("Wompi issuance failure recovery API", () => {
         method: "POST",
         headers: authorization
       }),
-      env(db, {
+      env(d1.database, {
         ISSUANCE_QUEUE: {
           send: async (message: IssuanceMessage) => queued.push(message)
         } as unknown as Queue<IssuanceMessage>
@@ -651,16 +659,16 @@ describe("Wompi issuance failure recovery API", () => {
       error: "correction_required",
       message: "Corrija los datos del donante antes de reintentar la creación del CDE."
     });
-    expect(db.wompiIssuanceRetryClaimCount).toBe(0);
+    expect(d1.statements.filter(({ sql }) => sql.includes("UPDATE wompi_events"))).toEqual([]);
     expect(queued).toHaveLength(0);
   });
 
   it("allows only one concurrent retry claim and returns the safe current state to the loser", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.wompiEvents.push(failedWompiEvent());
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    insertRow(db, "wompi_events", failedWompiEvent());
     const queued: IssuanceMessage[] = [];
-    const workerEnv = env(db, {
+    const workerEnv = env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>
     });
     const retryRequest = () => new Request(
@@ -678,26 +686,26 @@ describe("Wompi issuance failure recovery API", () => {
       wompiEventId: "wompi_failed",
       issuanceAttemptId: expect.any(String)
     }]);
-    expect(db.audits.filter((audit) => audit.action === "WOMPI_ISSUANCE_RETRY_QUEUED")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "WOMPI_ISSUANCE_RETRY_QUEUED")).toHaveLength(1);
     const loser = responses.find((response) => response.status === 200);
     await expect(loser?.json()).resolves.toEqual({
       queued: false,
       failure: expectedFailureItem("RETRY_QUEUED", {
         processed_at: null,
-        issuance_last_attempt_at: db.wompiEvents[0].issuance_last_attempt_at
+        issuance_last_attempt_at: storedRow(db, "wompi_events", "wompi_failed").issuance_last_attempt_at
       })
     });
   });
 
   it("hides created events and unknown ids from the failure retry endpoint", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.wompiEvents.push(failedWompiEvent({
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    insertRow(db, "wompi_events", failedWompiEvent({
       created_document_id: "dte_created",
       issuance_status: "DOCUMENT_CREATED"
     }));
     const queued: IssuanceMessage[] = [];
-    const workerEnv = env(db, {
+    const workerEnv = env(sqliteD1(db), {
       ISSUANCE_QUEUE: { send: async (message: IssuanceMessage) => queued.push(message) } as unknown as Queue<IssuanceMessage>
     });
     const init = { method: "POST", headers: authorization };
@@ -724,9 +732,9 @@ describe("Wompi issuance failure recovery API", () => {
   });
 
   it("returns a stable generic error when retry queueing fails without leaking failure detail", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
-    db.wompiEvents.push(failedWompiEvent({ issuance_status: "FAILED", processed_at: null }));
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    insertRow(db, "wompi_events", failedWompiEvent({ issuance_status: "FAILED", processed_at: null }));
     const failure = unsafeOperationalError();
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
@@ -735,7 +743,7 @@ describe("Wompi issuance failure recovery API", () => {
         method: "POST",
         headers: authorization
       }),
-      env(db, {
+      env(sqliteD1(db), {
         ISSUANCE_QUEUE: { send: async () => { throw failure; } } as unknown as Queue<IssuanceMessage>
       })
     );
@@ -749,9 +757,9 @@ describe("Wompi issuance failure recovery API", () => {
     expect(responseText).not.toContain("sk-live");
     expect(responseText).not.toContain("at retryIssuance");
     expect(responseText.length).toBeLessThan(256);
-    expect(db.wompiEvents[0].issuance_status).toBe("RETRY_QUEUED");
-    expect(db.wompiEvents[0].issuance_attempt_id).toEqual(expect.any(String));
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRow(db, "wompi_events", "wompi_failed").issuance_status).toBe("RETRY_QUEUED");
+    expect(storedRow(db, "wompi_events", "wompi_failed").issuance_attempt_id).toEqual(expect.any(String));
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       actor_id: "user_operator",
       action: "WOMPI_ISSUANCE_RETRY_QUEUED",
       entity_id: "wompi_failed"
@@ -765,22 +773,16 @@ describe("Wompi issuance failure recovery API", () => {
   });
 
   it("returns the same stable generic error when the failure list query rejects", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "VIEWER");
     const failure = unsafeOperationalError();
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const realPrepare = db.prepare.bind(db);
-    db.prepare = (sql: string) => {
-      const statement = realPrepare(sql);
-      if (sql.includes("issuance_error_message IS NOT NULL")) {
-        statement.all = async () => { throw failure; };
-      }
-      return statement;
-    };
+    d1.failOn("issuance_error_message IS NOT NULL", { error: failure });
 
     const response = await worker.fetch(
       new Request("https://example.org/api/wompi-events/issuance-failures", { headers: authorization }),
-      env(db)
+      env(d1.database)
     );
 
     expect(response.status).toBe(500);

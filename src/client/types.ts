@@ -40,6 +40,8 @@ export interface DteDocument {
   receipt_email_failure_code?: string | null;
   receipt_email_retry_safe?: 0 | 1 | null;
   receipt_email_requires_review?: 0 | 1 | null;
+  // Set while the notice of this CDE's invalidation waits for a person.
+  invalidation_notice_review?: "NOT_SENT" | "NOT_DELIVERED" | "UNKNOWN" | null;
   created_at: string;
   updated_at: string;
   // Set by the document detail fetch when a completed donation intent produced this
@@ -280,19 +282,6 @@ export interface StripeAnnualStatementPreview {
   livemode: boolean;
   timeZone: string;
   donors: StripeAnnualStatementPreviewDonor[];
-  hasMore: boolean;
-  nextCursor: string | null;
-}
-
-export interface StripeAnnualStatementSendResult {
-  year: number;
-  livemode: boolean;
-  mode: "bulk" | "single";
-  processed: number;
-  sent: number;
-  skipped: number;
-  failed: number;
-  review: number;
   hasMore: boolean;
   nextCursor: string | null;
 }

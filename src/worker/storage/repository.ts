@@ -48,11 +48,13 @@ import {
   claimStripePortalRateLimit as claimStripePortalRateLimitRepository,
   claimStripeProviderRecoveryRead as claimStripeProviderRecoveryReadRepository,
   claimLoginAttempt as claimLoginAttemptRepository,
+  claimLoginGuess as claimLoginGuessRepository,
   claimPasswordResetBudgets as claimPasswordResetBudgetsRepository,
-  countRecentAccountLoginFailures as countRecentAccountLoginFailuresRepository,
   deleteExpiredLoginRateLimits as deleteExpiredLoginRateLimitsRepository,
   deleteExpiredSecurityRateLimitClaims as deleteExpiredSecurityRateLimitClaimsRepository,
   finalizeStripeProviderRecoveryRead as finalizeStripeProviderRecoveryReadRepository,
+  recordLoginFailure as recordLoginFailureRepository,
+  releaseLoginGuess as releaseLoginGuessRepository,
   releaseUnusedProviderCreationClaim as releaseUnusedProviderCreationClaimRepository,
   releaseUnusedDonationIntentRateLimitClaim as releaseUnusedDonationIntentRateLimitClaimRepository
 } from "./repository/rateLimits";
@@ -86,7 +88,6 @@ import {
   adoptLegacyStripeCheckout as adoptLegacyStripeCheckoutRepository,
   applyStripeRefund as applyStripeRefundRepository,
   attachStripeCheckoutSession as attachStripeCheckoutSessionRepository,
-  attachStripeInvoicePaymentIntent as attachStripeInvoicePaymentIntentRepository,
   claimNextStripeAcknowledgment as claimNextStripeAcknowledgmentRepository,
   claimStripeAdoptionIntroduction as claimStripeAdoptionIntroductionRepository,
   claimStripeWebhookEvent as claimStripeWebhookEventRepository,
@@ -100,7 +101,6 @@ import {
   getStripeCheckoutById as getStripeCheckoutByIdRepository,
   getStripeCheckoutByRequestId as getStripeCheckoutByRequestIdRepository,
   getStripeCheckoutBySessionId as getStripeCheckoutBySessionIdRepository,
-  getStripeChargePaymentMethodByPaymentIntent as getStripeChargePaymentMethodByPaymentIntentRepository,
   getStripeGiftBySourceId as getStripeGiftBySourceIdRepository,
   markStripeAcknowledgmentDispatchStarted as markStripeAcknowledgmentDispatchStartedRepository,
   markStripeInvoiceSettlementRecorded as markStripeInvoiceSettlementRecordedRepository,
@@ -109,11 +109,10 @@ import {
   reconcileStripeAcknowledgment as reconcileStripeAcknowledgmentRepository,
   recordStripeGiftAndAcknowledgment as recordStripeGiftAndAcknowledgmentRepository,
   recordSuppressedStripeInvoiceGift as recordSuppressedStripeInvoiceGiftRepository,
-  recordStripePaymentMethodForCheckout as recordStripePaymentMethodForCheckoutRepository,
-  recordStripePaymentMethodForInvoiceByPaymentIntent as recordStripePaymentMethodForInvoiceByPaymentIntentRepository,
-  recordStripeWebhookPaymentMethodEvidence as recordStripeWebhookPaymentMethodEvidenceRepository,
   hasValidStripePortalCapability as hasValidStripePortalCapabilityRepository,
-  revokeStripePortalCapability as revokeStripePortalCapabilityRepository,
+  issueStripePortalEmailLink as issueStripePortalEmailLinkRepository,
+  getStripeCheckoutByPortalEmailLink as getStripeCheckoutByPortalEmailLinkRepository,
+  ruleOutStripeCheckoutSession as ruleOutStripeCheckoutSessionRepository,
   rotateStripePortalCapability as rotateStripePortalCapabilityRepository,
   reserveStripeCheckout as reserveStripeCheckoutRepository,
   saveStripeAcknowledgmentSnapshot as saveStripeAcknowledgmentSnapshotRepository,
@@ -124,11 +123,18 @@ import {
   updateStripeSubscriptionStatus as updateStripeSubscriptionStatusRepository,
   type StripeAcknowledgmentClaim,
   type StripeAcknowledgmentReconciliationRecord,
-  type StripeChargePaymentMethodRecord,
   type StripeCheckoutRecord,
   type StripeGiftRecord,
   type StripeWebhookHealthRecord
 } from "./repository/stripeDonations";
+import {
+  fillStripeGiftsFromCharges as fillStripeGiftsFromChargesRepository,
+  getStripeChargeEvidence as getStripeChargeEvidenceRepository,
+  recordStripePaymentMethodForCheckout as recordStripePaymentMethodForCheckoutRepository,
+  recordStripePaymentMethodForInvoiceByPaymentIntent as recordStripePaymentMethodForInvoiceByPaymentIntentRepository,
+  recordStripeWebhookPaymentMethodEvidence as recordStripeWebhookPaymentMethodEvidenceRepository,
+  type StripeChargeEvidence
+} from "./repository/stripeGiftEvidence";
 import {
   claimStripeAnnualStatementDelivery as claimStripeAnnualStatementDeliveryRepository,
   finalizeStripeAnnualStatementDelivery as finalizeStripeAnnualStatementDeliveryRepository,
@@ -145,11 +151,12 @@ import {
   claimManualEmailDelivery as claimManualEmailDeliveryRepository,
   claimOperationalAlertDelivery as claimOperationalAlertDeliveryRepository,
   finalizeEmailDeliveryClaim as finalizeEmailDeliveryClaimRepository,
+  discardUnsentEmailDelivery as discardUnsentEmailDeliveryRepository,
   finalizeOperationalAlertDelivery as finalizeOperationalAlertDeliveryRepository,
   getLatestReceiptEmailDelivery as getLatestReceiptEmailDeliveryRepository,
+  listOwedInvalidationNotices as listOwedInvalidationNoticesRepository,
   markEmailDeliveryDispatchStarted as markEmailDeliveryDispatchStartedRepository,
   markOperationalAlertDispatchStarted as markOperationalAlertDispatchStartedRepository,
-  recordEmailDelivery as recordEmailDeliveryRepository,
   type EmailDeliveryOutcomeClass,
   type ManualEmailDeliveryClaim,
   type OperationalAlertDeliveryClaim,
@@ -173,7 +180,6 @@ import {
   RETENTION_PAGE_SIZE,
   countAuditEntries as countAuditEntriesRepository,
   countAuditEntriesSince as countAuditEntriesSinceRepository,
-  countAuditEntriesSinceForIp as countAuditEntriesSinceForIpRepository,
   listAcceptedDocumentsInYear as listAcceptedDocumentsInYearRepository,
   listAcceptedDteDocumentsForExport as listAcceptedDteDocumentsForExportRepository,
   listAcceptedWompiContactRows as listAcceptedWompiContactRowsRepository,
@@ -203,6 +209,7 @@ import {
   type DonationLedgerPage
 } from "./repository/donationsLedger";
 import {
+  auditDeadLetter as auditDeadLetterRepository,
   claimCorrectedWompiEventIssuance as claimCorrectedWompiEventIssuanceRepository,
   claimInitialWompiIssuanceAttempt as claimInitialWompiIssuanceAttemptRepository,
   claimStalledWompiIssuanceAttempt as claimStalledWompiIssuanceAttemptRepository,
@@ -222,6 +229,7 @@ import {
   recordWompiIssuanceFailure as recordWompiIssuanceFailureRepository,
   releaseWompiEventIssuance as releaseWompiEventIssuanceRepository,
   reserveWompiDocumentIdentifiers as reserveWompiDocumentIdentifiersRepository,
+  type DeadLetterTarget,
   type WompiEventInsertResult
 } from "./repository/wompiIssuance";
 import {
@@ -243,6 +251,8 @@ import {
   listAcceptedWompiDocumentsMissingFinalization as listAcceptedWompiDocumentsMissingFinalizationRepository,
   listDeferredTransmissionDocuments as listDeferredTransmissionDocumentsRepository,
   listDteDocuments as listDteDocumentsRepository,
+  listOldFiscalClaims as listOldFiscalClaimsRepository,
+  listUnfinalizedCdes as listUnfinalizedCdesRepository,
   listPendingPostAcceptFinalizations as listPendingPostAcceptFinalizationsRepository,
   markDocumentFailed as markDocumentFailedRepository,
   markDocumentPostAcceptEmailDispatchStarted as markDocumentPostAcceptEmailDispatchStartedRepository,
@@ -259,7 +269,8 @@ import {
   updateDocumentDonorEmail as updateDocumentDonorEmailRepository,
   updateDocumentSigned as updateDocumentSignedRepository,
   type DteDocumentHost,
-  type DteDocumentListPage
+  type DteDocumentListPage,
+  type OldFiscalClaim
 } from "./repository/dteDocuments";
 
 import {
@@ -269,6 +280,7 @@ import {
   claimWompiFiscalCorrectionDocument as claimWompiFiscalCorrectionDocumentRepository,
   clearFiscalCorrectionMhDispatchStarted as clearFiscalCorrectionMhDispatchStartedRepository,
   createFiscalCorrectionAudit as createFiscalCorrectionAuditRepository,
+  deferFiscalCorrectionTransmission as deferFiscalCorrectionTransmissionRepository,
   finalizeDirectFiscalCorrectionGenerationDisabled as finalizeDirectFiscalCorrectionGenerationDisabledRepository,
   finalizeFiscalCorrection as finalizeFiscalCorrectionRepository,
   finalizeWompiFiscalCorrectionFailure as finalizeWompiFiscalCorrectionFailureRepository,
@@ -407,10 +419,16 @@ export class Repository {
     return hasValidStripePortalCapabilityRepository(this.db, input);
   }
 
-  async revokeStripePortalCapability(
-    input: Parameters<typeof revokeStripePortalCapabilityRepository>[1]
+  async issueStripePortalEmailLink(
+    input: Parameters<typeof issueStripePortalEmailLinkRepository>[1]
   ): Promise<boolean> {
-    return revokeStripePortalCapabilityRepository(this.db, input);
+    return issueStripePortalEmailLinkRepository(this.db, input);
+  }
+
+  async getStripeCheckoutByPortalEmailLink(
+    input: Parameters<typeof getStripeCheckoutByPortalEmailLinkRepository>[1]
+  ): Promise<StripeCheckoutRecord | null> {
+    return getStripeCheckoutByPortalEmailLinkRepository(this.db, input);
   }
 
   async attachStripeCheckoutSession(
@@ -423,6 +441,12 @@ export class Repository {
     input: Parameters<typeof failStripeCheckoutCreationRepository>[1]
   ): Promise<boolean> {
     return failStripeCheckoutCreationRepository(this.db, input);
+  }
+
+  async ruleOutStripeCheckoutSession(
+    lookedUp: Parameters<typeof ruleOutStripeCheckoutSessionRepository>[1]
+  ): Promise<StripeCheckoutRecord | null> {
+    return ruleOutStripeCheckoutSessionRepository(this.db, lookedUp);
   }
 
   async reclaimStripeCheckoutCreation(
@@ -489,10 +513,12 @@ export class Repository {
     return recordStripeWebhookPaymentMethodEvidenceRepository(this.db, input);
   }
 
-  async getStripeChargePaymentMethodByPaymentIntent(
-    paymentIntentId: string
-  ): Promise<StripeChargePaymentMethodRecord | null> {
-    return getStripeChargePaymentMethodByPaymentIntentRepository(this.db, paymentIntentId);
+  async getStripeChargeEvidence(paymentIntentId: string): Promise<StripeChargeEvidence | null> {
+    return getStripeChargeEvidenceRepository(this.db, paymentIntentId);
+  }
+
+  async fillStripeGiftFromCharge(input: { paymentIntentId: string; now: string }): Promise<void> {
+    return fillStripeGiftsFromChargesRepository(this.db, input);
   }
 
   async recordStripePaymentMethodForInvoiceByPaymentIntent(
@@ -523,12 +549,6 @@ export class Repository {
 
   async getStripeGiftBySourceId(sourceId: string): Promise<StripeGiftRecord | null> {
     return getStripeGiftBySourceIdRepository(this.db, sourceId);
-  }
-
-  async attachStripeInvoicePaymentIntent(
-    input: Parameters<typeof attachStripeInvoicePaymentIntentRepository>[1]
-  ): Promise<StripeGiftRecord | null> {
-    return attachStripeInvoicePaymentIntentRepository(this.db, input);
   }
 
   async claimNextStripeAcknowledgment(
@@ -759,6 +779,7 @@ export class Repository {
     fiscalClaimId: string;
     environment: Ambiente;
     controlPrefix: string;
+    fecEmi: string;
     codigoGeneracion: string;
   }): Promise<WompiDocumentIdentifiers | null> {
     return reserveFiscalCorrectionDocumentIdentifiersRepository(this.db, input);
@@ -820,6 +841,15 @@ export class Repository {
       claimId,
       outcome
     );
+  }
+
+  async deferFiscalCorrectionTransmission(input: {
+    correction: FiscalCorrectionRecord;
+    documentId: string;
+    documentClaimId: string;
+    reason: string;
+  }): Promise<boolean> {
+    return deferFiscalCorrectionTransmissionRepository(this.db, this.auditContext, input);
   }
 
   async claimWompiFiscalCorrectionDocument(input: {
@@ -949,14 +979,16 @@ export class Repository {
   async reserveWompiDocumentIdentifiers(
     wompiEventId: string,
     environment: Ambiente,
-    controlPrefix: string
+    controlPrefix: string,
+    fecEmi: string
   ): Promise<WompiDocumentIdentifiers> {
     return reserveWompiDocumentIdentifiersRepository(
       this.db,
       this,
       wompiEventId,
       environment,
-      controlPrefix
+      controlPrefix,
+      fecEmi
     );
   }
 
@@ -990,13 +1022,17 @@ export class Repository {
     wompiEventId: string,
     attemptId: string,
     legacyMessage = false
-  ): Promise<boolean> {
+  ): Promise<DeadLetterTarget | null> {
     return markWompiIssuanceDeadLetteredRepository(
       this.db,
       wompiEventId,
       attemptId,
       legacyMessage
     );
+  }
+
+  async auditDeadLetter(entityType: string, entityId: string, attemptId: string): Promise<boolean> {
+    return auditDeadLetterRepository(this.db, entityType, entityId, attemptId);
   }
 
   async markWompiIssuanceIgnored(wompiEventId: string): Promise<void> {
@@ -1127,7 +1163,7 @@ export class Repository {
     return expireDonationIntentsByIdsRepository(this.db, ids, updatedAt);
   }
 
-  async getCompletedIntentForDocument(documentId: string): Promise<{ id: string } | null> {
+  async getCompletedIntentForDocument(documentId: string): Promise<{ id: string; gift_purpose: string | null } | null> {
     return getCompletedIntentForDocumentRepository(this.db, documentId);
   }
 
@@ -1135,8 +1171,8 @@ export class Repository {
     return hasAuditActionRepository(this.db, action, entityType, entityId);
   }
 
-  async nextControlSequence(environment: Ambiente, controlPrefix: string): Promise<number> {
-    return nextControlSequenceRepository(this.db, environment, controlPrefix);
+  async nextControlSequence(environment: Ambiente, controlPrefix: string, fecEmi: string): Promise<number> {
+    return nextControlSequenceRepository(this.db, environment, controlPrefix, fecEmi);
   }
 
   async createDteDocument(input: {
@@ -1439,7 +1475,7 @@ export class Repository {
     acceptedAt: string | null;
     actorId: string;
     raw: unknown;
-  }): Promise<boolean> {
+  }): ReturnType<typeof completeDocumentInvalidationRepository> {
     return completeDocumentInvalidationRepository(this.db, input);
   }
 
@@ -1469,6 +1505,14 @@ export class Repository {
 
   async listDeferredTransmissionDocuments(limit = 100): Promise<DteDocumentRecord[]> {
     return listDeferredTransmissionDocumentsRepository(this.db, limit);
+  }
+
+  async listOldFiscalClaims(environment: Ambiente): Promise<OldFiscalClaim[]> {
+    return listOldFiscalClaimsRepository(this.db, environment);
+  }
+
+  async listUnfinalizedCdes(environment: Ambiente): Promise<DteDocumentRecord[]> {
+    return listUnfinalizedCdesRepository(this.db, environment);
   }
 
   async listAcceptedWompiDocumentsMissingFinalization(limit = 100): Promise<DteDocumentRecord[]> {
@@ -1614,22 +1658,6 @@ export class Repository {
     return listDteEventsByTypeRepository(this.db, eventType, limit);
   }
 
-  async recordEmailDelivery(input: {
-    documentId: string;
-    toEmail: string;
-    status: "SENT" | "FAILED";
-    providerResponse?: unknown;
-    emailType?: string | null;
-    documentStatusAtSend?: string | null;
-    templateVersion?: string | null;
-    pdfRendererVersion?: string | null;
-    pdfSha256?: string | null;
-    dteJsonSha256?: string | null;
-    providerDeliveryId?: string | null;
-  }): Promise<void> {
-    return recordEmailDeliveryRepository(this.db, input);
-  }
-
   // Claim one receipt type before contacting the external provider. A current
   // PENDING claim and SENT evidence both block a competing delivery. Only a FAILED
   // outcome explicitly proven retry-safe, or a stale pre-dispatch PENDING claim,
@@ -1658,8 +1686,18 @@ export class Repository {
     return claimManualEmailDeliveryRepository(this.db, input);
   }
 
+  async listOwedInvalidationNotices(
+    options: Parameters<typeof listOwedInvalidationNoticesRepository>[1]
+  ): ReturnType<typeof listOwedInvalidationNoticesRepository> {
+    return listOwedInvalidationNoticesRepository(this.db, options);
+  }
+
   async markEmailDeliveryDispatchStarted(id: string, claimToken: string): Promise<boolean> {
     return markEmailDeliveryDispatchStartedRepository(this.db, id, claimToken);
+  }
+
+  async discardUnsentEmailDelivery(id: string, claimToken: string): Promise<void> {
+    return discardUnsentEmailDeliveryRepository(this.db, id, claimToken);
   }
 
   // Finalize the exact PENDING row won above. This deliberately updates instead of
@@ -1820,8 +1858,18 @@ export class Repository {
     );
   }
 
-  async countRecentAccountLoginFailures(normalizedEmail: string, sinceIso: string): Promise<number> {
-    return countRecentAccountLoginFailuresRepository(this.db, normalizedEmail, sinceIso);
+  async claimLoginGuess(
+    input: Parameters<typeof claimLoginGuessRepository>[1]
+  ): Promise<{ id: string; accountFailures: number } | null> {
+    return claimLoginGuessRepository(this.db, input);
+  }
+
+  async releaseLoginGuess(id: string): Promise<void> {
+    return releaseLoginGuessRepository(this.db, id);
+  }
+
+  async recordLoginFailure(guess: { id: string; email: string; summary: string }): Promise<void> {
+    return recordLoginFailureRepository(this.db, this.auditContext, guess);
   }
 
   async deleteExpiredLoginRateLimits(now: string): Promise<void> {
@@ -1936,16 +1984,6 @@ export class Repository {
 
   async countAuditEntriesSince(action: string, entityId: string, sinceIso: string): Promise<number> {
     return countAuditEntriesSinceRepository(this.db, action, entityId, sinceIso);
-  }
-
-  async countAuditEntriesSinceForIp(action: string, entityId: string, actorIp: string | null, sinceIso: string): Promise<number> {
-    return countAuditEntriesSinceForIpRepository(
-      this.db,
-      action,
-      entityId,
-      actorIp,
-      sinceIso
-    );
   }
 
   async listRowsCreatedBetween(

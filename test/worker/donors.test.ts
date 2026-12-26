@@ -194,7 +194,7 @@ describe("donor explorer repository", () => {
       id: "caro",
       origin: "WOMPI",
       documentType: "36",
-      documentNumber: "0614-010101-101-1",
+      documentNumber: "0614-993999-101-1",
       name: "Carolina Soto",
       email: "carolina@example.org",
       amountCents: 10_000,

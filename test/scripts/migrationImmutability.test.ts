@@ -45,7 +45,7 @@ describe("migration immutability checker", () => {
       await loadChecker();
 
     expect(Object.keys(IMMUTABLE_MIGRATION_SHA256).at(-1)).toBe(
-      "0049_n1co_secondary_provider.sql"
+      "0053_control_number_yearly_restart.sql"
     );
     expect(Object.keys(IMMUTABLE_MIGRATION_SHA256)).toEqual([
       "0001_init.sql",
@@ -96,7 +96,11 @@ describe("migration immutability checker", () => {
       "0046_provider_creation_budgets.sql",
       "0047_provider_creation_legacy_index.sql",
       "0048_stripe_legacy_subscription_adoption.sql",
-      "0049_n1co_secondary_provider.sql"
+      "0049_n1co_secondary_provider.sql",
+      "0050_stripe_portal_email_links.sql",
+      "0051_gift_purpose.sql",
+      "0052_us_gift_ceiling.sql",
+      "0053_control_number_yearly_restart.sql"
     ]);
     expect(() => assertImmutableMigrations(migrationsDirectory)).not.toThrow();
   });
@@ -130,7 +134,11 @@ describe("migration immutability checker", () => {
       "0046_provider_creation_budgets.sql",
       "0047_provider_creation_legacy_index.sql",
       "0048_stripe_legacy_subscription_adoption.sql",
-      "0049_n1co_secondary_provider.sql"
+      "0049_n1co_secondary_provider.sql",
+      "0050_stripe_portal_email_links.sql",
+      "0051_gift_purpose.sql",
+      "0052_us_gift_ceiling.sql",
+      "0053_control_number_yearly_restart.sql"
     ]) {
       const copy = copiedMigrations();
       const target = join(copy, name);
@@ -185,7 +193,7 @@ describe("migration immutability checker", () => {
   it("accepts only the next unique additive migration prefix", async () => {
     const { assertImmutableMigrations } = await loadChecker();
     const copy = copiedMigrations();
-    writeFileSync(join(copy, "0050_future_addition.sql"), "SELECT 1;\n");
+    writeFileSync(join(copy, "0054_future_addition.sql"), "SELECT 1;\n");
 
     expect(() => assertImmutableMigrations(copy)).not.toThrow();
   });

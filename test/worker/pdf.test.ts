@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildDteQrPayload, DTE_PDF_RENDERER_VERSION, loadPdfBrandingLogo, renderDtePdf } from "../../src/worker/services/pdf";
 import type { DteDocumentRecord } from "../../src/worker/types";
 import { makeDocument } from "./fixtures";
-import { FakeArchiveBucket } from "./support/inMemoryD1";
+import { FakeArchiveBucket } from "./support/env";
 import { corruptJpegBytes, pngBytes, svgBytes } from "./support/rasterFixtures";
 
 describe("DTE PDF rendering", () => {
@@ -121,7 +121,7 @@ describe("DTE PDF rendering", () => {
     expect(text).toMatch(/DUI:\s+10000002-7/);
     expect(text).not.toMatch(/NIT:\s+10000002-7/);
     // Receptor address: complemento + distrito/municipio/departamento NAMES (dept 06 / muni 23 / distrito 03).
-    expect(text).toContain("AYUTUX");
+    expect(text).toContain("FICTUX");
     expect(text).toContain("AYUTUXTEPEQUE");
     expect(text).toContain("SAN SALVADOR CENTRO");
     expect(text).toContain("SAN SALVADOR");
@@ -196,7 +196,7 @@ describe("DTE PDF rendering", () => {
         departamento: "06",
         municipio: "23",
         distrito: "14",
-        complemento: "Entre Calle Ejemplo Norte y 21 Calle Poniente, 29 Avenida Ejemplo 1127, San Salvador"
+        complemento: "Entre Calle Ejemplo Norte y 99 Calle Ficticia, 99 Avenida Ejemplo 9999, San Salvador"
       },
       telefono: "70000009",
       correo: "donante.largo@example.com"
@@ -206,7 +206,7 @@ describe("DTE PDF rendering", () => {
 
     expect(text).toContain("donante.largo@example.com");
     expect(text).toContain("70000009");
-    expect(text).toContain("29 AVENIDA EJEMPLO 1127");
+    expect(text).toContain("99 AVENIDA EJEMPLO 9999");
     expect(text).toContain("SAN SALVADOR CENTRO");
     expect(text).not.toContain("…");
   });
@@ -231,14 +231,14 @@ describe("DTE PDF rendering", () => {
   it("labels a NIT receptor with the NIT: prefix", async () => {
     const document = withReceptor(testDocument(), {
       tipoDocumento: "36",
-      numDocumento: "06142803901121"
+      numDocumento: "06140000001121"
     });
 
     const text = await renderToText(document);
 
     // 14-digit NIT is hyphenated by formatDocument and follows the NIT: label.
-    expect(text).toMatch(/NIT:\s+0614-280390-112-1/);
-    expect(text).not.toMatch(/DUI:\s+0614-280390-112-1/);
+    expect(text).toMatch(/NIT:\s+0614-000000-112-1/);
+    expect(text).not.toMatch(/DUI:\s+0614-000000-112-1/);
   });
 
   it("draws the built-in logo as vector paths instead of an embedded raster image", async () => {
@@ -251,7 +251,7 @@ describe("DTE PDF rendering", () => {
   it("uses the MH public consultation QR URL with generation code and issue date", () => {
     const url = new URL(buildDteQrPayload(testDocument()));
 
-    expect(url.href).toBe("https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=6CAE5F7E-A590-4573-8EF2-FE48B14796C4&fechaEmi=2026-06-25");
+    expect(url.href).toBe("https://admin.factura.gob.sv/consultaPublica?ambiente=00&codGen=6CAE0000-0000-4000-8000-0000000000C4&fechaEmi=2026-06-25");
     expect(url.searchParams.get("estado")).toBeNull();
     expect(url.searchParams.get("tipoDte")).toBeNull();
     expect(url.searchParams.get("codigoGeneracion")).toBeNull();
@@ -383,7 +383,7 @@ describe("renderDtePdf unicode sanitization", () => {
     // on emoji/CJK, which killed the receipt email. Unsupported chars become "?".
     const record = testDocument();
     const plain = JSON.parse(record.plain_json) as Record<string, any>;
-    plain.receptor.nombre = "Jose 🙏 Vega";
+    plain.receptor.nombre = "Jose 🙏 Demo";
     plain.receptor.direccion = { departamento: "06", municipio: "23", distrito: "03", complemento: "Casa 🏠 azul 你好" };
     plain.cuerpoDocumento[0].descripcion = "Diezmo 🙏 familiar";
     record.plain_json = JSON.stringify(plain);
@@ -395,7 +395,7 @@ describe("renderDtePdf unicode sanitization", () => {
     writeFileSync(pdfPath, pdf);
     execFileSync("pdftotext", ["-layout", pdfPath, txtPath]);
     const text = readFileSync(txtPath, "utf8");
-    expect(text).toContain("JOSE ? VEGA");
+    expect(text).toContain("JOSE ? DEMO");
     expect(text).toContain("CASA ? AZUL ??");
   });
 });
@@ -408,7 +408,7 @@ describe("renderDtePdf foreign receptor", () => {
     plain.receptor.codPais = "AI";
     plain.receptor.codDomiciliado = 2;
     plain.receptor.tipoDocumento = "37";
-    plain.receptor.numDocumento = "29092948";
+    plain.receptor.numDocumento = "90000048";
     plain.apendice = [
       ...(plain.apendice ?? []),
       { campo: "DireccionExtranjera", etiqueta: "Dirección en el extranjero", valor: "Anguila: 742 Evergreen Terrace" }
@@ -428,7 +428,7 @@ describe("renderDtePdf foreign receptor", () => {
     // No overlap: with the fixed label width, "Documento:" and its number extract as
     // intact tokens instead of interleaved characters (the reported glitch).
     expect(text).toContain("Documento:");
-    expect(text).toContain("29092948");
+    expect(text).toContain("90000048");
     expect(text).not.toMatch(/Documen[0-9]/);
   });
 });
@@ -647,7 +647,7 @@ function testDocument(): DteDocumentRecord {
         ambiente: "00",
         tipoDte: "15",
         numeroControl: "DTE-15-M001P004-000000000000009",
-        codigoGeneracion: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4",
+        codigoGeneracion: "6CAE0000-0000-4000-8000-0000000000C4",
         tipoModelo: 1,
         tipoOperacion: 1,
         fecEmi: "2026-06-25",
@@ -684,7 +684,7 @@ function testDocument(): DteDocumentRecord {
           departamento: "06",
           municipio: "23",
           distrito: "03",
-          complemento: "Ayutux"
+          complemento: "Fictux"
         },
         telefono: "70000001",
         correo: "legacy-contact-2@example.com",
@@ -710,7 +710,7 @@ function testDocument(): DteDocumentRecord {
         pagos: [{ codigo: "01", montoPago: 100, referencia: "STAGING" }]
       }
     }),
-    sello_recibido: "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGEQ",
+    sello_recibido: "2026FACADE0000000000000000000000000000EQ",
     post_accept_finalized_at: null
   });
 }

@@ -1,16 +1,19 @@
 // Characterization unit suite for IssuancePipeline (src/worker/services/pipeline.ts).
-// Every test drives pipeline methods DIRECTLY (no worker.fetch) against the shared
-// InMemoryD1 harness, pinning the current issuance orchestration: MH acceptance,
+// Every test drives pipeline methods DIRECTLY (no worker.fetch) against a migrated
+// SQLite database, pinning the current issuance orchestration: MH acceptance,
 // MH rejection, deferred transmission, receipt-email claim evidence, and the
 // Wompi-event fiscal correction happy path.
+import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import type { FiscalReceptorCorrection } from "../../src/shared/fiscalCorrection";
 import { IssuancePipeline } from "../../src/worker/services/pipeline";
-import { Repository } from "../../src/worker/storage/repository";
-import type { DteDocumentRecord, Env, FiscalCorrectionRecord } from "../../src/worker/types";
-import { makeDocument as testDocument } from "./fixtures";
+import type { DonationIntentRecord, DteDocumentRecord, Env, FiscalCorrectionRecord } from "../../src/worker/types";
+import { makeDocument as testDocument, makeIntent } from "./fixtures";
 import { advancedFailingDocument, emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertDocument, insertRow, storedRow, storedRows } from "./support/rows";
+import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { jsonResponse } from "./support/workerFetchHelpers";
 import { wompiEventForReservation } from "./support/wompiEventFixtures";
@@ -73,33 +76,26 @@ const INTENT_ADDRESS = {
   complemento: "Calle Donante 123, Antiguo Cuscatlán"
 };
 
-function seedIntent(db: InMemoryD1, overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  const intent = {
+function seedIntent(db: DatabaseSync, overrides: Partial<DonationIntentRecord> = {}): void {
+  insertRow(db, "donation_intents", makeIntent({
     id: "di_unit_1",
     status: "LINK_CREATED",
     amount_cents: 2500,
-    donor_name: null,
-    donor_document_type: "13",
     donor_document: "10000002-7",
-    donor_email: null,
     donor_phone: "70001111",
     direccion_departamento: INTENT_ADDRESS.departamento,
     direccion_municipio: INTENT_ADDRESS.municipio,
     direccion_distrito: INTENT_ADDRESS.distrito,
     direccion_complemento: INTENT_ADDRESS.complemento,
-    donor_pais: null,
     wompi_id_enlace: 987654,
     wompi_url_enlace: "https://s.wompi.sv/987654",
     wompi_url_enlace_largo: "https://pagos.wompi.sv/x",
-    document_id: null,
     client_ip: "203.0.113.9",
     created_at: "2026-06-26T01:00:00.000Z",
     updated_at: "2026-06-26T01:00:00.000Z",
     expires_at: "2026-06-26T02:00:00.000Z",
     ...overrides
-  };
-  db.donationIntents.push(intent);
-  return intent;
+  }));
 }
 
 function unitWebhook(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -124,8 +120,8 @@ function unitWebhook(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
-function seedEvent(db: InMemoryD1, webhook: Record<string, unknown>, id = "wompi_unit_evt"): string {
-  db.wompiEvents.push({
+function seedEvent(db: DatabaseSync, webhook: Record<string, unknown>, id = "wompi_unit_evt"): string {
+  insertRow(db, "wompi_events", {
     id,
     transaction_id: String(webhook.IdTransaccion),
     environment: "00",
@@ -142,8 +138,8 @@ function seedEvent(db: InMemoryD1, webhook: Record<string, unknown>, id = "wompi
   return id;
 }
 
-async function pipelineRuntime(db: InMemoryD1, sent: SentEmail[]): Promise<Env> {
-  return env(db, {
+async function pipelineRuntime(db: DatabaseSync, sent: SentEmail[]): Promise<Env> {
+  return env(sqliteD1(db), {
     MOCK_EXTERNAL_SERVICES: "false",
     EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
     MH_CERT_XML: await generatedCertificateXml("cert-password"),
@@ -196,28 +192,9 @@ function mhRecepcionCalls(fetchMock: ReturnType<typeof vi.fn>): number {
   return fetchMock.mock.calls.filter((call) => String(call[0]).includes("recepciondte")).length;
 }
 
-function installCachedMhToken(db: InMemoryD1, token: string) {
-  const originalPrepare = db.prepare.bind(db);
-  const cacheStatement = {
-    bind: vi.fn().mockReturnThis(),
-    first: vi.fn().mockResolvedValue({
-      token,
-      token_type: "Bearer",
-      expires_at: "2099-01-01T00:00:00.000Z"
-    }),
-    run: vi.fn().mockResolvedValue({})
-  };
-  vi.spyOn(db, "prepare").mockImplementation((sql) =>
-    sql.includes("FROM mh_tokens")
-      ? cacheStatement as unknown as ReturnType<InMemoryD1["prepare"]>
-      : originalPrepare(sql)
-  );
-  return cacheStatement;
-}
-
 describe("IssuancePipeline.processWompiEvent acceptance", () => {
   it("issues an intent-correlated CDE to ACCEPTED with sello, receipt evidence, and completed intent", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db);
     const eventId = seedEvent(db, unitWebhook());
     const sent: SentEmail[] = [];
@@ -242,7 +219,7 @@ describe("IssuancePipeline.processWompiEvent acceptance", () => {
     expect(record?.transmission_deferred_at).toBeNull();
 
     // The Wompi event carries the durable issuance bookkeeping for the created CDE.
-    const event = db.wompiEvents.find((row) => row.id === eventId);
+    const event = storedRow(db, "wompi_events", eventId);
     expect(event).toMatchObject({
       created_document_id: record!.id,
       issuance_status: "DOCUMENT_CREATED",
@@ -251,13 +228,13 @@ describe("IssuancePipeline.processWompiEvent acceptance", () => {
       reserved_numero_control: "DTE-15-M001P004-000000000000001",
       reserved_codigo_generacion: record!.codigo_generacion
     });
-    expect(event?.processed_at).toEqual(expect.any(String));
+    expect(event.processed_at).toEqual(expect.any(String));
 
     // Receipt email evidence: exactly one definitive dteReceipt SENT at ACCEPTED.
     expect(sent).toHaveLength(1);
     expect(sent[0].to).toBe("fallback@example.org");
     expect(sent[0].subject).not.toContain("(en trámite)");
-    expect(db.emailDeliveries).toEqual([
+    expect(storedRows(db, "email_deliveries")).toEqual([
       expect.objectContaining({
         document_id: record!.id,
         to_email: "fallback@example.org",
@@ -268,31 +245,31 @@ describe("IssuancePipeline.processWompiEvent acceptance", () => {
     ]);
 
     // Exact post-accept audit trail.
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DTE_ACCEPTED",
       entity_type: "dte_document",
       entity_id: record!.id,
       summary: "DTE-15-M001P004-000000000000001 PROCESADO"
     }));
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "EMAIL_SENT",
       entity_type: "dte_document",
       entity_id: record!.id
     }));
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DTE_ACCEPTED_FINALIZED",
       entity_type: "dte_document",
       entity_id: record!.id,
       summary: "Finalización post-aceptación completada"
     }));
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DONATION_INTENT_COMPLETED",
       entity_type: "donation_intent",
       entity_id: "di_unit_1"
     }));
 
     // MH acceptance is what completes the application intent.
-    expect(db.donationIntents.find((row) => row.id === "di_unit_1")).toMatchObject({
+    expect(storedRow(db, "donation_intents", "di_unit_1")).toMatchObject({
       status: "COMPLETED",
       document_id: record!.id
     });
@@ -302,7 +279,7 @@ describe("IssuancePipeline.processWompiEvent acceptance", () => {
   // it, so a correlated intent now arrives with direccion_complemento NULL and the
   // street address rides in on the webhook instead.
   it("takes the receptor complemento from the Wompi webhook when the intent carries none", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db, { direccion_complemento: null });
     const eventId = seedEvent(db, unitWebhook({
       cliente: { ...(unitWebhook().cliente as Record<string, unknown>), Direccion: "Av. Wompi 456, San Salvador" }
@@ -323,7 +300,7 @@ describe("IssuancePipeline.processWompiEvent acceptance", () => {
   });
 
   it("falls back to the not-provided constant when neither the intent nor Wompi has an address", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db, { direccion_complemento: null });
     const eventId = seedEvent(db, unitWebhook());
     const runtime = await pipelineRuntime(db, []);
@@ -340,7 +317,7 @@ describe("IssuancePipeline.processWompiEvent acceptance", () => {
   // interpolates the complemento straight into a string. A null reaching that line would
   // print the literal "Estados Unidos: null" onto a legally-binding fiscal document.
   it("never prints a null address into the foreign-donor apéndice", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db, {
       direccion_departamento: "00",
       direccion_municipio: "00",
@@ -367,7 +344,7 @@ describe("IssuancePipeline.processWompiEvent acceptance", () => {
   });
 
   it("returns the terminal document on queue redelivery without a second MH dispatch or email", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db);
     const eventId = seedEvent(db, unitWebhook());
     const sent: SentEmail[] = [];
@@ -387,14 +364,14 @@ describe("IssuancePipeline.processWompiEvent acceptance", () => {
     // The terminal short-circuit stops before signing/transmitting again.
     expect(mhRecepcionCalls(fetchMock)).toBe(1);
     expect(sent).toHaveLength(1);
-    expect(db.audits.filter((audit) => audit.action === "DTE_ACCEPTED")).toHaveLength(1);
-    expect(db.audits.filter((audit) => audit.action === "EMAIL_SENT")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "DTE_ACCEPTED")).toHaveLength(1);
+    expect(storedRows(db, "audit_logs").filter((audit) => audit.action === "EMAIL_SENT")).toHaveLength(1);
   });
 });
 
 describe("IssuancePipeline.processWompiEvent rejection", () => {
   it("records REJECTED with the exact MH observations and sends no receipt", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db);
     const eventId = seedEvent(db, unitWebhook());
     const sent: SentEmail[] = [];
@@ -421,7 +398,7 @@ describe("IssuancePipeline.processWompiEvent rejection", () => {
       "El receptor no coincide",
       "Regla 999"
     ]);
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DTE_REJECTED",
       entity_type: "dte_document",
       entity_id: record!.id,
@@ -429,21 +406,26 @@ describe("IssuancePipeline.processWompiEvent rejection", () => {
     }));
     // A rejection never emails the donor nor completes the intent.
     expect(sent).toHaveLength(0);
-    expect(db.emailDeliveries).toHaveLength(0);
-    expect(db.donationIntents.find((row) => row.id === "di_unit_1")?.status).toBe("LINK_CREATED");
-    expect(db.audits).not.toContainEqual(expect.objectContaining({ action: "DONATION_INTENT_COMPLETED" }));
-    expect(db.audits).not.toContainEqual(expect.objectContaining({ action: "DTE_ACCEPTED" }));
+    expect(storedRows(db, "email_deliveries")).toHaveLength(0);
+    expect(storedRow(db, "donation_intents", "di_unit_1").status).toBe("LINK_CREATED");
+    expect(storedRows(db, "audit_logs")).not.toContainEqual(expect.objectContaining({ action: "DONATION_INTENT_COMPLETED" }));
+    expect(storedRows(db, "audit_logs")).not.toContainEqual(expect.objectContaining({ action: "DTE_ACCEPTED" }));
   });
 
   it("keeps cached-token echoes out of returned, document, audit, and log rejection evidence", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db);
     const eventId = seedEvent(db, unitWebhook());
     const sent: SentEmail[] = [];
     const runtime = await pipelineRuntime(db, sent);
     runtime.MH_USER_TEST = PIPELINE_MH_SECRET_USER;
     runtime.MH_PASSWORD_TEST = PIPELINE_MH_SECRET_PASSWORD;
-    const cacheStatement = installCachedMhToken(db, PIPELINE_MH_OWS_SECRET_TOKEN);
+    const cachedToken = insertRow(db, "mh_tokens", {
+      environment: "00",
+      token: PIPELINE_MH_OWS_SECRET_TOKEN,
+      token_type: "Bearer",
+      expires_at: "2099-01-01T00:00:00.000Z"
+    });
     let sentAuthorization: string | null = null;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -489,7 +471,7 @@ describe("IssuancePipeline.processWompiEvent rejection", () => {
       mh_estado: "RECHAZADO",
       sello_recibido: null
     });
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DTE_REJECTED",
       summary: "DTE-15-M001P004-000000000000001 RECHAZADO"
     }));
@@ -497,18 +479,18 @@ describe("IssuancePipeline.processWompiEvent rejection", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe("https://apitest.dtes.mh.gob.sv/fesv/recepciondte");
     expect(sentAuthorization).toBe(PIPELINE_MH_SECRET_TOKEN);
-    expect(cacheStatement.first).toHaveBeenCalledTimes(1);
-    expect(cacheStatement.run).not.toHaveBeenCalled();
+    // The cached token was used as it stands: no sign-in, no new row.
+    expect(storedRows(db, "mh_tokens")).toEqual([expect.objectContaining(cachedToken)]);
     expectNoPipelineMhSecrets(JSON.stringify({
       returned: record,
-      documents: db.documents,
-      rejectionAudits: db.audits.filter((audit) => audit.action === "DTE_REJECTED"),
+      documents: storedRows(db, "dte_documents"),
+      rejectionAudits: storedRows(db, "audit_logs").filter((audit) => audit.action === "DTE_REJECTED"),
       logs: capturedLogs
     }));
   });
 
   it("keeps all-numeric MH credential echoes out of durable rejection evidence", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db);
     const eventId = seedEvent(db, unitWebhook());
     const runtime = await pipelineRuntime(db, []);
@@ -560,20 +542,20 @@ describe("IssuancePipeline.processWompiEvent rejection", () => {
       "17",
       "false"
     ]);
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DTE_REJECTED",
       summary: "DTE-15-M001P004-000000000000001 RECHAZADO"
     }));
     expectNoPipelineMhSecrets(JSON.stringify({
       returned: record,
-      documents: db.documents,
-      rejectionAudits: db.audits.filter((audit) => audit.action === "DTE_REJECTED"),
+      documents: storedRows(db, "dte_documents"),
+      rejectionAudits: storedRows(db, "audit_logs").filter((audit) => audit.action === "DTE_REJECTED"),
       logs: capturedLogs
     }));
   });
 
   it("retains the fiscal claim and bounds durable evidence for an indeterminate MH estado", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db);
     const eventId = seedEvent(db, unitWebhook());
     const sent: SentEmail[] = [];
@@ -611,16 +593,16 @@ describe("IssuancePipeline.processWompiEvent rejection", () => {
     expect((error as Error).message).toBe(
       "Ministerio de Hacienda devolvió un resultado no definitivo: ESTADO_NO_RECONOCIDO"
     );
-    expect(db.documents[0]).toMatchObject({
+    expect(storedRows(db, "dte_documents")[0]).toMatchObject({
       status: "SIGNED",
       fiscal_operation_claim_id: expect.stringMatching(/^fiscal_/),
       transmission_deferred_at: null
     });
-    expect(db.audits).not.toContainEqual(expect.objectContaining({ action: "DTE_REJECTED" }));
+    expect(storedRows(db, "audit_logs")).not.toContainEqual(expect.objectContaining({ action: "DTE_REJECTED" }));
     expectNoPipelineMhSecrets(JSON.stringify({
       error: { name: (error as Error).name, message: (error as Error).message, stack: (error as Error).stack },
-      documents: db.documents,
-      audits: db.audits,
+      documents: storedRows(db, "dte_documents"),
+      audits: storedRows(db, "audit_logs"),
       logs: capturedLogs
     }));
   });
@@ -631,7 +613,7 @@ describe("IssuancePipeline deferred transmission", () => {
     "Falló la autenticación con el Ministerio de Hacienda (HTTP 503)";
 
   it("defers to SIGNED + transmission_deferred_at and sends the transitorio receipt", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db);
     const eventId = seedEvent(db, unitWebhook());
     const sent: SentEmail[] = [];
@@ -650,7 +632,7 @@ describe("IssuancePipeline deferred transmission", () => {
     expect(record?.transmission_deferred_at).toEqual(expect.any(String));
     expect(record?.signed_jws).toEqual(expect.any(String));
     expect(JSON.parse(String(record!.mh_observaciones_json))).toEqual([AUTH_OUTAGE_REASON]);
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DTE_TRANSMISSION_DEFERRED",
       entity_type: "dte_document",
       entity_id: record!.id,
@@ -659,7 +641,7 @@ describe("IssuancePipeline deferred transmission", () => {
     // The donor immediately receives the TRANSITORIO receipt...
     expect(sent).toHaveLength(1);
     expect(sent[0].subject).toContain("(en trámite)");
-    expect(db.emailDeliveries).toEqual([
+    expect(storedRows(db, "email_deliveries")).toEqual([
       expect.objectContaining({
         document_id: record!.id,
         status: "SENT",
@@ -668,11 +650,11 @@ describe("IssuancePipeline deferred transmission", () => {
       })
     ]);
     // ...but the intent completes only on real MH acceptance.
-    expect(db.donationIntents.find((row) => row.id === "di_unit_1")?.status).toBe("LINK_CREATED");
+    expect(storedRow(db, "donation_intents", "di_unit_1").status).toBe("LINK_CREATED");
   });
 
   it("processDteDocument retries the deferred CDE to ACCEPTED with the definitive receipt", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedIntent(db);
     const eventId = seedEvent(db, unitWebhook());
     const sent: SentEmail[] = [];
@@ -695,7 +677,7 @@ describe("IssuancePipeline deferred transmission", () => {
     expect(record.post_accept_finalized_at).toEqual(expect.any(String));
     // The deferral marker is preserved as historical evidence.
     expect(record.transmission_deferred_at).toEqual(expect.any(String));
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DTE_ACCEPTED",
       entity_type: "dte_document",
       entity_id: deferred!.id,
@@ -704,34 +686,34 @@ describe("IssuancePipeline deferred transmission", () => {
     // Transitorio first, definitive second — two distinct evidence types.
     expect(sent).toHaveLength(2);
     expect(sent[1].subject).not.toContain("(en trámite)");
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
       document_id: deferred!.id,
       status: "SENT",
       email_type: "dteReceiptTransitorio",
       document_status_at_send: "SIGNED"
     }));
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
       document_id: deferred!.id,
       status: "SENT",
       email_type: "dteReceipt",
       document_status_at_send: "ACCEPTED"
     }));
     // Real acceptance completes the correlated intent.
-    expect(db.donationIntents.find((row) => row.id === "di_unit_1")).toMatchObject({
+    expect(storedRow(db, "donation_intents", "di_unit_1")).toMatchObject({
       status: "COMPLETED",
       document_id: deferred!.id
     });
   });
 
   it("does not resend the transitorio when a redelivery re-defers a document with SENT evidence", async () => {
-    const db = new InMemoryD1();
-    db.documents.push({
+    const db = migratedDatabase();
+    insertRow(db, "dte_documents", {
       ...advancedFailingDocument("doc_redefer"),
       status: "SIGNED",
       transmission_deferred_at: "2026-06-26T01:49:00.000Z",
       signed_jws: "already-signed-jws"
     });
-    db.emailDeliveries.push({
+    insertRow(db, "email_deliveries", {
       id: "email_prev",
       document_id: "doc_redefer",
       to_email: "legacy-contact-2@example.com",
@@ -755,7 +737,7 @@ describe("IssuancePipeline deferred transmission", () => {
     expect(record.status).toBe("SIGNED");
     expect(record.transmission_deferred_at).toEqual(expect.any(String));
     expect(sent).toHaveLength(0);
-    expect(db.emailDeliveries.filter((row) => row.document_id === "doc_redefer")).toHaveLength(1);
+    expect(storedRows(db, "email_deliveries").filter((row) => row.document_id === "doc_redefer")).toHaveLength(1);
   });
 });
 
@@ -771,21 +753,21 @@ describe("IssuancePipeline receipt email claim behavior", () => {
   }
 
   it("claims the delivery row and post-accept dispatch marker before the provider is called", async () => {
-    const db = new InMemoryD1();
-    db.documents.push(acceptedAdvancedDocument());
+    const db = migratedDatabase();
+    insertDocument(db, acceptedAdvancedDocument());
     const sent: SentEmail[] = [];
     const observedAtDispatch: Array<Record<string, unknown>> = [];
     const send = vi.fn(async (message: unknown) => {
-      const row = db.emailDeliveries.find((delivery) => delivery.document_id === "doc_1");
+      const row = storedRows(db, "email_deliveries").find((delivery) => delivery.document_id === "doc_1");
       observedAtDispatch.push({
         deliveryStatus: row?.status,
         providerDispatchStarted: row?.provider_dispatch_started_at != null,
-        postAcceptDispatchStarted: db.documents[0].post_accept_email_dispatch_started_at != null
+        postAcceptDispatchStarted: storedRow(db, "dte_documents", "doc_1").post_accept_email_dispatch_started_at != null
       });
       sent.push(message as SentEmail);
       return { messageId: "receipt-claim-1" };
     });
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "comprobantes@example.org",
       EMAIL: { send } as SendEmail
@@ -800,7 +782,7 @@ describe("IssuancePipeline receipt email claim behavior", () => {
       providerDispatchStarted: true,
       postAcceptDispatchStarted: true
     }]);
-    const delivery = db.emailDeliveries.find((row) => row.document_id === "doc_1");
+    const delivery = storedRows(db, "email_deliveries").find((row) => row.document_id === "doc_1");
     expect(delivery).toMatchObject({
       status: "SENT",
       email_type: "dteReceipt",
@@ -813,22 +795,22 @@ describe("IssuancePipeline receipt email claim behavior", () => {
     });
     // The provider send carried the claimed idempotency identity.
     expect(sent[0].headers).toEqual({ "X-Idempotency-Key": delivery?.idempotency_key });
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "EMAIL_SENT",
       entity_type: "dte_document",
       entity_id: "doc_1",
       summary: "Comprobante enviado al correo registrado."
     }));
-    expect(db.documents[0].post_accept_finalized_at).toEqual(expect.any(String));
+    expect(storedRow(db, "dte_documents", "doc_1").post_accept_finalized_at).toEqual(expect.any(String));
   });
 
   it("finalizes the claim FAILED with UNKNOWN outcome when the provider throws after dispatch", async () => {
-    const db = new InMemoryD1();
-    db.documents.push(acceptedAdvancedDocument());
+    const db = migratedDatabase();
+    insertDocument(db, acceptedAdvancedDocument());
     const send = vi.fn(async () => {
       throw new Error("proveedor caído");
     });
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "comprobantes@example.org",
       EMAIL: { send } as SendEmail
@@ -839,7 +821,7 @@ describe("IssuancePipeline receipt email claim behavior", () => {
     // An email failure never blocks post-accept finalization of the fiscal document.
     expect(result).toEqual({ finalized: 1, failed: 0 });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(db.emailDeliveries).toEqual([
+    expect(storedRows(db, "email_deliveries")).toEqual([
       expect.objectContaining({
         document_id: "doc_1",
         status: "FAILED",
@@ -851,20 +833,20 @@ describe("IssuancePipeline receipt email claim behavior", () => {
         provider_dispatch_started_at: expect.any(String)
       })
     ]);
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "EMAIL_FAILED",
       entity_type: "dte_document",
       entity_id: "doc_1",
       summary: "No se pudo confirmar el resultado del envío con el proveedor."
     }));
-    expect(db.audits).not.toContainEqual(expect.objectContaining({ action: "EMAIL_SENT" }));
-    expect(db.documents[0].post_accept_finalized_at).toEqual(expect.any(String));
+    expect(storedRows(db, "audit_logs")).not.toContainEqual(expect.objectContaining({ action: "EMAIL_SENT" }));
+    expect(storedRow(db, "dte_documents", "doc_1").post_accept_finalized_at).toEqual(expect.any(String));
   });
 
   it("does not contact the provider again when SENT evidence already exists", async () => {
-    const db = new InMemoryD1();
-    db.documents.push(acceptedAdvancedDocument());
-    db.emailDeliveries.push({
+    const db = migratedDatabase();
+    insertDocument(db, acceptedAdvancedDocument());
+    insertRow(db, "email_deliveries", {
       id: "email_prev_sent",
       document_id: "doc_1",
       to_email: "legacy-contact-2@example.com",
@@ -880,7 +862,7 @@ describe("IssuancePipeline receipt email claim behavior", () => {
       provider_delivery_id: null
     });
     const send = vi.fn(async () => ({ messageId: "must-not-send" }));
-    const runtime = env(db, {
+    const runtime = env(sqliteD1(db), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "comprobantes@example.org",
       EMAIL: { send } as SendEmail
@@ -890,9 +872,9 @@ describe("IssuancePipeline receipt email claim behavior", () => {
 
     expect(result).toEqual({ finalized: 1, failed: 0 });
     expect(send).not.toHaveBeenCalled();
-    expect(db.emailDeliveries).toHaveLength(1);
-    expect(db.documents[0].post_accept_finalized_at).toEqual(expect.any(String));
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toHaveLength(1);
+    expect(storedRow(db, "dte_documents", "doc_1").post_accept_finalized_at).toEqual(expect.any(String));
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "ADVANCED_CDE_ACCEPTED",
       entity_type: "dte_document",
       entity_id: "doc_1"
@@ -901,10 +883,6 @@ describe("IssuancePipeline receipt email claim behavior", () => {
 });
 
 describe("IssuancePipeline.processFiscalCorrection happy path", () => {
-  // The InMemoryD1 harness has no fiscal_corrections table, so the correction
-  // lifecycle rows are stubbed at the Repository boundary (mirroring
-  // workerFetch.fiscal-correction.test.ts) while documents, Wompi events,
-  // reservations, emails, and audits run through the real in-memory storage.
   function correctionReceptor(): FiscalReceptorCorrection {
     return {
       tipoDocumento: "13",
@@ -958,7 +936,7 @@ describe("IssuancePipeline.processFiscalCorrection happy path", () => {
   }
 
   it("issues the corrected Wompi CDE to ACCEPTED and finalizes the correction with document evidence", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     // Legacy webhook (no di_ intent binding) whose original donor DUI was invalid.
     const payload = unitWebhook({
       IdTransaccion: "wompi_corr_tx_1",
@@ -973,7 +951,7 @@ describe("IssuancePipeline.processFiscalCorrection happy path", () => {
         CodigoPais: "SV"
       }
     });
-    db.wompiEvents.push(wompiEventForReservation({
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: "wompi_corr_evt",
       transaction_id: "wompi_corr_tx_1",
       amount_cents: 2500,
@@ -984,56 +962,7 @@ describe("IssuancePipeline.processFiscalCorrection happy path", () => {
       issuance_error_code: "WOMPI_INVALID_DONOR_DUI",
       issuance_error_message: "Los datos del donante contienen un DUI inválido."
     }));
-    const correction = correctionRecord();
-    const reconciledStatuses: string[] = [];
-    const dispatchMarks: Array<Record<string, unknown>> = [];
-    const finalizations: Array<Record<string, unknown>> = [];
-    vi.spyOn(Repository.prototype, "getFiscalCorrection").mockImplementation(async (id) =>
-      id === correction.id ? correction : null
-    );
-    vi.spyOn(Repository.prototype, "claimFiscalCorrectionProcessing").mockImplementation(async (input) => {
-      if (
-        input.id !== correction.id
-        || input.processingClaimId !== correction.processing_claim_id
-        || input.issuanceAttemptId !== correction.issuance_attempt_id
-        || correction.status !== "QUEUED"
-      ) {
-        return "busy";
-      }
-      correction.status = "PROCESSING";
-      correction.processing_started_at = new Date().toISOString();
-      return "claimed";
-    });
-    vi.spyOn(Repository.prototype, "reconcileFiscalCorrectionAudits").mockImplementation(async (candidate) => {
-      reconciledStatuses.push(candidate.status);
-    });
-    vi.spyOn(Repository.prototype, "markFiscalCorrectionMhDispatchStarted").mockImplementation(async (input) => {
-      dispatchMarks.push(input as unknown as Record<string, unknown>);
-      if (
-        input.correctionId !== correction.id
-        || input.processingClaimId !== correction.processing_claim_id
-        || correction.status !== "PROCESSING"
-      ) {
-        return false;
-      }
-      correction.mh_dispatch_started_at = new Date().toISOString();
-      return true;
-    });
-    vi.spyOn(Repository.prototype, "finalizeFiscalCorrection").mockImplementation(async (id, processingClaimId, outcome) => {
-      finalizations.push({ id, processingClaimId, outcome });
-      if (
-        id !== correction.id
-        || processingClaimId !== correction.processing_claim_id
-        || correction.status !== "PROCESSING"
-      ) {
-        return false;
-      }
-      correction.status = outcome.status;
-      correction.failure_code = outcome.failureCode ?? null;
-      correction.failure_message = outcome.failureMessage ?? null;
-      correction.completed_at = new Date().toISOString();
-      return true;
-    });
+    insertRow(db, "fiscal_corrections", correctionRecord());
     const sent: SentEmail[] = [];
     const runtime = await pipelineRuntime(db, sent);
     stubMhFetch(() => jsonResponse({ estado: "PROCESADO", selloRecibido: "SELLO-CORRECCION", observaciones: [] }));
@@ -1045,7 +974,7 @@ describe("IssuancePipeline.processFiscalCorrection happy path", () => {
 
     expect(result.status).toBe("ACCEPTED");
     expect(result.failure_code).toBeNull();
-    const document = db.documents[0];
+    const [document] = storedRows<DteDocumentRecord>(db, "dte_documents");
     expect(document).toMatchObject({
       wompi_event_id: "wompi_corr_evt",
       status: "ACCEPTED",
@@ -1060,43 +989,36 @@ describe("IssuancePipeline.processFiscalCorrection happy path", () => {
       numDocumento: "100000027",
       nombre: "Ana Donante"
     });
-    // The MH dispatch boundary was marked with the exact document claim evidence.
-    expect(dispatchMarks).toEqual([{
-      correctionId: "fc_1",
-      processingClaimId: "processing_corr_1",
-      documentId: document.id,
-      documentClaimId: "fiscal_correction_fc_1",
-      signedJws: document.signed_jws
-    }]);
-    // The correction was finalized once, with the accepted document as evidence.
-    expect(finalizations).toEqual([{
-      id: "fc_1",
-      processingClaimId: "processing_corr_1",
-      outcome: {
-        status: "ACCEPTED",
-        document: {
-          documentId: document.id,
-          documentClaimId: "fiscal_correction_fc_1",
-          signedJws: document.signed_jws
-        }
-      }
-    }]);
-    expect(reconciledStatuses).toEqual(["PROCESSING", "ACCEPTED"]);
+    // The correction closed once, after its dispatch was marked.
+    expect(storedRow(db, "fiscal_corrections", "fc_1")).toMatchObject({
+      status: "ACCEPTED",
+      failure_code: null,
+      mh_dispatch_started_at: expect.any(String),
+      completed_at: expect.any(String)
+    });
+    const correctionActions = storedRows(db, "audit_logs")
+      .filter((audit) => audit.entity_id === "fc_1")
+      .map((audit) => audit.action);
+    expect(correctionActions).toEqual([
+      "FISCAL_CORRECTION_QUEUED",
+      "FISCAL_CORRECTION_STARTED",
+      "FISCAL_CORRECTION_ACCEPTED"
+    ]);
     // The corrected event retired into the normal created-document lifecycle.
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRow(db, "wompi_events", "wompi_corr_evt")).toMatchObject({
       created_document_id: document.id,
       issuance_status: "DOCUMENT_CREATED"
     });
     // The donor received the definitive receipt for the corrected CDE.
     expect(sent).toHaveLength(1);
     expect(sent[0].to).toBe("ana@example.org");
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "email_deliveries")).toContainEqual(expect.objectContaining({
       document_id: document.id,
       status: "SENT",
       email_type: "dteReceipt",
       document_status_at_send: "ACCEPTED"
     }));
-    expect(db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "DTE_ACCEPTED",
       entity_type: "dte_document",
       entity_id: document.id

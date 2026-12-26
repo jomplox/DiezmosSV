@@ -1,5 +1,6 @@
-export const EL_SALVADOR_TIME_ZONE = "America/El_Salvador";
-const EL_SALVADOR_UTC_OFFSET_HOURS = 6;
+import { EL_SALVADOR_TIME_ZONE, elSalvadorDayWindow } from "./elSalvadorCalendar";
+
+export { EL_SALVADOR_TIME_ZONE };
 
 interface LocalDateParts {
   year: number;
@@ -72,8 +73,11 @@ export function elSalvadorDateOnly(iso: string): string {
   return `${value("year")}-${value("month")}-${value("day")}`;
 }
 
+// 23:59:59 local: one second before the day's window closes.
 function endOfElSalvadorDayIso(date: LocalDateParts): string {
-  return new Date(Date.UTC(date.year, date.month - 1, date.day, 23 + EL_SALVADOR_UTC_OFFSET_HOURS, 59, 59)).toISOString();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const { endIso } = elSalvadorDayWindow(`${date.year}-${pad(date.month)}-${pad(date.day)}`);
+  return new Date(Date.parse(endIso) - 1000).toISOString();
 }
 
 function localDateParts(input: Date): LocalDateParts {

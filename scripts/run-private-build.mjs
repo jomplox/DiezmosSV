@@ -8,7 +8,9 @@ import { assertReleaseProvenance } from "./assert-release-provenance.mjs";
 const PUBLIC_VITE_VARIABLES = [
   ["VITE_GIVEBUTTER_CAMPAIGN", (config) => config.campaign],
   ["VITE_GIVEBUTTER_TITHE_FUND_ID", (config) => config.givebutterFunds?.tithe],
-  ["VITE_GIVEBUTTER_OFFERING_FUND_ID", (config) => config.givebutterFunds?.offering]
+  ["VITE_GIVEBUTTER_OFFERING_FUND_ID", (config) => config.givebutterFunds?.offering],
+  ["VITE_GIVEBUTTER_ABOUT_URL", (config) => config.givebutterAboutUrl],
+  ["VITE_GOOGLE_ADS_DONATION_SEND_TO", (config) => config.googleAdsDonationSendTo]
 ];
 
 export async function runPrivateBuild({
@@ -20,10 +22,16 @@ export async function runPrivateBuild({
   assertProvenanceImpl = assertReleaseProvenance
 } = {}) {
   // Validate the owner-only target, campaign, origin, and donor-logo contract
-  // before Vite starts. Only validated public Givebutter routing values enter
-  // the client build; Stripe credentials remain runtime-only.
+  // before Vite starts. Only validated public Givebutter routing values and the
+  // optional Google Ads conversion target enter the client build; Stripe
+  // credentials remain runtime-only.
   const config = loadPrivateDeployConfig({ target, env, repositoryRoot });
   assertProvenanceImpl({ target, env, repositoryRoot, selectedConfig: config });
+  if (!config.givebutterAboutUrl) {
+    process.stderr.write(
+      `VITE_GIVEBUTTER_ABOUT_URL is not set in the private ${target} deploy config: the campaign link will not be shown.\n`
+    );
+  }
   const buildEnv = createBuildEnvironment(env, config);
   const invocation = buildInvocation(platform, buildEnv);
 

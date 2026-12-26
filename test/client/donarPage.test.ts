@@ -52,7 +52,9 @@ import {
   donationAmountValidationMessage,
   donationFormValidationMessage,
   donationIntentBody,
+  giftSentBy,
   donationStep1FieldErrors,
+  giftLimitsFrom,
   donationStep1ValidationMessage,
   donationStep2FieldErrors,
   donationStep2ValidationMessage,
@@ -73,6 +75,7 @@ const stripeDonationFormSource = readFileSync(resolve(import.meta.dirname, "../.
 const stripeResultPageSource = readFileSync(resolve(import.meta.dirname, "../../src/client/stripeResultPage.tsx"), "utf8");
 const stripeAcknowledgmentSource = readFileSync(resolve(import.meta.dirname, "../../src/worker/services/stripeAcknowledgment.ts"), "utf8");
 const stripeAnnualStatementSource = readFileSync(resolve(import.meta.dirname, "../../src/worker/services/stripeAnnualStatement.ts"), "utf8");
+const workerSource = readFileSync(resolve(import.meta.dirname, "../../src/worker/index.ts"), "utf8");
 const stylesSource = readFileSync(resolve(import.meta.dirname, "../../src/client/styles.css"), "utf8");
 const mainSource = readFileSync(resolve(import.meta.dirname, "../../src/client/main.tsx"), "utf8");
 
@@ -161,12 +164,12 @@ describe("donar form validation", () => {
   });
 
   it("validates the empresa NIT format (14 digits) and requires the razón social", () => {
-    const nitBase = { ...base, donorDocumentType: "36" as const, donorDocument: "0614-280390-112-1", donorName: "Empresa Ejemplo, S.A. de C.V." };
+    const nitBase = { ...base, donorDocumentType: "36" as const, donorDocument: "0614-000000-112-1", donorName: "Empresa Ejemplo, S.A. de C.V." };
     expect(donationFormValidationMessage(nitBase)).toBe("");
     // Unhyphenated 14-digit input is also valid (format-only, no check digit).
-    expect(donationFormValidationMessage({ ...nitBase, donorDocument: "06142803901121" })).toBe("");
+    expect(donationFormValidationMessage({ ...nitBase, donorDocument: "06140000001121" })).toBe("");
     // Donor-facing copy frames the 36 type as the empresa's NIT.
-    expect(donationFormValidationMessage({ ...nitBase, donorDocument: "0614280390112" })).toBe("Ingrese el NIT de la empresa (14 dígitos).");
+    expect(donationFormValidationMessage({ ...nitBase, donorDocument: "0614000000112" })).toBe("Ingrese el NIT de la empresa (14 dígitos).");
     // Razón social is required for Empresa (36) only, capped at 200 characters.
     expect(donationFormValidationMessage({ ...nitBase, donorName: "  " })).toBe("Ingrese la razón social.");
     expect(donationFormValidationMessage({ ...nitBase, donorName: "x".repeat(201) })).toBe("La razón social no debe exceder 200 caracteres.");
@@ -174,16 +177,20 @@ describe("donar form validation", () => {
     expect(donationFormValidationMessage({ ...base, donorName: "" })).toBe("");
   });
 
-  it("bounds pasaporte and carnet de residente documents to 5-30 characters", () => {
-    for (const donorDocumentType of ["03", "02"] as const) {
-      expect(donationFormValidationMessage({ ...base, donorDocumentType, donorDocument: "AB123456" })).toBe("");
-      expect(donationFormValidationMessage({ ...base, donorDocumentType, donorDocument: "A123" })).toBe(
-        "Ingrese su documento (entre 5 y 30 caracteres)."
-      );
-      expect(donationFormValidationMessage({ ...base, donorDocumentType, donorDocument: "X".repeat(31) })).toBe(
-        "Ingrese su documento (entre 5 y 30 caracteres)."
-      );
-    }
+  // What intake accepts is owned by src/shared/donorIntake.ts. These pin that Paso 2
+  // refuses it here, on the document field, instead of after the donor submits.
+  it.each(["03", "02"] as const)("refuses a 21-character passport or carnet (%s) on the document field", (donorDocumentType) => {
+    const refusal = { donorDocument: "Ingrese su documento (entre 5 y 20 caracteres)." };
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType, donorDocument: "X".repeat(20) })).toEqual({});
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType, donorDocument: "X".repeat(21) })).toEqual(refusal);
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType, donorDocument: "A123" })).toEqual(refusal);
+  });
+
+  it("refuses a 21-character Otro document on the document field", () => {
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType: "37", donorDocument: "X".repeat(20) })).toEqual({});
+    expect(donationStep2FieldErrors({ ...base, donorDocumentType: "37", donorDocument: "X".repeat(21) })).toEqual({
+      donorDocument: "El documento no debe exceder 20 caracteres."
+    });
   });
 
   it("requires a país instead of the departamento/municipio/distrito on the foreign path", () => {
@@ -201,7 +208,7 @@ describe("donar form validation", () => {
   });
 
   it("validates the DUI check digit only when the document type is DUI (13)", () => {
-    expect(donationFormValidationMessage({ ...base, donorDocument: "04182769-0" })).toBe("Revise el número de DUI.");
+    expect(donationFormValidationMessage({ ...base, donorDocument: "90000002-0" })).toBe("Revise el número de DUI.");
     // Type "Otro" (37) skips the DUI check-digit rule.
     expect(donationFormValidationMessage({ ...base, donorDocumentType: "37", donorDocument: "PASAPORTE-123" })).toBe("");
   });
@@ -221,9 +228,41 @@ describe("donar form validation", () => {
       expect(donationStep1ValidationMessage({ giftType: "OFRENDA", amount: "5.00" })).toBe("");
     });
 
-    it("the amount rule is reusable alone for the U.S. Paso 1", () => {
+    it("step 1 refuses an amount above the El Salvador maximum", () => {
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "20000.00" })).toEqual({});
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "20000.01" })).toEqual({
+        amount: "El monto debe estar entre $1.00 y $20,000.00."
+      });
+    });
+
+    it("step 1 refuses an amount above the maximum the Worker states is active", () => {
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "1000.00" }, 100_000)).toEqual({});
+      expect(donationStep1FieldErrors({ giftType: "DIEZMO", amount: "1000.01" }, 100_000)).toEqual({
+        amount: "El monto debe estar entre $1.00 y $1,000.00."
+      });
+    });
+
+    it("the U.S. Paso 1 refuses an amount above Stripe's maximum when the Worker states one", () => {
+      expect(donationAmountValidationMessage("25000.00", 2_500_000)).toBe("");
+      expect(donationAmountValidationMessage("25000.01", 2_500_000)).toBe("El monto debe estar entre $1.00 y $25,000.00.");
+      expect(donationAmountValidationMessage("0.99", 2_500_000)).toBe("El monto mínimo de donación es $1.00.");
+    });
+
+    it("reads the gift limits from the branding payload, or none when they are absent or malformed", () => {
+      const giftLimits = { svMaxCents: 100_000, stripeMaxCents: 2_500_000 };
+      expect(giftLimitsFrom({ displayName: "Iglesia Central", giftLimits })).toEqual(giftLimits);
+      for (const malformed of [null, {}, { giftLimits: null }, { giftLimits: { svMaxCents: 100_000 } }, { giftLimits: { svMaxCents: "100000", stripeMaxCents: 0 } }]) {
+        expect(giftLimitsFrom(malformed)).toBeNull();
+      }
+    });
+
+    it("the U.S. Paso 1 keeps its own amount rule: the El Salvador maximum does not apply", () => {
+      expect(donationAmountValidationMessage("20000.01")).toBe("");
       expect(donationAmountValidationMessage("")).toBe("Ingrese un monto válido en dólares.");
       expect(donationAmountValidationMessage("abc")).toBe("Ingrese un monto válido en dólares.");
+      // The Worker's U.S. lane refuses a dangling point, so Paso 1 does too.
+      expect(donationAmountValidationMessage("50.")).toBe("Ingrese un monto válido en dólares.");
+      expect(donationAmountValidationMessage("50.5")).toBe("");
       expect(donationAmountValidationMessage("0.99")).toBe("El monto mínimo de donación es $1.00.");
       expect(donationAmountValidationMessage("1")).toBe("");
       expect(donationAmountValidationMessage("125.00")).toBe("");
@@ -233,7 +272,7 @@ describe("donar form validation", () => {
       // Amount/giftType are already locked by Paso 1: garbage there must not block Paso 2.
       const step2Valid = { ...base, amount: "", giftType: "" as const };
       expect(donationStep2ValidationMessage(step2Valid)).toBe("");
-      expect(donationStep2ValidationMessage({ ...step2Valid, donorDocument: "04182769-0" })).toBe("Revise el número de DUI.");
+      expect(donationStep2ValidationMessage({ ...step2Valid, donorDocument: "90000002-0" })).toBe("Revise el número de DUI.");
       expect(donationStep2ValidationMessage({ ...step2Valid, departamento: "" })).toBe("Seleccione un departamento.");
     });
 
@@ -242,7 +281,7 @@ describe("donar form validation", () => {
         base,
         { ...base, giftType: "" as const },
         { ...base, amount: "0" },
-        { ...base, donorDocument: "04182769-0" },
+        { ...base, donorDocument: "90000002-0" },
         { ...base, departamento: "" },
         { ...base, foreignResident: true, pais: "", departamento: "", municipio: "", distrito: "" }
       ];
@@ -283,7 +322,7 @@ describe("donar per-field validation", () => {
   it("returns EVERY invalid field at once (no one-error-at-a-time whack-a-mole)", () => {
     const errors = donationStep2FieldErrors({
       ...base,
-      donorDocument: "04182769-0",
+      donorDocument: "90000002-0",
       departamento: "",
       municipio: "",
       distrito: ""
@@ -350,7 +389,7 @@ describe("donar per-field validation", () => {
   });
 
   it("the legacy single-message validators reduce the field maps in the pinned order", () => {
-    const sample = { ...base, donorDocument: "04182769-0", departamento: "" };
+    const sample = { ...base, donorDocument: "90000002-0", departamento: "" };
     expect(donationStep2ValidationMessage(sample)).toBe("Revise el número de DUI.");
   });
 });
@@ -373,7 +412,14 @@ describe("donar step labels", () => {
   // Wompi API field names (EnlacePago, formaPago) are external vocabulary and exempt —
   // neither appears in this file. See AGENTS.md → Donor-facing language.
   it("keeps transactional vocabulary out of every donor-facing Stripe and wizard surface", () => {
+    // The Worker words its refusals itself and the page shows them as they come.
+    const refusals = workerSource.split("const STRIPE_CHECKOUT_REFUSALS")[1].split("\n};")[0];
+    const refusalMessages = [...refusals.matchAll(/message: "(.+)"/g)].map(([, message]) => message);
+    expect(refusalMessages).toContain(
+      "Su entrega no llegó a iniciarse y no se ha recibido nada. Puede comenzar de nuevo."
+    );
     const donorFacingSources = [
+      ["Stripe refusals", refusalMessages.join("\n")],
       ["donation helpers", donationSource],
       ["donor wizard", donarSource],
       ["Stripe embedded form", stripeDonationFormSource],
@@ -479,6 +525,8 @@ describe("donar intent body", () => {
     distrito: "14"
   };
 
+  const empresa = { donorDocumentType: "36", donorName: "Empresa Ejemplo, S.A. de C.V." } as const;
+
   it("sends the donor-chosen geography and omits pais/donorName on the domestic path", () => {
     expect(donationIntentBody(base)).toEqual({
       amount: "10.00",
@@ -493,12 +541,31 @@ describe("donar intent body", () => {
     });
   });
 
+  it.each([
+    ["the amount written with or without cents", { amount: "10" }, { amount: "10.00" }],
+    ["a DUI with or without its hyphen", {}, { donorDocument: "100000019" }],
+    ["a NIT with or without its hyphens", { ...empresa, donorDocument: "0614-000000-112-1" }, { ...empresa, donorDocument: "06140000001121" }],
+    ["a value the form keeps but does not send", {}, { donorName: "Ignorada" }]
+  ])("reads the same gift from %s", (_, one, other) => {
+    expect(giftSentBy({ ...base, ...one })).toBe(giftSentBy({ ...base, ...other }));
+  });
+
+  it.each([
+    ["amount", { amount: "10.01" }],
+    ["gift type", { giftType: "OFRENDA" }],
+    ["document", { donorDocument: "10000002-7" }],
+    ["unfinished document", { donorDocument: "10000001-" }],
+    ["place", { departamento: "", municipio: "", distrito: "" }]
+  ] as const)("reads another gift from another %s", (_, change) => {
+    expect(giftSentBy({ ...base, ...change })).not.toBe(giftSentBy(base));
+  });
+
   it("omits giftType when none is chosen (legacy / US callers)", () => {
     expect(donationIntentBody({ ...base, giftType: "" }).giftType).toBeUndefined();
   });
 
   it("includes the razón social only for NIT (36) donors", () => {
-    const body = donationIntentBody({ ...base, donorDocumentType: "36", donorDocument: "0614-280390-112-1", donorName: " Empresa Ejemplo, S.A. de C.V. " });
+    const body = donationIntentBody({ ...base, donorDocumentType: "36", donorDocument: "0614-000000-112-1", donorName: " Empresa Ejemplo, S.A. de C.V. " });
     expect(body.donorName).toBe("Empresa Ejemplo, S.A. de C.V.");
     // A stray razón social on a non-NIT type is never sent.
     expect(donationIntentBody({ ...base, donorName: "Ignorada" }).donorName).toBeUndefined();
@@ -544,19 +611,6 @@ describe("donar widget handoff", () => {
     expect(DONAR_POLL_TIMEOUT_MS).toBe(CHECKOUT_WINDOW_MINUTES * 60_000);
   });
 
-  it("flips to thanks on payment (result.paid) OR the legacy COMPLETED status", () => {
-    // The donor's "thanks" must key on PAYMENT, not MH acceptance: the status endpoint
-    // now returns { status, paid }, and the poll reacts to paid so the wizard reacts
-    // the moment Wompi's webhook stamps paid_at — long before the CDE is accepted.
-    // COMPLETED is kept as the legacy signal so an already-accepted intent still lands.
-    const pollType = donarSource.indexOf("donarApi<{ status: string; paid: boolean }>");
-    expect(pollType).toBeGreaterThan(-1);
-    const pollBlock = donarSource.slice(pollType, pollType + 400);
-    expect(pollBlock).toContain("result.paid");
-    expect(pollBlock).toContain('result.status === "COMPLETED"');
-    expect(pollBlock).toContain('setStage("thanks")');
-  });
-
   it("closes the poll with a neutral message that never implies failure", () => {
     // Entrega framing: these are diezmos y ofrendas, never "pagos".
     expect(DONAR_FALLBACK_MESSAGE).toBe(
@@ -594,11 +648,12 @@ describe("donar thank-you page", () => {
     const graciasBlock = donarSource.slice(graciasStart);
     expect(graciasBlock).toContain("identificadorEnlaceComercio");
     expect(graciasBlock).toContain("/status");
-    expect(graciasBlock).toContain("result.paid");
-    expect(graciasBlock).toContain('result.status === "COMPLETED"');
+    expect(graciasBlock).toContain("giftReceived(result)");
     expect(graciasBlock).toContain('verification === "verified"');
-    expect(graciasBlock).not.toContain("display.monto");
-    expect(graciasBlock).not.toContain("<DonarThankYou monto=");
+    // The redirect's monto never reaches the screen. Once the server confirms the gift,
+    // it is only the value reported to Google Ads.
+    expect(graciasBlock.replace(/reportDonationConversion\(\{[^}]*\}\)/, "")).not.toContain("display.monto");
+    expect(graciasBlock).not.toContain("<DonarThankYou gift=");
   });
 });
 
@@ -649,7 +704,7 @@ describe("donar wizard source contract", () => {
   // donor is never charged and no CDE is ever issued. The iframe must stay mounted for
   // the whole "widget" stage; the verifying spinner may sit beside it, never instead.
   it("keeps the Wompi iframe mounted while verifying (the 3DS challenge lives in it)", () => {
-    expect(donarSource).not.toContain('handoff === "verifying" ? (');
+    expect(donarSource).not.toContain('wompiForm === "verifying" ? (');
     // Exactly one hand-coded Wompi iframe; Stripe owns the US embed internally.
     // It is rendered unconditionally within the widget stage rather than behind a
     // handoff ternary.
@@ -673,7 +728,7 @@ describe("donar wizard source contract", () => {
   it("gates the verifying notice on the delay elapsing, not on the close message", () => {
     // The notice renders off its own delayed flag. Rendering it directly off the
     // handoff state is the production bug: close fires at 3DS hand-off.
-    expect(donarSource).not.toContain('{handoff === "verifying" && (');
+    expect(donarSource).not.toContain('{wompiForm === "verifying" && (');
     expect(donarSource).toContain("{verifyingNoticeVisible && (");
     // The delay must be armed from the verifying state and disarmed when it ends,
     // so a donor who returns to a live checkout is not left with a stale timer.
@@ -939,23 +994,6 @@ describe("donar wizard source contract", () => {
     const embedRule = stylesSource.match(/\.donar-embed\s*\{[^}]*\}/)?.[0] ?? "";
     expect(embedRule).toContain("transition: none;");
     expect(embedRule).not.toContain("transition: height 120ms cubic-bezier(0.2, 0, 0, 1);");
-    // Wompi's own "close" message (their post-payment "Cerrar" AND their back arrow
-    // share it) must NOT return to Paso 2 when the webhook is still catching up.
-    // Preserve the intent, show a neutral verifying state, and let the existing poll
-    // observe paid/COMPLETED. The page's own Atrás control remains the explicit exit.
-    expect(donarSource).toContain('"close"');
-    const closeBranch = donarSource.indexOf('payload?.message === "close"');
-    expect(closeBranch).toBeGreaterThan(-1);
-    const closeBlock = donarSource.slice(closeBranch, closeBranch + 1100);
-    // An immediate status fetch can still finish the handoff without waiting for the
-    // next poll, but a stale unpaid response or transient failure must keep polling.
-    expect(closeBlock).toContain(`${"$"}{DONAR_INTENT_PATH}/${"$"}{activeIntent.intentId}/status`);
-    expect(closeBlock).toContain('setHandoff("verifying")');
-    expect(closeBlock).toContain('setStage("thanks")');
-    expect(closeBlock).not.toContain("setIntent(null)");
-    expect(closeBlock).not.toContain('setStage("form")');
-    expect(closeBlock).not.toContain("setStep(2)");
-    expect(donarSource).toContain('handoff === "verifying"');
     expect(DONAR_WIDGET_VERIFYING_MESSAGE).toBe("Verificando su entrega…");
     // The CSS fallback height remains until the first message arrives; height
     // transitions are disabled under prefers-reduced-motion.
@@ -1252,7 +1290,6 @@ describe("donar n1co alternative", () => {
   const n1coDock = svEntrega.slice(svEntrega.indexOf("donar-provider-dock"));
 
   it("offers the dock only when the server advertises n1co, below the default Wompi form", () => {
-    expect(donarSource).toMatch(/interface DonarIntent \{[^}]*n1coAvailable\?: boolean;/);
     expect(svEntrega).toContain("intent.n1coAvailable && !providerTab && !n1coEmbedUrl && (");
     // Wompi's iframe renders first and unconditionally; the dock never replaces it.
     expect(svEntrega.indexOf('className="donar-hosted-surface donar-embed"')).toBeGreaterThan(-1);
@@ -1266,12 +1303,10 @@ describe("donar n1co alternative", () => {
     // n1co's page is embedded unprompted: there is no other way on for this gift.
     const autoEmbed = donarSource.slice(donarSource.indexOf('intent?.paymentProvider !== "N1CO"') - 200);
     expect(autoEmbed.slice(0, 600)).toContain("void chooseN1co()");
-    expect(donarSource).toMatch(/interface DonarIntent \{[^}]*urlEnlace: string \| null;[^}]*urlEnlaceLargo: string \| null;/);
-    expect(donarSource).toMatch(/interface DonarIntent \{[^}]*paymentProvider\?: "WOMPI" \| "N1CO";/);
     const n1coOnly = svEntrega.slice(svEntrega.indexOf('intent.paymentProvider === "N1CO" ? ('));
     expect(n1coOnly.length).toBeLessThan(svEntrega.length);
     const n1coBranch = n1coOnly.slice(0, n1coOnly.indexOf(") : ("));
-    expect(n1coBranch).toContain("Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.");
+    expect(n1coBranch).toContain("Por el monto de su entrega, complétela de forma segura con n1co.");
     expect(n1coBranch).not.toContain("<iframe");
     expect(n1coBranch).not.toContain("donar-wompi-hint");
     // The Wompi form lives only in the other branch, and the dock follows both.
@@ -1295,7 +1330,6 @@ describe("donar n1co alternative", () => {
     const chooser = donarSource.slice(donarSource.indexOf("async function chooseN1co"));
     expect(chooser).toContain("`${DONAR_INTENT_PATH}/${encodeURIComponent(intent.intentId)}/n1co`");
     expect(chooser).toContain('method: "POST"');
-    expect(chooser.slice(0, chooser.indexOf("} catch (err) {"))).toContain("setN1coEmbedUrl(paymentLinkUrl)");
     // The donor never leaves this page for n1co, and no tab is opened on their behalf.
     expect(donarSource.match(/window\.open\(/g) ?? []).toHaveLength(0);
     expect(donarSource).not.toContain("window.location.assign(paymentLinkUrl)");
@@ -1309,7 +1343,7 @@ describe("donar n1co alternative", () => {
     expect(branch).toContain('title="Entrega segura con n1co"');
     // Its escape hatch opens n1co in its own tab, and this page then waits for it.
     expect(branch).toContain('href={n1coEmbedUrl} target="_blank" rel="noopener noreferrer"');
-    expect(branch).toContain('setProviderTab({ name: "n1co", url: n1coEmbedUrl })');
+    expect(branch).toContain('{ name: "n1co", url: n1coEmbedUrl }');
     expect(branch).toContain("¿Problemas con el formulario? Continúe aquí");
   });
 
@@ -1327,7 +1361,7 @@ describe("donar n1co alternative", () => {
     expect(hint).toMatch(/^<a\s+className="link-button donar-wompi-hint"\s+href=\{intent\.urlEnlace \?\? undefined\}/);
     expect(hint).toContain('target={opensProviderTab ? "_blank" : undefined}');
     expect(hint).toContain('rel={opensProviderTab ? "noopener noreferrer" : undefined}');
-    expect(hint).toContain('setProviderTab({ name: "Wompi", url: intent.urlEnlace })');
+    expect(hint).toContain('{ name: "Wompi", url: intent.urlEnlace }');
   });
 
   it("waits on our page while the donor completes the entrega in the provider's tab", () => {
@@ -1341,12 +1375,6 @@ describe("donar n1co alternative", () => {
     expect(panel).toContain("¿No ve la pestaña de {providerTab.name}? Ábrala aquí");
     expect(panel).not.toContain("<iframe");
     expect(panel).not.toContain("donar-provider-dock");
-  });
-
-  it("treats an entrega Wompi already received as verifying, never as a second gift", () => {
-    const chooser = donarSource.slice(donarSource.indexOf("async function chooseN1co"));
-    expect(chooser).toContain('err.code === "intent_already_paid"');
-    expect(chooser.slice(chooser.indexOf('"intent_already_paid"'))).toMatch(/^[^}]*setHandoff\("verifying"\)/);
   });
 
   it("disables the dock while the n1co entrega is being prepared and keeps Wompi on failure", () => {

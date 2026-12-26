@@ -33,8 +33,8 @@ import { pdfSafeText } from "./pdf";
 import { logWorkerError } from "./observability";
 import { resolveStripeConfiguration } from "./stripeDonations";
 import {
-  STRIPE_ANNUAL_FMCE_LOGO_BYTES,
-  STRIPE_ANNUAL_FMCE_LOGO_SHA256
+  STRIPE_ANNUAL_LOGO_BYTES,
+  STRIPE_ANNUAL_LOGO_SHA256
 } from "./stripePdfAssets";
 import { stripePaymentMethodLabel } from "./stripePaymentMethod";
 
@@ -77,17 +77,6 @@ export function stripeUsTimeZone(
     );
   }
   return timeZone;
-}
-
-export function stripeUsCurrentYear(
-  env: Pick<Env, "STRIPE_MOCK_MODE" | "STRIPE_US_TIME_ZONE">,
-  now: Date
-): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: stripeUsTimeZone(env),
-    year: "numeric"
-  }).formatToParts(now);
-  return Number(parts.find((part) => part.type === "year")?.value ?? 0);
 }
 
 export function stripeUsYearWindow(
@@ -147,7 +136,7 @@ export interface StripeAnnualStatementDocumentEvidence {
   accentColor: string;
   logo: {
     format: "png";
-    hash: typeof STRIPE_ANNUAL_FMCE_LOGO_SHA256;
+    hash: typeof STRIPE_ANNUAL_LOGO_SHA256;
   };
   organizationContact: {
     phone: string;
@@ -185,9 +174,9 @@ export async function buildStripeAnnualStatementSnapshot(input: {
 }): Promise<StripeAnnualStatementSnapshot> {
   if (
     input.document.logo?.format !== "png"
-    || input.document.logo.hash !== STRIPE_ANNUAL_FMCE_LOGO_SHA256
+    || input.document.logo.hash !== STRIPE_ANNUAL_LOGO_SHA256
   ) {
-    throw new Error("Stripe annual statement evidence must use the immutable FMCE PNG");
+    throw new Error("Stripe annual statement evidence must use the immutable annual statement PNG");
   }
   const items = [...input.gifts]
     .sort((left, right) => left.settled_at.localeCompare(right.settled_at) || left.id.localeCompare(right.id))
@@ -427,6 +416,8 @@ export interface StripeAnnualStatementSendResult {
   processed: number;
   sent: number;
   skipped: number;
+  // An earlier send to this donor is still open: in progress, or ended without a recorded outcome.
+  held: number;
   failed: number;
   review: number;
   hasMore: boolean;
@@ -472,6 +463,7 @@ export async function sendStripeAnnualStatements(
     processed: 0,
     sent: 0,
     skipped: 0,
+    held: 0,
     failed: 0,
     review: 0,
     hasMore,
@@ -506,7 +498,7 @@ export async function sendStripeAnnualStatements(
       } catch (error) {
         if (error instanceof StripeAnnualStatementReservationFenceError) {
           if (error.status === "REVIEW") result.review += 1;
-          else result.skipped += 1;
+          else result.held += 1;
           continue;
         }
         throw error;
@@ -543,7 +535,7 @@ export async function sendStripeAnnualStatements(
         now: operationNow()
       });
       if (!claim) {
-        result.skipped += 1;
+        result.held += 1;
         continue;
       }
       const emailContent = parseStripeAnnualStatementEmailEvidence(claim.email_content_json);
@@ -723,7 +715,7 @@ async function loadStripeAnnualStatementContext(
       ein: configuration.ein,
       timeZone: window.timeZone,
       accentColor: branding.brandColor,
-      logo: { format: "png", hash: STRIPE_ANNUAL_FMCE_LOGO_SHA256 },
+      logo: { format: "png", hash: STRIPE_ANNUAL_LOGO_SHA256 },
       email: {
         organizationName: branding.organizationName,
         supportEmail: branding.supportEmail,
@@ -825,7 +817,7 @@ function previewDonor(target: StripeAnnualStatementDonorTarget): StripeAnnualSta
 }
 
 async function annualStatementLogo(pdf: PDFDocument): Promise<PDFImage> {
-  return pdf.embedPng(STRIPE_ANNUAL_FMCE_LOGO_BYTES);
+  return pdf.embedPng(STRIPE_ANNUAL_LOGO_BYTES);
 }
 
 function drawAnnualCover(

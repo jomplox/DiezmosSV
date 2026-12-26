@@ -20,12 +20,16 @@ import {
 } from "../../services/requestContext";
 import { nowIso } from "../../utils/dates";
 import {
+  controlSeriesKey,
+  controlSeriesPrefix,
   generationCode,
   newId,
   normalizeControlPrefix,
   numeroControl
 } from "../../utils/ids";
+import { openControlSeries } from "./dteDocuments";
 import type { Repository } from "../repository";
+import { UNDISPATCHED_CDE } from "../shared";
 
 type WompiHost = Pick<
   Repository,
@@ -119,6 +123,7 @@ export type WompiEventInsertResult =
 
 const WOMPI_ISSUANCE_CLAIM_STALE_MS = 15 * 60 * 1000;
 const ISSUANCE_RETRIES_EXHAUSTED_CODE = "ISSUANCE_RETRIES_EXHAUSTED";
+export const DEAD_LETTER_SUMMARY = "Mensaje de emisión agotó sus reintentos en cola; conservado para revisión";
 const ISSUANCE_RETRIES_EXHAUSTED_MESSAGE =
   "El mensaje de emisión agotó sus reintentos antes de crear el CDE.";
 const WOMPI_ISSUANCE_FAILURE_COLUMNS = `id, environment, amount_cents, donor_name, donor_email,
@@ -814,9 +819,11 @@ export async function reserveWompiDocumentIdentifiers(
   host: WompiHost,
   wompiEventId: string,
   environment: Ambiente,
-  controlPrefix: string
+  controlPrefix: string,
+  fecEmi: string
 ): Promise<WompiDocumentIdentifiers> {
   const normalizedPrefix = normalizeControlPrefix(controlPrefix);
+  const seriesKey = controlSeriesKey(controlPrefix, fecEmi);
 
   const event = await host.getWompiEventById(wompiEventId);
   if (!event) {
@@ -827,10 +834,11 @@ export async function reserveWompiDocumentIdentifiers(
   }
 
   const existing = wompiDocumentIdentifiersForPrefix(event, normalizedPrefix);
-  if (existing) {
+  if (existing && !(await releaseLostWompiReservation(db, wompiEventId, existing.numeroControl, fecEmi))) {
     return existing;
   }
 
+  await openControlSeries(db, environment, seriesKey);
   await db
     .prepare(
 `UPDATE wompi_events
@@ -842,7 +850,7 @@ export async function reserveWompiDocumentIdentifiers(
            AND reserved_numero_control IS NULL
            AND reserved_codigo_generacion IS NULL`
     )
-    .bind(normalizedPrefix, generationCode(), wompiEventId, environment)
+    .bind(seriesKey, generationCode(), wompiEventId, environment)
     .run();
 
   const reservedEvent = await host.getWompiEventById(wompiEventId);
@@ -854,6 +862,38 @@ export async function reserveWompiDocumentIdentifiers(
     throw new Error("No se pudo reservar los identificadores del documento Wompi");
   }
   return reserved;
+}
+
+// A reservation is kept for good, except when another CDE of the same year already carries
+// its number: this event could then never be issued. Its own CDE does not exist yet, so
+// neither the number nor the generation code was ever signed or sent.
+async function releaseLostWompiReservation(
+  db: D1Database,
+  wompiEventId: string,
+  numeroControl: string,
+  fecEmi: string
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+`UPDATE wompi_events
+         SET control_prefix = NULL,
+             control_sequence = NULL,
+             reserved_numero_control = NULL,
+             reserved_codigo_generacion = NULL
+         WHERE id = ?
+           AND reserved_numero_control = ?
+           AND created_document_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM dte_documents WHERE wompi_event_id = wompi_events.id)
+           AND EXISTS (
+             SELECT 1 FROM dte_documents
+             WHERE environment = wompi_events.environment
+               AND COALESCE(substr(json_extract(plain_json, '$.identificacion.fecEmi'), 1, 4), '') = ?
+               AND numero_control = wompi_events.reserved_numero_control
+           )`
+    )
+    .bind(wompiEventId, numeroControl, fecEmi.slice(0, 4))
+    .run();
+  return Number(result.meta?.changes ?? 0) === 1;
 }
 
 export async function markWompiIssuanceProcessing(
@@ -944,17 +984,39 @@ export async function recordWompiIssuanceFailure(
   return Number(results[0]?.meta?.changes ?? 0) === 1;
 }
 
+export interface DeadLetterTarget {
+  entity_type: "wompi_event" | "dte_document";
+  entity_id: string;
+}
+
+// Marks the event, if this attempt still owns it and it has no CDE, and writes the audit in the
+// same batch. Returns what the attempt left unfinished and still has to be alerted, or null: the
+// event, or its CDE when that one stopped before anything claimed or deferred it. A redelivery
+// finds the same, so a run that was lost halfway is made whole. It never changes the CDE.
 export async function markWompiIssuanceDeadLettered(
   db: D1Database,
   wompiEventId: string,
   attemptId: string,
   legacyMessage = false
-): Promise<boolean> {
+): Promise<DeadLetterTarget | null> {
   const deadLetteredAt = nowIso();
   const attemptPredicate = legacyMessage
     ? "(issuance_attempt_id IS NULL OR issuance_attempt_id = ?)"
     : "issuance_attempt_id = ?";
-  const row = await db
+  const unfinished = `WITH unfinished AS (
+           SELECT 'wompi_event' AS entity_type, id AS entity_id
+             FROM wompi_events
+            WHERE id = ? AND issuance_attempt_id = ?
+              AND created_document_id IS NULL AND issuance_status = 'DEAD_LETTERED'
+           UNION ALL
+           SELECT 'dte_document', dte_documents.id
+             FROM wompi_events
+             JOIN dte_documents ON dte_documents.id = wompi_events.created_document_id
+            WHERE wompi_events.id = ? AND ${attemptPredicate}
+              AND ${UNDISPATCHED_CDE}
+         )`;
+  const unfinishedArgs = [wompiEventId, attemptId, wompiEventId, attemptId];
+  const mark = db
     .prepare(
 `UPDATE wompi_events
          SET issuance_status = 'DEAD_LETTERED',
@@ -969,8 +1031,7 @@ export async function markWompiIssuanceDeadLettered(
          WHERE id = ?
            AND created_document_id IS NULL
            AND ${attemptPredicate}
-           AND (issuance_status IS NULL OR issuance_status IN ('RETRY_QUEUED', 'PROCESSING', 'FAILED'))
-         RETURNING id`
+           AND (issuance_status IS NULL OR issuance_status IN ('RETRY_QUEUED', 'PROCESSING', 'FAILED'))`
     )
     .bind(
       attemptId,
@@ -981,9 +1042,63 @@ export async function markWompiIssuanceDeadLettered(
       deadLetteredAt,
       wompiEventId,
       attemptId
+    );
+  const audit = db
+    .prepare(
+      `${unfinished}
+         INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary, metadata_json)
+         SELECT ?, 'SYSTEM', 'ISSUANCE_DEAD_LETTERED', entity_type, entity_id, ?, ?
+           FROM unfinished
+          WHERE NOT EXISTS (
+            SELECT 1 FROM audit_logs
+             WHERE action = 'ISSUANCE_DEAD_LETTERED' AND entity_id = unfinished.entity_id
+               AND json_extract(metadata_json, '$.attemptId') = ?
+          )`
     )
-    .first<{ id: string }>();
-  return row !== null;
+    .bind(...unfinishedArgs, newId("audit"), DEAD_LETTER_SUMMARY, JSON.stringify({ attemptId }), attemptId);
+  const toAlert = db
+    .prepare(
+      `${unfinished}
+         SELECT entity_type, entity_id
+           FROM unfinished
+          WHERE NOT EXISTS (
+            SELECT 1 FROM audit_logs
+             WHERE action = 'ALERT_SENT:ISSUANCE_DEAD_LETTERED' AND entity_id = unfinished.entity_id
+               AND json_extract(metadata_json, '$.incidentId') = ?
+          )`
+    )
+    .bind(...unfinishedArgs, attemptId);
+  const results = await db.batch<DeadLetterTarget>([mark, audit, toAlert]);
+  return results[2].results[0] ?? null;
+}
+
+/**
+ * Audits a dead letter that names no payment, once for each message however often it is delivered.
+ * False when its CDE needs no alert: it is finished, failed with its own alert, or is held by a
+ * claim or a deferral. A CDE that does not exist does need one.
+ */
+export async function auditDeadLetter(
+  db: D1Database,
+  entityType: string,
+  entityId: string,
+  attemptId: string
+): Promise<boolean> {
+  const audit = db
+    .prepare(
+      `INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary, metadata_json)
+         SELECT ?, 'SYSTEM', 'ISSUANCE_DEAD_LETTERED', ?, ?, ?, ?
+          WHERE NOT EXISTS (
+            SELECT 1 FROM audit_logs
+             WHERE action = 'ISSUANCE_DEAD_LETTERED' AND entity_id = ?
+               AND json_extract(metadata_json, '$.attemptId') = ?
+          )`
+    )
+    .bind(newId("audit"), entityType, entityId, DEAD_LETTER_SUMMARY, JSON.stringify({ attemptId }), entityId, attemptId);
+  const settled = db
+    .prepare(`SELECT id FROM dte_documents WHERE id = ? AND NOT (${UNDISPATCHED_CDE})`)
+    .bind(entityId);
+  const results = await db.batch([audit, settled]);
+  return results[1].results.length === 0;
 }
 
 export async function markWompiIssuanceIgnored(
@@ -1017,7 +1132,7 @@ function wompiDocumentIdentifiers(event: WompiEventRecord): WompiDocumentIdentif
   }
 
   const sequence = event.control_sequence as number;
-  const prefix = event.control_prefix as string;
+  const prefix = controlSeriesPrefix(event.control_prefix as string);
   const expectedNumeroControl = numeroControl(prefix, sequence);
   if (event.reserved_numero_control !== expectedNumeroControl) {
     throw new Error("La reserva Wompi contiene un número de control inconsistente");
@@ -1039,7 +1154,7 @@ function wompiDocumentIdentifiersForPrefix(
     return null;
   }
   if (
-    event.control_prefix !== requestedPrefix ||
+    controlSeriesPrefix(event.control_prefix as string) !== requestedPrefix ||
     identifiers.numeroControl !== numeroControl(requestedPrefix, identifiers.sequence)
   ) {
     throw new Error("El prefijo de control solicitado no coincide con la reserva Wompi existente");

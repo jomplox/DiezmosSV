@@ -33,6 +33,10 @@ const portalCapabilityMigrationPath = resolve(
   import.meta.dirname,
   "../../migrations/0044_stripe_portal_capability.sql"
 );
+const giftCeilingMigrationPath = resolve(
+  import.meta.dirname,
+  "../../migrations/0052_us_gift_ceiling.sql"
+);
 
 describe("Stripe U.S. donation persistence", () => {
   const openDatabases: DatabaseSync[] = [];
@@ -507,6 +511,45 @@ describe("Stripe U.S. donation persistence", () => {
     expect(reinserted[0].generation).toBeGreaterThan(oldLastGeneration);
   });
 
+  // node:sqlite commits each statement of the script on its own, so an order that left a
+  // reference without its parent, even briefly, fails here the way it fails on D1.
+  it("raises the U.S. gift ceiling without changing any stored row, index, or trigger", () => {
+    const database = track(openDatabases, migratedDatabaseThrough("0051"));
+    for (const id of ["one", "two"]) {
+      insertCheckout(database, `checkout_${id}`, `request_${id}`, `fingerprint_${id}`);
+      insertWebhook(database, `evt_${id}`);
+      insertGift(database, `gift_${id}`, `pi_${id}`, `checkout_${id}`);
+      insertAcknowledgment(database, `ack_${id}`, `gift_${id}`);
+    }
+    database.exec(`
+      UPDATE stripe_checkout_sessions SET gift_purpose = 'Campaña de ejemplo' WHERE id = 'checkout_two';
+      INSERT INTO stripe_acknowledgment_deliveries (
+        id, gift_id, revision, kind, supersedes_delivery_id, evidence_refunded_amount_cents,
+        status, attempt_count
+      ) VALUES ('ack_two_refund', 'gift_two', 2, 'PARTIAL_REFUND', 'ack_two', 100, 'PENDING', 0);
+      INSERT INTO stripe_invoice_settlements (
+        invoice_id, checkout_id, status, gift_id, recorded_at, created_at, updated_at
+      ) VALUES ('in_one', 'checkout_one', 'RECORDED', 'gift_one',
+        '2026-08-10T12:00:00.000Z', '2026-08-10T12:00:00.000Z', '2026-08-10T12:00:00.000Z');
+    `);
+    const rowsBefore = allRows(database);
+    const schemaBefore = schemaObjects(database);
+
+    database.exec(readFileSync(giftCeilingMigrationPath, "utf8"));
+
+    expect(allRows(database)).toEqual(rowsBefore);
+    expect(schemaObjects(database)).toEqual(schemaBefore.map((object) => ({
+      ...object,
+      sql: object.sql.replaceAll("AND 500000", "AND 99999999")
+    })));
+    expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+
+    insertCheckout(database, "checkout_large", "request_large", "fingerprint_large", { amountCents: 99_999_999 });
+    expect(() => insertCheckout(
+      database, "checkout_too_large", "request_too_large", "fingerprint_too_large", { amountCents: 100_000_000 }
+    )).toThrow(/CHECK constraint failed/);
+  });
+
   it("enforces idempotency, lifecycle, and amount invariants in SQLite", () => {
     const database = track(openDatabases, migratedDatabase());
     insertCheckout(database, "checkout_one", "request_one", "fingerprint_one");
@@ -627,6 +670,20 @@ function tableNames(database: DatabaseSync): string[] {
   return (database.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
   ).all() as Array<{ name: string }>).map(({ name }) => name);
+}
+
+function allRows(database: DatabaseSync): Record<string, unknown[]> {
+  return Object.fromEntries(tableNames(database).map((name) => [
+    name,
+    database.prepare(`SELECT * FROM ${JSON.stringify(name)}`).all()
+  ]));
+}
+
+function schemaObjects(database: DatabaseSync): Array<{ type: string; name: string; sql: string }> {
+  return (database.prepare(
+    "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name"
+  ).all() as Array<{ type: string; name: string; sql: string }>)
+    .map((object) => ({ ...object, sql: object.sql.replace(/\s+/g, " ").replaceAll(" ,", ",") }));
 }
 
 function columnNames(database: DatabaseSync, table: string): string[] {

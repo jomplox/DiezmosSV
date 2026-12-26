@@ -12,26 +12,19 @@ import {
   buildAnnualCertificatePreview,
   CertificateDossierLimitError,
   certificateYearError,
-  elSalvadorYearWindow,
   renderCertificateDossierPdf,
   renderCertificatePdf,
   sendAnnualCertificates,
   type DonorCertificateSummary
 } from "../../src/worker/services/certificate";
+import { elSalvadorYearWindow } from "../../src/shared/elSalvadorCalendar";
 import type { AnnualCertificateDonorTarget, Repository } from "../../src/worker/storage/repository";
 import type { DteDocumentRecord } from "../../src/worker/types";
 import { emisorConfig } from "./support/dteFixtures";
-import { env, FakeArchiveBucket, InMemoryD1 } from "./support/inMemoryD1";
+import { env, FakeArchiveBucket } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
 import { corruptJpegBytes, pngBytes, svgBytes } from "./support/rasterFixtures";
-
-describe("elSalvadorYearWindow", () => {
-  it("spans the calendar year in El Salvador local time (UTC-6)", () => {
-    expect(elSalvadorYearWindow(2025)).toEqual({
-      startIso: "2025-01-01T06:00:00.000Z",
-      endIso: "2026-01-01T06:00:00.000Z"
-    });
-  });
-});
+import { sqliteD1 } from "./support/sqliteD1";
 
 describe("certificateYearError", () => {
   const now = new Date("2026-07-05T12:00:00.000Z");
@@ -139,7 +132,7 @@ describe("sendAnnualCertificates dossier bound", () => {
       })
     };
     const emailSend = vi.fn();
-    const workerEnv = env(new InMemoryD1(), {
+    const workerEnv = env(sqliteD1(migratedDatabase()), {
       MOCK_EXTERNAL_SERVICES: "false",
       EMAIL_FROM: "sender@example.org",
       EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -786,12 +779,15 @@ function certificateSendHarness(
     listAnnualCertificateDonorDocuments: listDocuments,
     countAuditEntries: vi.fn().mockResolvedValue(0),
     getSetting: vi.fn().mockResolvedValue(null),
+    claimOperationalAlertDelivery: vi.fn().mockResolvedValue({ kind: "claimed", id: "claim", claimToken: "token" }),
+    markOperationalAlertDispatchStarted: vi.fn().mockResolvedValue(true),
+    finalizeOperationalAlertDelivery: vi.fn().mockResolvedValue(undefined),
     createAudit: vi.fn().mockImplementation(async (audit: Record<string, unknown>) => {
       audits.push(audit);
     })
   } as unknown as Repository;
   const emailSend = vi.fn(async (_message: unknown) => ({ messageId: "certificate-snapshot-test" }));
-  const workerEnv = env(new InMemoryD1(), {
+  const workerEnv = env(sqliteD1(migratedDatabase()), {
     MOCK_EXTERNAL_SERVICES: "false",
     EMAIL_FROM: "sender@example.org",
     EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),

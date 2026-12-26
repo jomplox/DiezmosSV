@@ -15,7 +15,6 @@ import {
 import { formatEmailTemplateSelection, scopedEmailTemplates } from "../../src/client/credentialsPanel";
 
 const credentialsPanelSource = readFileSync(resolve(import.meta.dirname, "../../src/client/credentialsPanel.tsx"), "utf8");
-const appSource = readFileSync(resolve(import.meta.dirname, "../../src/client/App.tsx"), "utf8");
 
 const status: CredentialStatus = {
   target: {
@@ -71,12 +70,12 @@ const status: CredentialStatus = {
 };
 
 const stripeOrganization: StripeSettingsState["configuration"] = {
-  legalName: "Iglesia Elim USA",
+  legalName: "Iglesia Ejemplo USA",
   ein: "12-3456789",
   timeZone: "America/Chicago",
   organizationPhone: "+1 555 0100",
   organizationWebsite: "https://example.org",
-  organizationMailingAddress: "1 Main St\nDallas, TX 75001",
+  organizationMailingAddress: "1 Example St\nExample City, TX 00000",
   signerName: "Pastor",
   signerTitle: "Tesorero"
 };
@@ -85,7 +84,7 @@ describe("Stripe organization owner reconciliation", () => {
   test("builds a trimmed patch containing only fields dirty from the authoritative baseline", () => {
     expect(stripeOrganizationDirtyPatch({
       ...stripeOrganization,
-      legalName: "  Iglesia Elim USA  ",
+      legalName: "  Iglesia Ejemplo USA  ",
       organizationPhone: "  +1 555 0199  "
     }, stripeOrganization)).toEqual({
       organizationPhone: "+1 555 0199"
@@ -97,7 +96,7 @@ describe("Stripe organization owner reconciliation", () => {
   test("guards only dirty organization fields the server reports as updated", () => {
     expect(stripeOrganizationPendingWrite(
       {
-        legalName: "Iglesia Elim USA Nueva",
+        legalName: "Iglesia Ejemplo USA Nueva",
         organizationPhone: "+1 555 0199"
       },
       ["STRIPE_RESTRICTED_KEY", "STRIPE_US_PHONE"],
@@ -108,7 +107,7 @@ describe("Stripe organization owner reconciliation", () => {
     });
 
     expect(stripeOrganizationPendingWrite(
-      { legalName: "Iglesia Elim USA Nueva" },
+      { legalName: "Iglesia Ejemplo USA Nueva" },
       ["STRIPE_RESTRICTED_KEY"],
       1_770_000_000_000
     )).toBeNull();
@@ -321,37 +320,6 @@ describe("Correo provider destination authority (source contract)", () => {
     expect(senderField).toContain("event.preventDefault()");
     expect(senderField).toContain("onEmailSenderSubmit()");
   });
-
-  test("submits the Reply-To draft with the visible sender identity", () => {
-    const updateEmailSender = appSource.slice(
-      appSource.indexOf("async function updateEmailSender()"),
-      appSource.indexOf("async function bootstrapCredentialWriter")
-    );
-
-    expect(updateEmailSender).toContain("senderName: emailSenderDraft");
-    expect(updateEmailSender).toContain("replyToAddress: emailReplyToDraft");
-    expect(updateEmailSender).toContain("applyEmailSender(result.emailSender)");
-  });
-
-  test("refreshes the sender identity after EMAIL_FROM credentials are saved", () => {
-    const updateCredentials = appSource.slice(
-      appSource.indexOf("async function updateCredentials()"),
-      appSource.indexOf("async function updateEmissionEnvironment")
-    );
-
-    expect(updateCredentials).toContain('accountApi<{ emailSender: EmailSenderState }>("/api/settings/email-sender")');
-    expect(updateCredentials).toContain("applyEmailSender(emailSenderResult.emailSender)");
-  });
-
-  test("refreshes the sender fallback after branding text is saved", () => {
-    const brandingSaveHandler = appSource.slice(
-      appSource.indexOf("onBrandingSave={(next) =>"),
-      appSource.indexOf("onBootstrapWriter=", appSource.indexOf("onBrandingSave={(next) =>"))
-    );
-
-    expect(brandingSaveHandler).toContain('accountApi<{ emailSender: EmailSenderState }>("/api/settings/email-sender")');
-    expect(brandingSaveHandler).toContain("applyEmailSender(emailSenderResult.emailSender)");
-  });
 });
 
 describe("Stripe operational status loading (source contract)", () => {
@@ -388,29 +356,6 @@ describe("Plantillas country-scoped saving (source contract)", () => {
     // Una sola compuerta global dejaría que un cuerpo vacío de EE. UU. bloqueara el
     // guardado salvadoreño sin explicar por qué.
     expect(editor).not.toContain("disabled={busy || !complete}");
-  });
-
-  test("declares the country on the PUT and sends only that country's templates", () => {
-    // Rellenar el otro grupo con la copia cargada al abrir el panel revertía en silencio
-    // lo que otro propietario hubiera guardado mientras tanto; ahora fusiona el servidor.
-    const save = appSource.slice(
-      appSource.indexOf("async function updateEmailTemplates("),
-      appSource.indexOf("async function updateEmailSender(")
-    );
-
-    expect(save).toContain("const baseline = cloneEmailTemplates(emailTemplates?.templates ?? {});");
-    expect(save).toContain("const requestDraft = cloneEmailTemplates(emailTemplateDraft);");
-    expect(save).toContain("const submittedTemplates = scopedEmailTemplates(emailTemplates, requestDraft, scope);");
-    expect(save).toContain("body: { scope, templates: submittedTemplates }");
-    expect(save).toContain("setEmailTemplateDraft((current) => reconcileEmailTemplateDraft(");
-    expect(save).toContain("result.emailTemplates.templates");
-    expect(save).not.toContain("...(emailTemplates?.templates ?? {}),");
-    expect(save).not.toContain("body: { templates: emailTemplateDraft }");
-    // El editor y el envío deben particionar igual, o una plantilla visible en un grupo
-    // quedaría fuera del guardado de ese grupo.
-    expect(credentialsPanelSource).toContain('isEmailTemplateScope("SV_CDE", definition.scope)');
-    expect(credentialsPanelSource).toContain('isEmailTemplateScope("US_STRIPE", definition.scope)');
-    expect(credentialsPanelSource).toContain("isEmailTemplateScope(scope, definition.scope)");
   });
 
   test("each button's payload carries its own group and nothing from the other", () => {

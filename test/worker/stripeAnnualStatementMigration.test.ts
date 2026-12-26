@@ -172,7 +172,7 @@ describe("Stripe U.S. annual statement persistence", () => {
 
   it("upgrades 0042 legacy post-dispatch rows and still lets operators move them to REVIEW", () => {
     expect(migrationFiles().at(-1)).toBe(
-      "0049_n1co_secondary_provider.sql"
+      "0053_control_number_yearly_restart.sql"
     );
     expect(existsSync(emailEvidenceDispatchGuardMigrationPath)).toBe(true);
     const database = migratedDatabaseThrough("0042");

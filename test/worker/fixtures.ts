@@ -6,7 +6,7 @@ export function makeDocument(overrides: Partial<DteDocumentRecord> = {}): DteDoc
     wompi_event_id: "wompi_1",
     tipo_dte: "15",
     environment: "00",
-    codigo_generacion: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4",
+    codigo_generacion: "6CAE0000-0000-4000-8000-0000000000C4",
     numero_control: "DTE-15-M001P004-000000000000009",
     status: "ACCEPTED",
     plain_json: JSON.stringify({
@@ -16,7 +16,7 @@ export function makeDocument(overrides: Partial<DteDocumentRecord> = {}): DteDoc
       identificacion: { fecEmi: "2026-06-26", horEmi: "19:50:00" }
     }),
     signed_jws: null,
-    sello_recibido: "20269A41C96A1C404F2D8CFA1E1FD32DD5BBBGQE",
+    sello_recibido: "2026FACADE0000000000000000000000000000QE",
     mh_estado: "PROCESADO",
     mh_observaciones_json: "[]",
     donor_email: "legacy-contact-2@example.com",
@@ -32,6 +32,17 @@ export function makeDocument(overrides: Partial<DteDocumentRecord> = {}): DteDoc
     updated_at: "2026-06-26T01:46:48.000Z",
     ...overrides
   };
+}
+
+/** A CDE with an event, generation code and control number of its own, for a test that has several. */
+export function numberedDocument(sequence: number, overrides: Partial<DteDocumentRecord> = {}): DteDocumentRecord {
+  return makeDocument({
+    id: `doc_${sequence}`,
+    wompi_event_id: `wompi_${sequence}`,
+    codigo_generacion: `${String(sequence).padStart(8, "0")}-0000-4000-8000-000000000000`,
+    numero_control: `DTE-15-M001P004-${String(sequence).padStart(15, "0")}`,
+    ...overrides
+  });
 }
 
 export function makeIntent(overrides: Partial<DonationIntentRecord> = {}): DonationIntentRecord {

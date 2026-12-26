@@ -1,6 +1,8 @@
 import type { Ambiente, DteDocumentRecord } from "../../types";
+import { UNDISPATCHED_CDE } from "../shared";
 import { nowIso } from "../../utils/dates";
-import { newId, normalizeControlPrefix } from "../../utils/ids";
+import { controlSeriesKey, newId } from "../../utils/ids";
+import { emailDeliveryIdempotencyKey, invalidationNoticeReview } from "./deliveries";
 
 export interface DteDocumentListPage {
   documents: DteDocumentRecord[];
@@ -21,6 +23,28 @@ export interface DteDocumentHost {
 }
 
 const POST_ACCEPT_FINALIZATION_STALE_MS = 15 * 60 * 1000;
+// A dispatch holds its claim for about three minutes at most (two sign-ins and a transmission,
+// 60 s each), and a correction's claim is recovered after 15. After an hour nothing is coming.
+export const OLD_FISCAL_CLAIM_MS = 60 * 60 * 1000;
+// Binds the time before which a claim is old: oldFiscalClaimCutoff().
+const OLD_FISCAL_CLAIM = `dte_documents.fiscal_operation_claim_id IS NOT NULL
+          AND dte_documents.fiscal_operation_claimed_at < ?`;
+const oldFiscalClaimCutoff = () => new Date(Date.now() - OLD_FISCAL_CLAIM_MS).toISOString();
+// The scheduled job finalizes every 15 minutes, and takes over the claim of a Worker that stopped
+// after another 15. After an hour several attempts have failed, and a person has to find out why.
+export const UNFINALIZED_CDE_MS = 60 * 60 * 1000;
+const ACCEPTED_AT = "COALESCE(dte_documents.accepted_at, dte_documents.created_at)";
+// Binds the time before which the acceptance is old: unfinalizedCdeCutoff().
+const UNFINALIZED_CDE = `dte_documents.status = 'ACCEPTED'
+          AND dte_documents.post_accept_finalized_at IS NULL
+          AND ${ACCEPTED_AT} < ?`;
+const unfinalizedCdeCutoff = () => new Date(Date.now() - UNFINALIZED_CDE_MS).toISOString();
+/** When a CDE was last alerted on, so that a run that cannot name them all starts with the others. */
+const lastAlertAt = (kind: string) => `(
+                   SELECT MAX(created_at) FROM audit_logs
+                    WHERE action IN ('ALERT_SENT:${kind}', 'ALERT_FAILED:${kind}')
+                      AND entity_id = dte_documents.id
+                 )`;
 const POST_ACCEPT_FINALIZATION_CLAIMABLE_PREDICATE = `(
   post_accept_finalization_claim_id IS NULL
   OR (
@@ -38,19 +62,34 @@ const POST_ACCEPT_FINALIZATION_CLAIMABLE_PREDICATE = `(
   )
 )`;
 
+// Creates the counter of a series, or has trg_control_series_skip_used check the number it
+// stands on: another Worker version, counting elsewhere, may have used it since.
+export async function openControlSeries(
+  db: D1Database,
+  environment: Ambiente,
+  seriesKey: string
+): Promise<void> {
+  await db
+    .prepare("INSERT OR IGNORE INTO document_sequences (environment, control_prefix, next_value) VALUES (?, ?, 1)")
+    .bind(environment, seriesKey)
+    .run();
+  await db
+    .prepare("UPDATE document_sequences SET next_value = next_value WHERE environment = ? AND control_prefix = ?")
+    .bind(environment, seriesKey)
+    .run();
+}
+
 export async function nextControlSequence(
   db: D1Database,
   environment: Ambiente,
-  controlPrefix: string
+  controlPrefix: string,
+  fecEmi: string
 ): Promise<number> {
-  const normalizedPrefix = normalizeControlPrefix(controlPrefix);
-  await db
-    .prepare("INSERT OR IGNORE INTO document_sequences (environment, control_prefix, next_value) VALUES (?, ?, 1)")
-    .bind(environment, normalizedPrefix)
-    .run();
+  const seriesKey = controlSeriesKey(controlPrefix, fecEmi);
+  await openControlSeries(db, environment, seriesKey);
   const row = await db
     .prepare("UPDATE document_sequences SET next_value = next_value + 1 WHERE environment = ? AND control_prefix = ? RETURNING next_value - 1 AS value")
-    .bind(environment, normalizedPrefix)
+    .bind(environment, seriesKey)
     .first<{ value: number }>();
   if (!row) {
     throw new Error("No se pudo asignar la secuencia de control");
@@ -330,6 +369,14 @@ export async function listDteDocuments(
     filters.push(`(
         dte_documents.status IN ('FAILED', 'REJECTED')
         OR (
+          ${UNDISPATCHED_CDE}
+          AND EXISTS (
+            SELECT 1 FROM audit_logs
+             WHERE audit_logs.action = 'ISSUANCE_DEAD_LETTERED'
+               AND audit_logs.entity_id = dte_documents.id
+          )
+        )
+        OR (
           dte_documents.status = 'ACCEPTED'
           AND (
             latest_receipt.status = 'FAILED'
@@ -338,6 +385,10 @@ export async function listDteDocuments(
               AND latest_receipt.provider_dispatch_started_at IS NOT NULL
             )
           )
+        )
+        OR (
+          dte_documents.status = 'INVALIDATED'
+          AND ${invalidationNoticeReview("dte_documents.id")} IS NOT NULL
         )
         OR (
           dte_documents.status IN (
@@ -356,7 +407,10 @@ export async function listDteDocuments(
                    'fiscal_correction_' || fiscal_corrections.id
           )
         )
+        OR (${OLD_FISCAL_CLAIM})
+        OR (${UNFINALIZED_CDE})
       )`);
+    bindings.push(oldFiscalClaimCutoff(), unfinalizedCdeCutoff());
   } else if (params.status === "TRANSMISSION_PENDING") {
     // Estado VIRTUAL "En trámite": transmisión diferida = SIGNED + marcador. No es
     // un valor real de dte_documents.status (el CHECK no se pudo ampliar en D1);
@@ -423,6 +477,7 @@ export async function listDteDocuments(
            WHERE email_type IN ('dteReceipt', 'dteReceiptTransitorio')
         )
         SELECT dte_documents.*,
+               ${invalidationNoticeReview("dte_documents.id")} AS invalidation_notice_review,
                ${receiptProjection}
           FROM dte_documents
           LEFT JOIN latest_receipt
@@ -441,6 +496,7 @@ export async function listDteDocuments(
            LIMIT ?
         )
         SELECT page_documents.*,
+               ${invalidationNoticeReview("page_documents.id")} AS invalidation_notice_review,
                ${receiptProjection}
           FROM page_documents
           LEFT JOIN email_deliveries AS latest_receipt
@@ -517,6 +573,9 @@ export async function updateClaimedDocumentSigned(
   return Boolean(updated);
 }
 
+// A correction that has failed takes nothing: a late delivery of it would claim the CDE it left
+// for the scheduled job, stop at the correction's mark, and leave the CDE claimed with nobody to
+// send it.
 export async function claimDocumentTransmission(
   db: D1Database,
   id: string,
@@ -542,9 +601,16 @@ export async function claimDocumentTransmission(
                 AND status IN ('QUEUED', 'PROCESSING', 'REVIEW_REQUIRED')
                 AND ? <> 'fiscal_correction_' || fiscal_corrections.id
            )
+           AND NOT EXISTS (
+             SELECT 1
+               FROM fiscal_corrections
+              WHERE status = 'FAILED'
+                AND ((document_id = dte_documents.id AND fiscal_claim_id = ?)
+                  OR (wompi_event_id = dte_documents.wompi_event_id AND 'fiscal_correction_' || id = ?))
+           )
          RETURNING id`
     )
-    .bind(claimId, claimedAt, claimedAt, id, expectedStatus, signedJws, claimId)
+    .bind(claimId, claimedAt, claimedAt, id, expectedStatus, signedJws, claimId, claimId, claimId)
     .first<{ id: string }>();
   return Boolean(row);
 }
@@ -684,6 +750,12 @@ export async function releaseDocumentInvalidationBeforeDispatch(
   return Number(results[0]?.meta?.changes ?? 0) === 1 && Number(results[1]?.meta?.changes ?? 0) === 1;
 }
 
+/**
+ * Saves MH's answer to an invalidation: the event, the CDE and the audit. An accepted one also
+ * saves the notice it owes the donor, already claimed for the caller to send. Null when this
+ * claim no longer owns the CDE; `notice` is null when the CDE has no address, or when it
+ * already had a notice, which never stops the invalidation from being saved.
+ */
 export async function completeDocumentInvalidation(
   db: D1Database,
   input: {
@@ -698,12 +770,17 @@ export async function completeDocumentInvalidation(
     actorId: string;
     raw: unknown;
   }
-): Promise<boolean> {
+): Promise<{ notice: { id: string; idempotencyKey: string; claimToken: string } | null } | null> {
   const eventStatus = input.accepted ? "ACCEPTED" : "REJECTED";
   const documentStatus = input.accepted ? "INVALIDATED" : "ACCEPTED";
   const auditAction = input.accepted ? "DTE_INVALIDATED" : "DTE_INVALIDATION_REJECTED";
   const updatedAt = nowIso();
   const auditId = `audit_invalidation_${input.eventId}`;
+  const notice = {
+    id: newId("email"),
+    idempotencyKey: await emailDeliveryIdempotencyKey(input.documentId, "dteInvalidation", "INVALIDATED"),
+    claimToken: newId("email_claim")
+  };
   const results = await db.batch([
     db
       .prepare(
@@ -782,9 +859,48 @@ export async function completeDocumentInvalidation(
         eventStatus,
         input.documentId,
         documentStatus
-      )
+      ),
+    ...(input.accepted
+      ? [
+          db
+            .prepare(
+              `INSERT INTO email_deliveries (
+                   id, document_id, to_email, status, provider_response_json,
+                   email_type, document_status_at_send, claim_attempted_at,
+                   idempotency_key, claim_token, created_at, attempt_no
+                 )
+                 SELECT ?, id, donor_email, 'PENDING', '{}', 'dteInvalidation', status, ?, ?, ?, ?,
+                        COALESCE((
+                          SELECT MAX(attempt_no) FROM email_deliveries
+                           WHERE document_id = dte_documents.id
+                        ), 0) + 1
+                   FROM dte_documents
+                  WHERE id = ? AND status = 'INVALIDATED'
+                    AND fiscal_operation_claim_id IS NULL
+                    AND donor_email <> ''
+                    AND EXISTS (
+                      SELECT 1 FROM dte_events
+                       WHERE id = ? AND document_id = dte_documents.id
+                         AND event_type = 'INVALIDACION' AND status = 'ACCEPTED'
+                    )
+                 ON CONFLICT DO NOTHING`
+            )
+            .bind(
+              notice.id,
+              updatedAt,
+              notice.idempotencyKey,
+              notice.claimToken,
+              updatedAt,
+              input.documentId,
+              input.eventId
+            )
+        ]
+      : [])
   ]);
-  return Number(results[0]?.meta?.changes ?? 0) === 1 && Number(results[1]?.meta?.changes ?? 0) === 1;
+  if (Number(results[0]?.meta?.changes ?? 0) !== 1 || Number(results[1]?.meta?.changes ?? 0) !== 1) {
+    return null;
+  }
+  return { notice: Number(results[3]?.meta?.changes ?? 0) === 1 ? notice : null };
 }
 
 export async function completeDocumentTransmission(
@@ -866,19 +982,36 @@ export async function markDocumentTransmissionDeferred(
   claimId: string,
   reason: string
 ): Promise<boolean> {
-  const row = await db
+  const row = await deferTransmissionStatement(db, { documentId: id, claimId, reason, deferredAt: nowIso() })
+    .first<{ id: string }>();
+  return Boolean(row);
+}
+
+/** `only` adds a condition, with its own bindings, to those every deferral has. */
+export function deferTransmissionStatement(
+  db: D1Database,
+  input: { documentId: string; claimId: string; reason: string; deferredAt: string },
+  only: { sql: string; bindings: string[] } = { sql: "", bindings: [] }
+): D1PreparedStatement {
+  return db
     .prepare(
       `UPDATE dte_documents
          SET status = 'SIGNED', transmission_deferred_at = ?, sello_recibido = NULL,
              mh_estado = ?, mh_observaciones_json = ?, fiscal_operation_claim_id = NULL,
              fiscal_operation_claimed_at = NULL, fiscal_operation_kind = NULL,
              fiscal_operation_event_id = NULL, updated_at = ?
-         WHERE id = ? AND status = 'SIGNED' AND fiscal_operation_claim_id = ?
+         WHERE id = ? AND status = 'SIGNED' AND fiscal_operation_claim_id = ? ${only.sql}
          RETURNING id`
     )
-    .bind(nowIso(), "MH_NO_DISPONIBLE", JSON.stringify([reason]), nowIso(), id, claimId)
-    .first<{ id: string }>();
-  return Boolean(row);
+    .bind(
+      input.deferredAt,
+      "MH_NO_DISPONIBLE",
+      JSON.stringify([input.reason]),
+      input.deferredAt,
+      input.documentId,
+      input.claimId,
+      ...only.bindings
+    );
 }
 
 // CDE con transmisión diferida (MH no disponible al emitir): el cron de 15 minutos
@@ -890,6 +1023,67 @@ export async function listDeferredTransmissionDocuments(
   return db
     .prepare("SELECT * FROM dte_documents WHERE status = ? AND transmission_deferred_at IS NOT NULL AND fiscal_operation_claim_id IS NULL ORDER BY created_at ASC LIMIT ?")
     .bind("SIGNED", Math.min(Math.max(Math.trunc(limit), 1), 500))
+    .all<DteDocumentRecord>()
+    .then((result) => result.results ?? []);
+}
+
+export type OldFiscalClaim = DteDocumentRecord & {
+  /** The fiscal correction that holds the claim, if one does. */
+  correction_id: string | null;
+  /** When that correction began to send the CDE to MH; null if it never did. */
+  correction_dispatch_started_at: string | null;
+};
+
+// CDEs held by a claim for so long that a person must settle it: MH may have them, except those
+// of a correction that never began to send. The least recently alerted come first, so that each
+// gets its turn when there are more than `limit`. The `+` keeps SQLite on the claims index: by
+// ambiente it would read every CDE.
+export async function listOldFiscalClaims(
+  db: D1Database,
+  environment: Ambiente,
+  limit = 100
+): Promise<OldFiscalClaim[]> {
+  return db
+    .prepare(
+      `SELECT dte_documents.*,
+              correction.id AS correction_id,
+              correction.mh_dispatch_started_at AS correction_dispatch_started_at
+         FROM dte_documents
+         LEFT JOIN fiscal_corrections AS correction
+           ON (
+                correction.target_kind = 'DTE_DOCUMENT'
+                AND correction.document_id = dte_documents.id
+                AND correction.fiscal_claim_id = dte_documents.fiscal_operation_claim_id
+              )
+           OR (
+                correction.target_kind = 'WOMPI_EVENT'
+                AND correction.wompi_event_id = dte_documents.wompi_event_id
+                AND 'fiscal_correction_' || correction.id = dte_documents.fiscal_operation_claim_id
+              )
+        WHERE ${OLD_FISCAL_CLAIM} AND +dte_documents.environment = ?
+        ORDER BY ${lastAlertAt("MH_RESULT_PENDING")} ASC,
+                 dte_documents.fiscal_operation_claimed_at ASC, dte_documents.id ASC
+        LIMIT ?`
+    )
+    .bind(oldFiscalClaimCutoff(), environment, limit)
+    .all<OldFiscalClaim>()
+    .then((result) => result.results ?? []);
+}
+
+export async function listUnfinalizedCdes(
+  db: D1Database,
+  environment: Ambiente,
+  limit = 100
+): Promise<DteDocumentRecord[]> {
+  return db
+    .prepare(
+      // Without the hint SQLite reads every accepted CDE.
+      `SELECT dte_documents.* FROM dte_documents INDEXED BY idx_dte_documents_post_accept_pending
+        WHERE ${UNFINALIZED_CDE} AND +dte_documents.environment = ?
+        ORDER BY ${lastAlertAt("CDE_NOT_FINALIZED")} ASC, ${ACCEPTED_AT} ASC, dte_documents.id ASC
+        LIMIT ?`
+    )
+    .bind(unfinalizedCdeCutoff(), environment, limit)
     .all<DteDocumentRecord>()
     .then((result) => result.results ?? []);
 }

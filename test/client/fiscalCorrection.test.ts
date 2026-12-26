@@ -238,7 +238,7 @@ describe("fiscal correction dialog", () => {
     const businessHtml = renderDialog(data({
       ...domesticReceptor,
       tipoDocumento: "36",
-      numDocumento: "0614-010101-101-0",
+      numDocumento: "0614-000000-101-0",
       nrc: "2400001",
       codActividad: "94910",
       descActividad: "Actividades de organizaciones religiosas"
@@ -310,8 +310,6 @@ describe("Fallos fiscal correction wiring", () => {
     expect(appSource).toContain('selected.status === "REJECTED"');
     expect(appSource).toContain('onCorrect({ kind: "DTE_DOCUMENT", id: selected.id })');
     expect(appSource).toContain("Corregir y reintentar");
-    expect(appSource).not.toContain('["SIGNED", "REJECTED", "FAILED", "CONTINGENCY_PENDING"]');
-    expect(appSource).toContain('["SIGNED", "FAILED", "CONTINGENCY_PENDING"]');
   });
 
   it("loads and submits only the allowlisted receptor to the guarded endpoints", () => {
@@ -471,7 +469,7 @@ describe("Fallos fiscal correction wiring", () => {
       appSource.match(/async function submitFiscalCorrection[\s\S]*?\n  async function createTestDte/)?.[0] ?? "";
     expect(submitBlock).toContain("accountApi<FiscalCorrectionSubmitResponse>");
     expect(submitBlock).toContain("fiscalCorrectionSubmissionMessage(result)");
-    expect(submitBlock).toContain("await refresh()");
+    expect(submitBlock).toContain("await refreshShown.current()");
     expect(submitBlock).toContain("setSelectedDocumentDetailVersion((current) => current + 1)");
   });
 

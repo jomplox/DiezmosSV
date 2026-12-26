@@ -18,17 +18,17 @@ describe("Stripe U.S. PDF preview command", () => {
     directories.push(directory);
 
     const previews = await renderStripeUsPdfPreviews(directory, {
-      legalName: "Friends of Misión Cristiana Elim",
-      ein: "82-0889012",
-      organizationName: "Misión Cristiana Elim",
-      supportEmail: "fmce@example.org",
-      organizationPhone: "+1 (786) 505-8446",
-      organizationWebsite: "https://www.elim.click",
+      legalName: "Friends of Misión Ejemplo Norte",
+      ein: "98-7654321",
+      organizationName: "Misión Ejemplo Norte",
+      supportEmail: "us-support@example.org",
+      organizationPhone: "+1 (555) 010-0100",
+      organizationWebsite: "https://www.example.org",
       organizationMailingAddress: [
-        "2885 Sanford Ave SW, PMB 41357",
-        "Grandville, MI 49418, USA"
+        "100 Example Ave SW, PMB 10000",
+        "Example City, NY 10001, USA"
       ],
-      signerName: "Mathieu Guély",
+      signerName: "María Ejemplo",
       signerTitle: "Treasurer"
     });
 
@@ -49,9 +49,9 @@ describe("Stripe U.S. PDF preview command", () => {
     const normalizedReceiptText = receiptText.replace(/\s+/gu, " ");
     expect(receiptText).toContain("SAMPLE PREVIEW DONOR");
     expect(receiptText).toContain("pi_sample_receipt_2025_0413");
-    expect(normalizedReceiptText).toContain("Friends of Misión Cristiana Elim");
-    expect(receiptText).toContain("EIN 82-0889012");
-    expect(receiptText).toContain("fmce@example.org");
+    expect(normalizedReceiptText).toContain("Friends of Misión Ejemplo Norte");
+    expect(receiptText).toContain("EIN 98-7654321");
+    expect(receiptText).toContain("us-support@example.org");
     expect(receiptText).toContain("PAYMENT METHOD: Card");
     expect(receiptText).toContain("PAYMENT ID: pi_sample_receipt_2025_0413");
     expect(receiptText).not.toMatch(/12-3456789|giving@example\.org|555-01/u);
@@ -60,10 +60,10 @@ describe("Stripe U.S. PDF preview command", () => {
     const normalizedAnnualText = annualText.replace(/\s+/gu, " ");
     expect(annualText).toContain("SAMPLE PREVIEW DONOR");
     expect(annualText).toContain("pi_sample_annual_2025");
-    expect(normalizedAnnualText).toContain("Misión Cristiana Elim");
-    expect(annualText).not.toContain("Friends of Misión Cristiana Elim");
-    expect(annualText).toContain("EIN 82-0889012");
-    expect(annualText).toContain("fmce@example.org · +1 (786) 505-8446");
+    expect(normalizedAnnualText).toContain("Misión Ejemplo Norte");
+    expect(annualText).not.toContain("Friends of Misión Ejemplo Norte");
+    expect(annualText).toContain("EIN 98-7654321");
+    expect(annualText).toContain("us-support@example.org · +1 (555) 010-0100");
     expect(annualText).toContain("PAYMENT METHOD");
     expect(annualText).toContain("Apple Pay");
     expect(annualText).toContain("ACH Direct Debit");

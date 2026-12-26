@@ -1,3 +1,4 @@
+import { isTransmissionDeferred } from "../../shared/documentActions";
 import { emailTemplateBodyHtml } from "../../shared/emailTemplateHtml";
 import { EL_SALVADOR_TIME_ZONE } from "../../shared/legalWindows";
 import { formatCents } from "../../shared/money";
@@ -63,6 +64,8 @@ export function editableDonorEmailHtml(input: {
   brandColor?: string;
   supportEmail?: string;
   logoUrl?: string | null;
+  // Raw HTML placed after the editable body; callers pass only their own markup.
+  trailingHtml?: string;
 }): string {
   return emailDocument(
     input.organizationName,
@@ -70,8 +73,28 @@ export function editableDonorEmailHtml(input: {
     input.brandColor ?? DEFAULT_BRAND_COLOR,
     input.supportEmail,
     input.logoUrl,
-    [emailTemplateBodyHtml(input.bodyText)]
+    [emailTemplateBodyHtml(input.bodyText), input.trailingHtml ?? ""]
   );
+}
+
+export function donorLinkButtonHtml(input: {
+  introText: string;
+  label: string;
+  link: string;
+  brandColor?: string;
+}): string {
+  const brandColor = input.brandColor ?? DEFAULT_BRAND_COLOR;
+  return [
+    paragraphs(input.introText),
+    `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px auto 22px;">
+      <tr>
+        <td style="border-radius:8px;background:${brandColor};">
+          <a href="${escapeHtml(input.link)}" style="display:inline-block;padding:12px 28px;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:8px;">${escapeHtml(input.label)}</a>
+        </td>
+      </tr>
+    </table>`,
+    note(`Si el botón no funciona, copie y pegue este enlace en su navegador: ${input.link}`)
+  ].join("\n");
 }
 
 export function emailTemplatePlainText(bodyText: string): string {
@@ -275,7 +298,7 @@ function statusBanner(record: DteDocumentRecord): string {
   if (record.status === "INVALIDATED") {
     return `<div style="margin:0 0 18px;padding:10px 14px;border-radius:8px;background:#fdecec;border:1px solid #f2b8b5;color:#8c1d18;font-weight:bold;text-align:center;">DOCUMENTO INVALIDADO</div>`;
   }
-  if (record.status === "CONTINGENCY_PENDING" || (record.status === "SIGNED" && record.transmission_deferred_at)) {
+  if (record.status === "CONTINGENCY_PENDING" || isTransmissionDeferred(record)) {
     // Banner en negrita: el adjunto es PROVISIONAL (sello TRANSITORIO); la versión
     // definitiva con Sello de Recepción llega automáticamente al aceptar MH.
     return `<div style="margin:0 0 18px;padding:10px 14px;border-radius:8px;background:#fdf3e1;border:1px solid #ecd196;color:#7a5c00;font-weight:bold;text-align:center;">COMPROBANTE TRANSITORIO</div>`;

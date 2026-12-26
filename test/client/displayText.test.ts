@@ -86,6 +86,8 @@ describe("client display text", () => {
     expect(auditActionLabel("ALERT_EMAIL_UPDATED")).toBe("Correo de alertas actualizado");
     expect(auditActionLabel("DTE_TRANSMISSION_DEFERRED")).toBe("Transmisión diferida");
     expect(auditActionLabel("ALERT_SENT:MH_UNAVAILABLE")).toBe("Alerta enviada: Hacienda no disponible");
+    expect(auditActionLabel("ALERT_SENT:MH_RESULT_PENDING")).toBe("Alerta enviada: CDE sin resultado de Hacienda");
+    expect(auditActionLabel("ALERT_SENT:CDE_NOT_FINALIZED")).toBe("Alerta enviada: CDE aceptado sin terminar");
     expect(auditActionLabel("ALERT_SENT:DTE_FAILED")).toBe("Alerta enviada: DTE fallido");
     expect(auditActionLabel("ALERT_SENT:ADVANCED_CDE_FAILED")).toBe("Alerta enviada: CDE avanzado fallido");
     expect(auditActionLabel("ALERT_SENT:CONTINGENCY_OPENED")).toBe("Alerta enviada: Periodo histórico abierto");
@@ -166,6 +168,7 @@ describe("audit log labels cover what the worker writes", () => {
     "DONATION_INTENT_BINDING_REJECTED",
     "DONOR_CERTIFICATE_SENT",
     "DONOR_CERTIFICATE_FAILED",
+    "DONOR_CERTIFICATE_REVIEW",
     "F960_EXPORTED",
     "F960_INSPECTION_EXPORTED",
     "N1CO_RECEIVED",

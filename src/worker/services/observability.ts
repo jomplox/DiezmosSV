@@ -77,9 +77,23 @@ const ERROR_EVENTS = new Set([
   "deferred_transmission_retry_failed",
   "deferred_transmission_retry_sweep_failed",
   "donation_intent_expiry_sweep_failed",
+  "donor_certificate_record_failed",
+  "fiscal_correction_audit_reconciliation_failed",
+  "fiscal_correction_message_failed",
+  "fiscal_correction_queue_failed",
+  "fiscal_correction_recovery_failed",
+  "invalidation_notice_audit_failed",
+  "invalidation_notice_failed",
+  "invalidation_notice_retry_failed",
   "issuance_message_failed",
   "manual_receipt_resend_audit_failed",
   "mark_intent_paid_from_webhook_failed",
+  "n1co_link_create_failed",
+  "n1co_link_prepare_failed",
+  "n1co_order_reconciliation_failed",
+  "n1co_status_sync_failed",
+  "n1co_switch_wompi_deactivation_failed",
+  "n1co_webhook_sync_failed",
   "password_reset_request_failed",
   "post_accept_finalization_failed",
   "post_accept_finalization_sweep_failed",
@@ -103,9 +117,15 @@ const ERROR_EVENTS = new Set([
   "stripe_checkout_claim_cleanup_retry",
   "stripe_checkout_create_failed",
   "stripe_checkout_finalize_deferred",
+  "stripe_checkout_lookup_failed",
+  "stripe_legacy_adoption_audit_failed",
+  "stripe_legacy_adoption_provider_failed",
+  "stripe_portal_capability_store_failed",
   "stripe_portal_create_failed",
   "stripe_webhook_secret_audit_failed",
   "stripe_webhook_processing_failed",
+  "fiscal_claim_alert_sweep_failed",
+  "unfinalized_cde_alert_sweep_failed",
   "unhandled_worker_request_error",
   "wompi_issuance_failure_list_failed",
   "wompi_issuance_retry_failed",
@@ -117,9 +137,11 @@ const ALERT_KINDS = new Set([
   "advanced_cde_failed",
   "branding_logo_fallback",
   "cert_expiring",
+  "cde_not_finalized",
   "dte_failed",
   "email_failed",
   "issuance_dead_lettered",
+  "mh_result_pending",
   "mh_unavailable",
   "provider_creation_capacity_exhausted",
   "retention_export_failed",
@@ -168,6 +190,22 @@ export function logOperationalAlert(env: Env, alertKind: string, entityType: str
     entity_type: allowlistedToken(entityType, ALERT_ENTITY_TYPES)
   };
   console.error(output);
+}
+
+export type MhSignInAddress = "test" | "central" | "production";
+
+/** MH's code only: its message is free text, and stays in the audit. */
+export function logMhSignInRefused(
+  env: Env,
+  { address, status, code }: { address: MhSignInAddress; status: number; code: string | null }
+): void {
+  console.error({
+    event: "mh_sign_in_refused",
+    app_env: allowlistedToken(safeProperty(env, "APP_ENV"), APP_ENVIRONMENTS),
+    sign_in_address: address,
+    mh_code: code ?? "unknown",
+    http_status: status
+  });
 }
 
 function allowlistedToken(value: unknown, allowed: ReadonlySet<string>): string {

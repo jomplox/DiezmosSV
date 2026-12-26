@@ -1,3 +1,14 @@
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as preflight from "../../scripts/d1-migration-preflight.mjs";
 
@@ -170,11 +181,12 @@ describe("D1 migration preflight", () => {
       ]),
       "array-row-secret"
     ]
-  ])("fails closed on %s", (_label, response, maliciousText) => {
-    expectSanitizedWranglerFailure(
-      () => preflight.runPreflightChecks(() => response),
-      maliciousText
-    );
+  ])("fails closed on %s", async (_label, response, maliciousText) => {
+    const error = await preflight
+      .runPreflightChecks(() => response)
+      .then(() => null, (reason: unknown) => String(reason));
+    expect(error).toContain(INVALID_WRANGLER_RESPONSE);
+    expect(error).not.toContain(maliciousText);
   });
 
   it.each([
@@ -360,14 +372,14 @@ describe("D1 migration preflight", () => {
     });
   });
 
-  it("queries no evidence values for a fresh database", () => {
+  it("queries no evidence values for a fresh database", async () => {
     const queries: string[] = [];
     const executeQuery = (query: string) => {
       queries.push(query);
       return wranglerRows([]);
     };
 
-    expect(preflight.inspectEmailDeliveryEvidenceMigration(executeQuery).state)
+    expect((await preflight.inspectEmailDeliveryEvidenceMigration(executeQuery)).state)
       .toBe("fresh");
     expect(queries).toEqual([
       preflight.D1_MIGRATIONS_TABLE_QUERY,
@@ -375,7 +387,7 @@ describe("D1 migration preflight", () => {
     ]);
   });
 
-  it("does not aggregate evidence when 0004 is pending on a legacy table", () => {
+  it("does not aggregate evidence when 0004 is pending on a legacy table", async () => {
     const queries: string[] = [];
     const executeQuery = (query: string) => {
       queries.push(query);
@@ -388,14 +400,14 @@ describe("D1 migration preflight", () => {
       return wranglerRows([]);
     };
 
-    expect(preflight.inspectEmailDeliveryEvidenceMigration(executeQuery).state)
+    expect((await preflight.inspectEmailDeliveryEvidenceMigration(executeQuery)).state)
       .toBe("legacy-pending");
     expect(queries).toContain(preflight.MIGRATION_0004_LEDGER_QUERY);
     expect(queries).toContain(preflight.EMAIL_DELIVERY_EVIDENCE_COLUMNS_QUERY);
     expect(queries).toHaveLength(4);
   });
 
-  it("does not inspect columns or values after exact 0004 is recorded", () => {
+  it("does not inspect columns or values after exact 0004 is recorded", async () => {
     const queries: string[] = [];
     const executeQuery = (query: string) => {
       queries.push(query);
@@ -411,7 +423,7 @@ describe("D1 migration preflight", () => {
       throw new Error("evidence values must not be queried");
     };
 
-    expect(preflight.inspectEmailDeliveryEvidenceMigration(executeQuery).state)
+    expect((await preflight.inspectEmailDeliveryEvidenceMigration(executeQuery)).state)
       .toBe("recorded");
     expect(queries).toEqual([
       preflight.D1_MIGRATIONS_TABLE_QUERY,
@@ -420,7 +432,7 @@ describe("D1 migration preflight", () => {
     ]);
   });
 
-  it("aggregates only present partial evidence columns and allows a zero count", () => {
+  it("aggregates only present partial evidence columns and allows a zero count", async () => {
     let aggregateQuery = "";
     const executeQuery = (query: string) => {
       if (query === preflight.D1_MIGRATIONS_TABLE_QUERY) {
@@ -437,14 +449,14 @@ describe("D1 migration preflight", () => {
       return wranglerRows([{ populated_evidence_count: 0 }]);
     };
 
-    expect(preflight.inspectEmailDeliveryEvidenceMigration(executeQuery).state)
+    expect((await preflight.inspectEmailDeliveryEvidenceMigration(executeQuery)).state)
       .toBe("pending-unpopulated");
     expect(aggregateQuery).toContain("email_type IS NOT NULL");
     expect(aggregateQuery).toContain("pdf_sha256 IS NOT NULL");
     expect(aggregateQuery).not.toContain("provider_delivery_id IS NOT NULL");
   });
 
-  it("blocks a populated partial evidence-column set with a count-only error", () => {
+  it("blocks a populated partial evidence-column set with a count-only error", async () => {
     const executeQuery = (query: string) => {
       if (query === preflight.D1_MIGRATIONS_TABLE_QUERY) {
         return wranglerRows([{ name: "d1_migrations" }]);
@@ -458,7 +470,7 @@ describe("D1 migration preflight", () => {
       }
       return wranglerRows([{ populated_evidence_count: 3 }]);
     };
-    const state = preflight.inspectEmailDeliveryEvidenceMigration(executeQuery);
+    const state = await preflight.inspectEmailDeliveryEvidenceMigration(executeQuery);
 
     expect(() => preflight.assertEmailDeliveryEvidenceMigrationSafe(state)).toThrow(
       "Migration blocked: 3 email delivery rows contain populated evidence while 0004_email_delivery_evidence.sql is pending; no row was changed."
@@ -479,7 +491,7 @@ describe("D1 migration preflight", () => {
     }
   });
 
-  it("blocks risky evidence before reaching the legal-DTE query", () => {
+  it("blocks risky evidence before reaching the legal-DTE query", async () => {
     const executeQuery = (query: string) => {
       if (query === preflight.D1_MIGRATIONS_TABLE_QUERY) {
         return wranglerRows([{ name: "d1_migrations" }]);
@@ -497,12 +509,12 @@ describe("D1 migration preflight", () => {
       throw new Error("the legal-DTE query must not run after evidence blocks");
     };
 
-    expect(() => preflight.runPreflightChecks(executeQuery)).toThrow(
+    await expect(preflight.runPreflightChecks(executeQuery)).rejects.toThrow(
       /1 email delivery rows.*0004_email_delivery_evidence\.sql is pending/i
     );
   });
 
-  it("keeps the duplicate legal-DTE guard in the shared preflight path", () => {
+  it("keeps the duplicate legal-DTE guard in the shared preflight path", async () => {
     const executeQuery = (query: string) => {
       if (query === preflight.D1_MIGRATIONS_TABLE_QUERY) {
         return wranglerRows([{ name: "d1_migrations" }]);
@@ -521,8 +533,90 @@ describe("D1 migration preflight", () => {
       ]);
     };
 
-    expect(() => preflight.runPreflightChecks(executeQuery)).toThrow(
+    await expect(preflight.runPreflightChecks(executeQuery)).rejects.toThrow(
       /manual review.*wompi_duplicate/i
     );
+  });
+});
+
+describe("D1 migration preflight CLI", () => {
+  it("does not reach Wrangler when release provenance cannot be verified", () => {
+    const root = mkdtempSync(join(tmpdir(), "diezmos-preflight-"));
+    try {
+      const repositoryRoot = join(root, "repository");
+      const binDirectory = join(repositoryRoot, "node_modules", ".bin");
+      mkdirSync(binDirectory, { recursive: true });
+      const marker = join(root, "wrangler-ran");
+      const wrangler = join(binDirectory, "wrangler");
+      writeFileSync(
+        wrangler,
+        `#!/bin/sh\ntouch "${marker}"\necho '[{"results":[],"success":true}]'\n`
+      );
+      chmodSync(wrangler, 0o755);
+      const configPath = join(root, "wrangler.toml");
+      writeFileSync(configPath, [
+        'send_email = [{ name = "EMAIL" }]',
+        "[env.staging]",
+        'send_email = [{ name = "EMAIL" }]',
+        "[env.production]",
+        'send_email = [{ name = "EMAIL" }]'
+      ].join("\n"), { mode: 0o600 });
+
+      const result = spawnSync(
+        process.execPath,
+        [
+          resolve(import.meta.dirname, "../../scripts/d1-migration-preflight.mjs"),
+          "--binding", "DB",
+          "--env", "staging"
+        ],
+        {
+          cwd: repositoryRoot,
+          env: {
+            PATH: process.env.PATH,
+            HOME: root,
+            DIEZMOSSV_WRANGLER_CONFIG: configPath
+          } as unknown as NodeJS.ProcessEnv,
+          encoding: "utf8"
+        }
+      );
+
+      expect(existsSync(marker)).toBe(false);
+      expect(result.status).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("D1 migration preflight runner", () => {
+  it("sends every query through the private Wrangler runner and closes it", async () => {
+    const runs: string[][] = [];
+    let cleanups = 0;
+
+    await expect(
+      preflight.runPreflight({
+        binding: "DB",
+        environment: "staging",
+        createRunner: () => ({
+          configPath: "unused",
+          run: async (args, options) => {
+            expect(options).toEqual({ capture: true });
+            runs.push(args);
+            return wranglerRows([]);
+          },
+          terminate: () => {},
+          cleanup: () => {
+            cleanups += 1;
+          }
+        })
+      })
+    ).resolves.toEqual({ dteDocumentsTableExists: false });
+
+    expect(runs.map((args) => args.slice(0, -1))).toEqual(
+      Array.from({ length: 3 }, () => [
+        "d1", "execute", "DB", "--env", "staging", "--remote", "--json", "--command"
+      ])
+    );
+    expect(cleanups).toBe(1);
   });
 });

@@ -11,7 +11,6 @@ import {
   renderStripeAnnualStatementPdf,
   sendStripeAnnualStatements,
   stripeAnnualStatementEmailContent,
-  stripeUsCurrentYear,
   stripeUsYearWindow,
   type RenderStripeAnnualStatementPdfInput,
   type StripeAnnualStatementDocumentEvidence
@@ -21,7 +20,7 @@ import * as stripePdfAssets from "../../src/worker/services/stripePdfAssets";
 import { Repository } from "../../src/worker/storage/repository";
 import type { StripeAnnualStatementGift } from "../../src/worker/storage/repository/stripeAnnualStatements";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { sqliteD1 } from "./support/sqliteD1";
 
@@ -51,29 +50,21 @@ describe("Stripe U.S. annual statement calendar", () => {
       endIso: "2026-01-01T05:00:00.000Z"
     });
   });
-
-  it("derives the current statement year in the validated U.S. timezone", () => {
-    const boundary = new Date("2026-01-01T00:30:00.000Z");
-
-    expect(stripeUsCurrentYear({ STRIPE_MOCK_MODE: "1" }, boundary)).toBe(2025);
-    expect(stripeUsCurrentYear({ STRIPE_US_TIME_ZONE: "America/Los_Angeles" }, boundary)).toBe(2025);
-    expect(() => stripeUsCurrentYear({ STRIPE_US_TIME_ZONE: "Not/AZone" }, boundary)).toThrow(/STRIPE_US_TIME_ZONE/);
-  });
 });
 
 describe("Stripe U.S. annual statement snapshot and rendering", () => {
   it("embeds the approved logo asset for annual legal statements", () => {
     const assets = stripePdfAssets as Record<string, unknown>;
-    const bytes = assets.STRIPE_ANNUAL_FMCE_LOGO_BYTES as Uint8Array;
+    const bytes = assets.STRIPE_ANNUAL_LOGO_BYTES as Uint8Array;
 
-    expect(assets.STRIPE_ANNUAL_FMCE_LOGO_SHA256)
+    expect(assets.STRIPE_ANNUAL_LOGO_SHA256)
       .toBe("ac235e246a9d15381b32501f49eec7e8f8fb60a52214e0fde9a6595e5c67e19c");
     expect(createHash("sha256").update(bytes).digest("hex"))
       .toBe("ac235e246a9d15381b32501f49eec7e8f8fb60a52214e0fde9a6595e5c67e19c");
     expect(pngDimensions(bytes)).toEqual({ width: 2393, height: 672 });
   });
 
-  it("rejects annual snapshots that claim any logo other than the immutable FMCE PNG", async () => {
+  it("rejects annual snapshots that claim any logo other than the immutable annual statement PNG", async () => {
     const invalidLogos = [
       null,
       { format: "jpeg", hash: "ac235e246a9d15381b32501f49eec7e8f8fb60a52214e0fde9a6595e5c67e19c" },
@@ -93,7 +84,7 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
         donorEmail: "logo-evidence@example.org",
         document,
         gifts: [gift({ id: "gift_logo_evidence" })]
-      })).rejects.toThrow(/immutable FMCE PNG/i);
+      })).rejects.toThrow(/immutable annual statement PNG/i);
     }
   });
 
@@ -158,13 +149,13 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
       key: "ana@example.org",
       name: "Ana",
       email: "ana@example.org",
-      phone: "+1 281 974 9002",
+      phone: "+1 555 555 0192",
       address: {
-        line1: "332 Tangle Birch Court",
+        line1: "100 Nonexistent Street",
         line2: null,
-        city: "Montgomery",
+        city: "Sampletown",
         state: "TX",
-        postalCode: "77316",
+        postalCode: "00000",
         country: "US"
       }
     });
@@ -278,48 +269,48 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
   it("matches the supplied two-page annual giving statement composition", async () => {
     const drawText = vi.spyOn(PDFPage.prototype, "drawText");
     const drawSvgPath = vi.spyOn(PDFPage.prototype, "drawSvgPath");
-    const amounts = [34700, 17000, 21600, 17000, 18300, 18500, 28650, 85100, 17000, 22100, 21100, 38400, 21800, 14800, 33200, 16000, 22000];
-    const dates = ["01-03", "01-16", "02-02", "02-20", "03-01", "03-16", "04-05", "06-22", "07-03", "07-18", "08-01", "08-31", "09-16", "10-03", "11-06", "11-18", "12-04"];
+    const amounts = Array.from({ length: 17 }, (_, index) => 10_000 + index * 1_000);
+    const dates = ["01-10", "01-20", "02-10", "02-20", "03-10", "03-20", "04-10", "04-20", "05-10", "05-20", "06-10", "06-20", "07-10", "07-20", "08-10", "08-20", "09-10"];
     const snapshot = await buildStripeAnnualStatementSnapshot({
       year: 2025,
       livemode: false,
       donorKey: "annual@example.org",
-      donorName: "Herlinda Trejo",
+      donorName: "Elena Ficticia",
       donorEmail: "annual@example.org",
       document: statementDocument({
-        legalName: "Friends of Misión Cristiana Elim",
-        ein: "82-0889012",
+        legalName: "Friends of Misión Ejemplo Norte",
+        ein: "98-7654321",
         organizationContact: {
-          phone: "+1 (786) 505-8446",
-          website: "https://www.elim.click",
+          phone: "+1 (555) 010-0100",
+          website: "https://www.example.org",
           mailingAddress: [
-            "2885 Sanford Ave SW, PMB 41357",
-            "Grandville, MI 49418, USA"
+            "100 Example Ave SW, PMB 10000",
+            "Example City, NY 10001, USA"
           ]
         },
         email: {
-          organizationName: "Misión Cristiana Elim",
-          supportEmail: "fmce@example.org",
+          organizationName: "Misión Ejemplo Norte",
+          supportEmail: "us-support@example.org",
           logoUrl: null,
-          senderName: "Misión Cristiana Elim",
-          replyToAddress: "fmce@example.org"
+          senderName: "Misión Ejemplo Norte",
+          replyToAddress: "us-support@example.org"
         }
       }),
       gifts: amounts.map((amount_cents, index) => gift({
         id: `gift_${index + 1}`,
-        source_id: String(32180 + index),
-        stripe_payment_intent_id: String(32180 + index),
+        source_id: String(90000 + index),
+        stripe_payment_intent_id: String(90000 + index),
         payment_method_type: index === 0 ? "card" : "us_bank_account",
         payment_method_wallet: index === 0 ? "google_pay" : null,
         settled_at: `2025-${dates[index]}T12:00:00.000Z`,
         amount_cents,
-        donor_phone: "+1 281 974 9002",
+        donor_phone: "+1 555 555 0192",
         donor_address_json: JSON.stringify({
-          line1: "332 Tangle Birch Court",
+          line1: "100 Nonexistent Street",
           line2: null,
-          city: "Montgomery",
+          city: "Sampletown",
           state: "TX",
-          postalCode: "77316",
+          postalCode: "00000",
           country: "US"
         })
       }))
@@ -360,21 +351,21 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
       expect(pageOne).toContain(label);
     }
     expect(pageOne).toContain("January 1, 2025 – December 31, 2025");
-    expect(pageOne).toContain("Misión Cristiana Elim");
-    expect(pageOne).not.toContain("Friends of Misión Cristiana Elim");
+    expect(pageOne).toContain("Misión Ejemplo Norte");
+    expect(pageOne).not.toContain("Friends of Misión Ejemplo Norte");
     expect(normalizedPageOne).toContain("No goods or services were provided to you in exchange for these contributions.");
     expect(pageOne).toContain("Malaquías 3:10");
-    expect(pageOne).toContain("fmce@example.org · +1 (786) 505-8446");
-    expect(pageOne).toContain("https://www.elim.click");
-    expect(pageOne).toContain("2885 Sanford Ave SW, PMB 41357");
-    expect(pageOne).toContain("332 Tangle Birch Court");
-    expect(pageOne).toContain("Montgomery, TX 77316, United States");
-    expect(pageOne).toContain("+1 281 974 9002");
-    expect(pageOne).toContain("32180");
+    expect(pageOne).toContain("us-support@example.org · +1 (555) 010-0100");
+    expect(pageOne).toContain("https://www.example.org");
+    expect(pageOne).toContain("100 Example Ave SW, PMB 10000");
+    expect(pageOne).toContain("100 Nonexistent Street");
+    expect(pageOne).toContain("Sampletown, TX 00000, United States");
+    expect(pageOne).toContain("+1 555 555 0192");
+    expect(pageOne).toContain("90000");
     expect(pageOne).toContain("Google Pay");
     expect(pageOne).toContain("ACH Direct Debit");
-    expect(pageOne).not.toContain("32185");
-    expect(pageTwo).toContain("32185");
+    expect(pageOne).not.toContain("90005");
+    expect(pageTwo).toContain("90005");
     expect(pageTwo).toContain("TOTAL — 17");
     expect(pageTwo).toContain("CONTRIBUTIONS");
     expect(pageTwo).toContain("Page 2 of 2");
@@ -402,7 +393,7 @@ describe("Stripe U.S. annual statement snapshot and rendering", () => {
       expect.objectContaining({ x: 52.854, size: 9.9 })
     ]);
     expect(drawText.mock.calls).toContainEqual([
-      "$4,472.50",
+      "$3,060.00",
       expect.objectContaining({ x: 326.176, size: 20 })
     ]);
     expect(drawText.mock.calls).toContainEqual([
@@ -711,8 +702,7 @@ describe("Stripe U.S. annual statement preview and delivery", () => {
     const db = sqliteD1(database);
     repo = new Repository(db);
     emailSend = vi.fn().mockResolvedValue({ messageId: "annual-provider-id" });
-    workerEnv = env(new InMemoryD1(), {
-      DB: db,
+    workerEnv = env(db, {
       APP_ENV: "local",
       STRIPE_MOCK_MODE: "1",
       MOCK_EXTERNAL_SERVICES: "false",
@@ -855,94 +845,38 @@ describe("Stripe U.S. annual statement preview and delivery", () => {
     expect(normalizedText).toMatch(/Statement No\. AGS-2025-[A-F0-9]{8}/);
   });
 
-  it("reserves newly mapped annual evidence with the exact FMCE display name", async () => {
-    seedGift(database, gift({ id: "gift_annual_legal_name_display" }));
-    const configuredEnv = configuredAnnualEnv(
-      workerEnv,
-      "FRIENDS OF MISION CRISTIANA ELIM"
-    );
-
-    await expect(sendStripeAnnualStatements(configuredEnv, repo, 2025, false, "user_operator", {
-      donor: "ana@example.org",
-      now: "2026-01-10T12:00:00.000Z"
-    })).resolves.toMatchObject({ sent: 1, failed: 0, review: 0 });
-
-    const row = database.prepare(
-      "SELECT snapshot_json FROM stripe_annual_statement_deliveries"
-    ).get() as { snapshot_json: string };
-    expect(JSON.parse(row.snapshot_json)).toMatchObject({
-      document: { legalName: "Friends of Misión Cristiana Elim" }
-    });
-    expect(configuredEnv.STRIPE_US_LEGAL_NAME).toBe("FRIENDS OF MISION CRISTIANA ELIM");
-  });
-
-  it("keeps frozen annual snapshot bytes unchanged across mapped read and corrected delivery", async () => {
-    const annualGift = gift({ id: "gift_frozen_annual_legal_name" });
-    seedGift(database, annualGift);
-    const frozen = await buildStripeAnnualStatementSnapshot({
-      year: 2025,
-      livemode: false,
-      donorKey: "ana@example.org",
-      donorName: "Ana",
-      donorEmail: "ana@example.org",
-      document: statementDocument({
-        legalName: "FRIENDS OF MISION CRISTIANA ELIM",
-        ein: "82-0889012",
-        organizationContact: {
-          phone: "+1 (786) 505-8446",
-          website: "https://www.elim.click",
-          mailingAddress: [
-            "2885 Sanford Ave SW, PMB 41357",
-            "Grandville, MI 49418, USA"
-          ]
-        }
-      }),
-      gifts: [annualGift]
-    });
-    insertSentStatement(database, "delivery_frozen_annual_legal_name", frozen);
-    const frozenBytes = Buffer.from(frozen.canonicalJson, "utf8");
-
-    await expect(sendStripeAnnualStatements(
-      configuredAnnualEnv(workerEnv, "FRIENDS OF MISION CRISTIANA ELIM"),
+  it("revises a sent annual statement only when the stored legal name changes", async () => {
+    seedGift(database, gift({ id: "gift_annual_legal_name" }));
+    const send = (legalName: string, now: string) => sendStripeAnnualStatements(
+      configuredAnnualEnv(workerEnv, legalName),
       repo,
       2025,
       false,
       "user_operator",
-      { donor: "ana@example.org", now: "2026-01-10T12:01:00.000Z" }
-    )).resolves.toMatchObject({ sent: 1, failed: 0, review: 0 });
-
-    const rows = database.prepare(
-      `SELECT id, revision, supersedes_delivery_id, status, snapshot_hash, snapshot_json
+      { donor: "ana@example.org", now }
+    );
+    const rows = () => database.prepare(
+      `SELECT revision, status, snapshot_hash, snapshot_json
          FROM stripe_annual_statement_deliveries ORDER BY revision`
-    ).all() as Array<{
-      id: string;
-      revision: number;
-      supersedes_delivery_id: string | null;
-      status: string;
-      snapshot_hash: string;
-      snapshot_json: string;
-    }>;
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({
-      id: "delivery_frozen_annual_legal_name",
-      revision: 1,
-      supersedes_delivery_id: null,
-      status: "SENT",
-      snapshot_hash: frozen.hash
-    });
-    expect(Buffer.from(rows[0]!.snapshot_json, "utf8").equals(frozenBytes)).toBe(true);
-    expect(JSON.parse(rows[0]!.snapshot_json)).toMatchObject({
-      document: { legalName: "FRIENDS OF MISION CRISTIANA ELIM" }
-    });
-    expect(rows[1]).toMatchObject({
-      revision: 2,
-      supersedes_delivery_id: "delivery_frozen_annual_legal_name",
-      status: "SENT"
-    });
-    expect(JSON.parse(rows[1]!.snapshot_json)).toMatchObject({
-      document: { legalName: "Friends of Misión Cristiana Elim" }
-    });
+    ).all() as Array<{ revision: number; status: string; snapshot_hash: string; snapshot_json: string }>;
+    const storedNames = () => rows().map((row) => JSON.parse(row.snapshot_json).document.legalName);
+
+    await expect(send("Friends of Misión Ejemplo Norte", "2026-01-10T12:00:00.000Z"))
+      .resolves.toMatchObject({ sent: 1, skipped: 0, failed: 0, review: 0 });
+    const [frozen] = rows();
+    expect(storedNames()).toEqual(["Friends of Misión Ejemplo Norte"]);
+
+    await expect(send("  Friends of Misión Ejemplo Norte\n", "2026-01-10T12:01:00.000Z"))
+      .resolves.toMatchObject({ sent: 0, skipped: 1, failed: 0, review: 0 });
+    expect(rows()).toEqual([frozen]);
     expect(emailSend).toHaveBeenCalledTimes(1);
+
+    await expect(send("FRIENDS OF MISION EJEMPLO NORTE", "2026-01-10T12:02:00.000Z"))
+      .resolves.toMatchObject({ sent: 1, skipped: 0, failed: 0, review: 0 });
+    expect(rows()[0]).toEqual(frozen);
+    expect(rows()[1]).toMatchObject({ revision: 2, status: "SENT" });
+    expect(storedNames()).toEqual(["Friends of Misión Ejemplo Norte", "FRIENDS OF MISION EJEMPLO NORTE"]);
+    expect((emailSend.mock.calls[1]![0] as { subject: string }).subject).toContain("corregida");
   });
 
   it("keeps mutable email branding separate from immutable annual artwork evidence", async () => {
@@ -1349,7 +1283,7 @@ describe("Stripe U.S. annual statement preview and delivery", () => {
     expect(await sendStripeAnnualStatements(workerEnv, repo, 2025, false, "user_operator", {
       donor: "ana@example.org",
       now: "2026-01-10T12:00:00.000Z"
-    })).toMatchObject({ sent: 0, skipped: 1, failed: 0, review: 0 });
+    })).toMatchObject({ sent: 0, skipped: 0, held: 1, failed: 0, review: 0 });
 
     database.prepare(
       "UPDATE stripe_gifts SET refunded_amount_cents = 100, status = 'PARTIALLY_REFUNDED' WHERE id = 'gift_duplicate_pending'"
@@ -1357,7 +1291,7 @@ describe("Stripe U.S. annual statement preview and delivery", () => {
     expect(await sendStripeAnnualStatements(workerEnv, repo, 2025, false, "user_operator", {
       donor: "ana@example.org",
       now: "2026-01-10T12:01:00.000Z"
-    })).toMatchObject({ sent: 0, skipped: 1, failed: 0, review: 0 });
+    })).toMatchObject({ sent: 0, skipped: 1, held: 0, failed: 0, review: 0 });
     expect(emailSend).not.toHaveBeenCalled();
     expect(database.prepare(
       "SELECT id, status, attempt_count, failure_code FROM stripe_annual_statement_deliveries ORDER BY revision"
@@ -1714,14 +1648,14 @@ function gift(overrides: Partial<StripeAnnualStatementGift> & { id: string }): S
     currency: "usd",
     donor_name: overrides.donor_name ?? "Ana",
     donor_email: overrides.donor_email === undefined ? "ana@example.org" : overrides.donor_email,
-    donor_phone: overrides.donor_phone === undefined ? "+1 281 974 9002" : overrides.donor_phone,
+    donor_phone: overrides.donor_phone === undefined ? "+1 555 555 0192" : overrides.donor_phone,
     donor_address_json: overrides.donor_address_json === undefined
       ? JSON.stringify({
-          line1: "332 Tangle Birch Court",
+          line1: "100 Nonexistent Street",
           line2: null,
-          city: "Montgomery",
+          city: "Sampletown",
           state: "TX",
-          postalCode: "77316",
+          postalCode: "00000",
           country: "US"
         })
       : overrides.donor_address_json,
@@ -1796,35 +1730,6 @@ function insertPendingStatement(
   );
 }
 
-function insertSentStatement(
-  database: ReturnType<typeof migratedDatabase>,
-  id: string,
-  snapshot: Awaited<ReturnType<typeof buildStripeAnnualStatementSnapshot>>
-): void {
-  database.prepare(
-    `INSERT INTO stripe_annual_statement_deliveries (
-       id, year, livemode, donor_key, donor_name, donor_email,
-       snapshot_hash, snapshot_json, revision, supersedes_delivery_id,
-       status, attempt_count, processing_claim_id, lease_expires_at,
-       dispatch_started_at, provider_id_hash, failure_code, retry_safe,
-       sent_at, created_at, updated_at
-     ) VALUES (?, 2025, 0, ?, ?, ?, ?, ?, 1, NULL,
-       'SENT', 1, NULL, NULL, ?, ?, NULL, 0, ?, ?, ?)`
-  ).run(
-    id,
-    snapshot.donor.key,
-    snapshot.donor.name,
-    snapshot.donor.email,
-    snapshot.hash,
-    snapshot.canonicalJson,
-    "2026-01-10T11:00:00.000Z",
-    `sha256:${"f".repeat(64)}`,
-    "2026-01-10T11:00:00.000Z",
-    "2026-01-10T11:00:00.000Z",
-    "2026-01-10T11:00:00.000Z"
-  );
-}
-
 function configuredAnnualEnv(base: Env, legalName: string): Env {
   return {
     ...base,
@@ -1835,12 +1740,12 @@ function configuredAnnualEnv(base: Env, legalName: string): Env {
     STRIPE_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_annual_legal_name",
     STRIPE_BILLING_PORTAL_CONFIGURATION_ID: "bpc_annual_legal_name",
     STRIPE_US_LEGAL_NAME: legalName,
-    STRIPE_US_EIN: "82-0889012",
+    STRIPE_US_EIN: "98-7654321",
     STRIPE_US_TIME_ZONE: "America/New_York",
-    STRIPE_US_PHONE: "+1 (786) 505-8446",
-    STRIPE_US_WEBSITE: "https://www.elim.click",
-    STRIPE_US_MAILING_ADDRESS: "2885 Sanford Ave SW, PMB 41357\nGrandville, MI 49418, USA",
-    STRIPE_US_SIGNER_NAME: "Mathieu Guély",
+    STRIPE_US_PHONE: "+1 (555) 010-0100",
+    STRIPE_US_WEBSITE: "https://www.example.org",
+    STRIPE_US_MAILING_ADDRESS: "100 Example Ave SW, PMB 10000\nExample City, NY 10001, USA",
+    STRIPE_US_SIGNER_NAME: "María Ejemplo",
     STRIPE_US_SIGNER_TITLE: "Treasurer"
   };
 }

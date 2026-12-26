@@ -1,12 +1,15 @@
+import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { INTENT_EXPIRY_SWEEP_LIMIT } from "../../src/worker/storage/repository";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { makeIntent } from "./fixtures";
+import { env } from "./support/env";
+import { insertRow, storedRows } from "./support/rows";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
 import { migratedDatabase } from "./support/migratedDatabase";
-import { sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { sha256Hex } from "./support/workerFetchHelpers";
 
@@ -48,43 +51,46 @@ describe("donation intents", () => {
     [undefined, { amount: "25.00", giftType: "DIEZMO" }],
     ["preview", { amount: "25.00", giftType: "DIEZMO" }]
   ] as const)("rejects payment creation in APP_ENV %s before DB or Wompi work", async (appEnv, body) => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
     const outbound = vi.spyOn(globalThis, "fetch");
     const response = await worker.fetch(
       intentRequest(body as Record<string, unknown>),
-      env(db, { APP_ENV: appEnv })
+      env(d1.database, { APP_ENV: appEnv })
     );
 
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toMatchObject({
       error: "payment_collection_disabled"
     });
-    expect(db.preparedSql).toHaveLength(0);
-    expect(db.donationIntents).toHaveLength(0);
+    expect(d1.statements).toEqual([]);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
     expect(outbound).not.toHaveBeenCalled();
   });
 
   it("rejects payment creation for a non-string runtime APP_ENV before DB or Wompi work", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
     const outbound = vi.spyOn(globalThis, "fetch");
     const response = await worker.fetch(
       intentRequest(validIntentBody()),
-      env(db, { APP_ENV: 42 } as unknown as Partial<Env>)
+      env(d1.database, { APP_ENV: 42 } as unknown as Partial<Env>)
     );
 
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toMatchObject({
       error: "payment_collection_disabled"
     });
-    expect(db.preparedSql).toHaveLength(0);
-    expect(db.donationIntents).toHaveLength(0);
+    expect(d1.statements).toEqual([]);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
     expect(outbound).not.toHaveBeenCalled();
   });
 
   it("blocks public donation mutations during an emergency shutdown before DB or Wompi work", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
     const outbound = vi.spyOn(globalThis, "fetch");
-    const testEnv = env(db, {
+    const testEnv = env(d1.database, {
       APP_ENV: "production",
       DONATION_INTAKE_DISABLED: "true"
     });
@@ -105,14 +111,54 @@ describe("donation intents", () => {
       });
     }
 
-    expect(db.preparedSql).toHaveLength(0);
-    expect(db.donationIntents).toHaveLength(0);
+    expect(d1.statements).toEqual([]);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
     expect(outbound).not.toHaveBeenCalled();
   });
 
+  it("snapshots the configured gift purpose on full and draft intents", async () => {
+    const db = migratedDatabase();
+    const purposeEnv = env(sqliteD1(db), {
+      GIFT_PURPOSES: JSON.stringify({
+        campana: "Campaña de ejemplo",
+        con_correo: { label: "Campaña con correo", emails: {} }
+      })
+    });
+
+    const full = await worker.fetch(intentRequest(validIntentBody({ purpose: "campana" })), purposeEnv);
+    const draft = await worker.fetch(intentRequest({ amount: "25.00", giftType: "OFRENDA", purpose: "con_correo" }), purposeEnv);
+    const plain = await worker.fetch(intentRequest(validIntentBody()), purposeEnv);
+
+    expect([full.status, draft.status, plain.status]).toEqual([201, 201, 201]);
+    expect(storedRows(db, "donation_intents").map((intent) => intent.gift_purpose))
+      .toEqual(["Campaña de ejemplo", "Campaña con correo", null]);
+  });
+
+  // A purpose the receipt cannot name must stop the gift before it is given.
+  it.each([
+    ["an unknown code", JSON.stringify({ campana: "Campaña de ejemplo" }), "otra"],
+    ["an inherited object key", JSON.stringify({ campana: "Campaña de ejemplo" }), "toString"],
+    ["a value that is not text", JSON.stringify({ campana: "Campaña de ejemplo" }), { campana: true }],
+    ["no configured purposes", undefined, "campana"],
+    ["a broken configuration", "{campana", "campana"],
+    ["a blank label", JSON.stringify({ campana: "  " }), "campana"],
+    ["an email but no label", JSON.stringify({ campana: { emails: {} } }), "campana"],
+    ["a label too long for the receipt", JSON.stringify({ campana: "x".repeat(61) }), "campana"]
+  ])("rejects a gift purpose with %s before creating anything", async (_case, configured, purpose) => {
+    const db = migratedDatabase();
+    const response = await worker.fetch(
+      intentRequest(validIntentBody({ purpose })),
+      env(sqliteD1(db), { GIFT_PURPOSES: configured })
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: "invalid_gift_purpose" });
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
+  });
+
   it("creates a PENDING intent, attaches a mock Wompi link, and returns all three link fields", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody()), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody()), env(sqliteD1(db)));
 
     expect(response.status).toBe(201);
     const payload = (await response.json()) as { intentId: string; urlEnlace: string; urlEnlaceLargo: string; datosToken?: string };
@@ -121,8 +167,8 @@ describe("donation intents", () => {
     expect(payload.urlEnlaceLargo).toBe(`https://mock.wompi.sv/enlace-largo/${payload.intentId}`);
     expect(payload.datosToken).toBeUndefined();
 
-    expect(db.donationIntents).toHaveLength(1);
-    const intent = db.donationIntents[0];
+    expect(storedRows(db, "donation_intents")).toHaveLength(1);
+    const intent = storedRows(db, "donation_intents")[0];
     expect(intent.status).toBe("LINK_CREATED");
     expect(intent.amount_cents).toBe(2550);
     expect(intent.donor_document).toBe("10000001-9"); // stored canonically via formatDui
@@ -136,44 +182,36 @@ describe("donation intents", () => {
     expect(intent.provider_creation_claim_id).toBe(providerCreationClaims(db)[0].id);
 
     // Audit records the intent creation with amount + document type, never the number.
-    const audit = db.audits.find((row) => row.action === "DONATION_INTENT_CREATED");
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "DONATION_INTENT_CREATED");
     expect(audit).toBeDefined();
     expect(audit?.entity_type).toBe("donation_intent");
     expect(audit?.entity_id).toBe(payload.intentId);
     const metadata = JSON.stringify(audit?.metadata_json ?? "");
-    expect(metadata).not.toContain("04182769");
+    expect(metadata).not.toContain(VALID_DUI.slice(0, 8));
   });
 
   it("releases a Wompi provider claim when parent persistence fails", async () => {
-    const db = new InMemoryD1();
-    const prepare = db.prepare.bind(db);
-    db.prepare = (sql: string) => {
-      const statement = prepare(sql);
-      if (sql.includes("INSERT INTO donation_intents")) {
-        statement.run = async () => {
-          throw new Error("injected donation persistence failure");
-        };
-      }
-      return statement;
-    };
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    d1.failOn("INSERT INTO donation_intents");
 
-    const response = await worker.fetch(intentRequest(validIntentBody()), env(db));
+    const response = await worker.fetch(intentRequest(validIntentBody()), env(d1.database));
 
     expect(response.status).toBe(500);
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
     expect(providerCreationClaims(db)).toHaveLength(0);
   });
 
   it("atomically admits at most five overlapping intent creations from one IP", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
 
     const responses = await Promise.all(
-      Array.from({ length: 20 }, () => worker.fetch(intentRequest(validIntentBody()), env(db)))
+      Array.from({ length: 20 }, () => worker.fetch(intentRequest(validIntentBody()), env(sqliteD1(db))))
     );
 
     expect(responses.filter((response) => response.status === 201)).toHaveLength(5);
     expect(responses.filter((response) => response.status === 429)).toHaveLength(15);
-    expect(db.donationIntents).toHaveLength(5);
+    expect(storedRows(db, "donation_intents")).toHaveLength(5);
     const claims = providerCreationClaims(db);
     expect(claims).toHaveLength(5);
     const [claim] = claims;
@@ -182,7 +220,7 @@ describe("donation intents", () => {
   });
 
   it("groups compressed and long IPv6 variants by /64 while preserving the raw source IP", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const samePrefix = [
       "2001:0DB8:1234:5678::1",
       "2001:db8:1234:5678:0:0:0:2",
@@ -194,25 +232,25 @@ describe("donation intents", () => {
     for (const ip of samePrefix) {
       statuses.push((await worker.fetch(
         intentRequest(validIntentBody(), { "cf-connecting-ip": ip }),
-        env(db)
+        env(sqliteD1(db))
       )).status);
     }
     statuses.push((await worker.fetch(
       intentRequest(validIntentBody(), { "cf-connecting-ip": "2001:db8:1234:5678::99" }),
-      env(db)
+      env(sqliteD1(db))
     )).status);
     statuses.push((await worker.fetch(
       intentRequest(validIntentBody(), { "cf-connecting-ip": "2001:db8:1234:5679::1" }),
-      env(db)
+      env(sqliteD1(db))
     )).status);
 
     expect(statuses).toEqual([201, 201, 201, 201, 201, 429, 201]);
-    expect(db.donationIntents[0].client_ip).toBe("2001:0DB8:1234:5678::1");
+    expect(storedRows(db, "donation_intents")[0].client_ip).toBe("2001:0DB8:1234:5678::1");
     expect(new Set(providerCreationClaims(db).map((claim) => claim.client_key_hash)).size).toBe(2);
   });
 
   it("collapses malformed, bracketed, port, zone, proxy-list, and missing IPs into one bucket", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const malformed = [
       "",
       "[2001:db8::1]",
@@ -225,12 +263,12 @@ describe("donation intents", () => {
     for (const ip of malformed) {
       statuses.push((await worker.fetch(
         intentRequest(validIntentBody(), { "cf-connecting-ip": ip }),
-        env(db)
+        env(sqliteD1(db))
       )).status);
     }
 
     expect(statuses).toEqual([201, 201, 201, 201, 201, 429]);
-    expect(db.donationIntents[1].client_ip).toBe("[2001:db8::1]");
+    expect(storedRows(db, "donation_intents")[1].client_ip).toBe("[2001:db8::1]");
     expect(new Set(providerCreationClaims(db).map((claim) => claim.client_key_hash)).size).toBe(1);
   });
 
@@ -238,7 +276,7 @@ describe("donation intents", () => {
     const ipv6Database = migratedDatabase();
     const malformedDatabase = migratedDatabase();
     try {
-      const ipv6Env = { ...env(new InMemoryD1()), DB: sqliteD1(ipv6Database) };
+      const ipv6Env = env(sqliteD1(ipv6Database));
       const ipv6Addresses = [
         "2001:0DB8:AAAA:BBBB::1",
         "2001:db8:aaaa:bbbb:0:0:0:2",
@@ -260,7 +298,7 @@ describe("donation intents", () => {
         "SELECT client_ip FROM donation_intents ORDER BY created_at, rowid LIMIT 1"
       ).get()).toEqual({ client_ip: "2001:0DB8:AAAA:BBBB::1" });
 
-      const malformedEnv = { ...env(new InMemoryD1()), DB: sqliteD1(malformedDatabase) };
+      const malformedEnv = env(sqliteD1(malformedDatabase));
       const malformedStatuses: number[] = [];
       for (const ip of ["", "[::1]", "192.0.2.1:80", "fe80::1%lo0", "192.0.2.1,198.51.100.1", "bad"]) {
         malformedStatuses.push((await worker.fetch(
@@ -278,20 +316,20 @@ describe("donation intents", () => {
   it("counts unattributed rolling-deploy Wompi rows in the provider ceiling", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       for (let index = 0; index < 599; index += 1) {
-        db.donationIntents.push({
+        insertRow(db, "donation_intents", makeIntent({
           id: `legacy_intent_${index}`,
           client_ip: `198.51.100.${index + 1}`,
           provider_creation_claim_id: null,
           created_at: "2026-07-04T11:50:00.000Z"
-        });
+        }));
       }
 
       const responses = await Promise.all(
         Array.from({ length: 20 }, (_, index) => worker.fetch(
           intentRequest(validIntentBody(), { "cf-connecting-ip": `203.0.113.${index + 1}` }),
-          env(db)
+          env(sqliteD1(db))
         ))
       );
 
@@ -299,7 +337,7 @@ describe("donation intents", () => {
       expect(responses.filter((response) => response.status === 503)).toHaveLength(19);
       expect(responses.find((response) => response.status === 503)?.headers.get("Cache-Control"))
         .toBe("no-store");
-      expect(db.donationIntents).toHaveLength(600);
+      expect(storedRows(db, "donation_intents")).toHaveLength(600);
       expect(providerCreationClaims(db)).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -309,10 +347,10 @@ describe("donation intents", () => {
   it("rejects an oversized public intent body with 413 before any persistence", async () => {
     // A body over the 16 KiB cap is refused up front, so oversized spam never
     // reaches validation or the atomic D1 admission ledger.
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const response = await worker.fetch(
       intentRequest(validIntentBody({ filler: "x".repeat(17 * 1024) })),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(413);
@@ -320,79 +358,79 @@ describe("donation intents", () => {
       error: "request_body_too_large",
       message: "La solicitud es demasiado grande."
     });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("accepts a numeric amount and a type 37 free-form document without checksum rules", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const response = await worker.fetch(
       intentRequest(validIntentBody({ amount: 100, donorDocumentType: "37", donorDocument: "PASAPORTE-XZ-9" })),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(201);
-    expect(db.donationIntents[0].amount_cents).toBe(10000);
-    expect(db.donationIntents[0].donor_document).toBe("PASAPORTE-XZ-9");
+    expect(storedRows(db, "donation_intents")[0].amount_cents).toBe(10000);
+    expect(storedRows(db, "donation_intents")[0].donor_document).toBe("PASAPORTE-XZ-9");
     // Domestic intents never carry a país.
-    expect(db.donationIntents[0].donor_pais).toBeNull();
+    expect(storedRows(db, "donation_intents")[0].donor_pais).toBeNull();
     // Absent giftType stays null (legacy/US paths never send it).
-    expect(db.donationIntents[0].gift_type).toBeNull();
+    expect(storedRows(db, "donation_intents")[0].gift_type).toBeNull();
   });
 
   it("persists a chosen gift type (DIEZMO / OFRENDA) on the intent", async () => {
-    const diezmoDb = new InMemoryD1();
-    const diezmo = await worker.fetch(intentRequest(validIntentBody({ giftType: "DIEZMO" })), env(diezmoDb));
+    const diezmoDb = migratedDatabase();
+    const diezmo = await worker.fetch(intentRequest(validIntentBody({ giftType: "DIEZMO" })), env(sqliteD1(diezmoDb)));
     expect(diezmo.status).toBe(201);
-    expect(diezmoDb.donationIntents[0].gift_type).toBe("DIEZMO");
+    expect(storedRows(diezmoDb, "donation_intents")[0].gift_type).toBe("DIEZMO");
 
-    const ofrendaDb = new InMemoryD1();
-    const ofrenda = await worker.fetch(intentRequest(validIntentBody({ giftType: "OFRENDA" })), env(ofrendaDb));
+    const ofrendaDb = migratedDatabase();
+    const ofrenda = await worker.fetch(intentRequest(validIntentBody({ giftType: "OFRENDA" })), env(sqliteD1(ofrendaDb)));
     expect(ofrenda.status).toBe(201);
-    expect(ofrendaDb.donationIntents[0].gift_type).toBe("OFRENDA");
+    expect(storedRows(ofrendaDb, "donation_intents")[0].gift_type).toBe("OFRENDA");
   });
 
   it("rejects an invalid gift type without persisting the intent", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody({ giftType: "GIFT" })), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody({ giftType: "GIFT" })), env(sqliteD1(db)));
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({
       error: "invalid_gift_type",
       message: "Seleccione el tipo de aportación: diezmo u ofrenda."
     });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("still accepts an intent with no gift type at all (legacy / US paths)", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     // validIntentBody carries no giftType key.
-    const response = await worker.fetch(intentRequest(validIntentBody()), env(db));
+    const response = await worker.fetch(intentRequest(validIntentBody()), env(sqliteD1(db)));
 
     expect(response.status).toBe(201);
-    expect(db.donationIntents[0].gift_type).toBeNull();
+    expect(storedRows(db, "donation_intents")[0].gift_type).toBeNull();
   });
 
   it("creates a NIT (36) intent with canonical document storage and the razón social", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const response = await worker.fetch(
-      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06142803901121", donorName: "Empresa Ejemplo, S.A. de C.V." })),
-      env(db)
+      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06140000001121", donorName: "Empresa Ejemplo, S.A. de C.V." })),
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(201);
-    const intent = db.donationIntents[0];
+    const intent = storedRows(db, "donation_intents")[0];
     // Stored canonically as XXXX-XXXXXX-XXX-X regardless of input hyphenation.
-    expect(intent.donor_document).toBe("0614-280390-112-1");
+    expect(intent.donor_document).toBe("0614-000000-112-1");
     // The razón social rides in donor_name so the correlated CDE names the empresa,
     // not the Wompi cardholder.
     expect(intent.donor_name).toBe("Empresa Ejemplo, S.A. de C.V.");
   });
 
   it("rejects an empresa NIT without exactly 14 digits", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const response = await worker.fetch(
-      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "0614-280390-112", donorName: "Empresa Ejemplo" })),
-      env(db)
+      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "0614-000000-112", donorName: "Empresa Ejemplo" })),
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(400);
@@ -402,77 +440,77 @@ describe("donation intents", () => {
       error: "invalid_nit",
       message: "Ingrese el NIT de la empresa (14 dígitos)."
     });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("requires the razón social for NIT intents and caps it at 200 characters", async () => {
     const missing = await worker.fetch(
-      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06142803901121" })),
-      env(new InMemoryD1())
+      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06140000001121" })),
+      env(sqliteD1(migratedDatabase()))
     );
     expect(missing.status).toBe(400);
     await expect(missing.json()).resolves.toMatchObject({ error: "invalid_razon_social" });
 
     const tooLong = await worker.fetch(
-      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06142803901121", donorName: "x".repeat(201) })),
-      env(new InMemoryD1())
+      intentRequest(validIntentBody({ donorDocumentType: "36", donorDocument: "06140000001121", donorName: "x".repeat(201) })),
+      env(sqliteD1(migratedDatabase()))
     );
     expect(tooLong.status).toBe(400);
     await expect(tooLong.json()).resolves.toMatchObject({ error: "invalid_razon_social" });
   });
 
   it("bounds pasaporte (03) and carnet (02) documents to 5-20 chars and stores them uppercase", async () => {
-    const pasaporteDb = new InMemoryD1();
+    const pasaporteDb = migratedDatabase();
     const pasaporte = await worker.fetch(
       intentRequest(validIntentBody({ donorDocumentType: "03", donorDocument: "ab-123456" })),
-      env(pasaporteDb)
+      env(sqliteD1(pasaporteDb))
     );
     expect(pasaporte.status).toBe(201);
-    expect(pasaporteDb.donationIntents[0].donor_document).toBe("AB-123456");
+    expect(storedRows(pasaporteDb, "donation_intents")[0].donor_document).toBe("AB-123456");
 
-    const carnetDb = new InMemoryD1();
+    const carnetDb = migratedDatabase();
     const carnet = await worker.fetch(
       intentRequest(validIntentBody({ donorDocumentType: "02", donorDocument: "cr 2026-001" })),
-      env(carnetDb)
+      env(sqliteD1(carnetDb))
     );
     expect(carnet.status).toBe(201);
-    expect(carnetDb.donationIntents[0].donor_document).toBe("CR 2026-001");
+    expect(storedRows(carnetDb, "donation_intents")[0].donor_document).toBe("CR 2026-001");
 
     const tooShort = await worker.fetch(
       intentRequest(validIntentBody({ donorDocumentType: "03", donorDocument: "A123" })),
-      env(new InMemoryD1())
+      env(sqliteD1(migratedDatabase()))
     );
     expect(tooShort.status).toBe(400);
     await expect(tooShort.json()).resolves.toMatchObject({ error: "invalid_identity_document" });
 
     const tooLong = await worker.fetch(
       intentRequest(validIntentBody({ donorDocumentType: "02", donorDocument: "X".repeat(21) })),
-      env(new InMemoryD1())
+      env(sqliteD1(migratedDatabase()))
     );
     expect(tooLong.status).toBe(400);
     await expect(tooLong.json()).resolves.toMatchObject({ error: "invalid_identity_document" });
   });
 
   it("rejects document types outside the five CAT-022 receptor codes", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody({ donorDocumentType: "99" })), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody({ donorDocumentType: "99" })), env(sqliteD1(db)));
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_document_type" });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("stores the 00/00/00 geography plus the CAT-020 país for a foreign-resident intent", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const response = await worker.fetch(
       intentRequest(
         validIntentBody({ departamento: "00", municipio: "00", distrito: "00", pais: "US", complemento: "742 Evergreen Terrace, Springfield" })
       ),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(201);
-    const intent = db.donationIntents[0];
+    const intent = storedRows(db, "donation_intents")[0];
     expect(intent.direccion_departamento).toBe("00");
     expect(intent.direccion_municipio).toBe("00");
     expect(intent.direccion_distrito).toBe("00");
@@ -480,95 +518,95 @@ describe("donation intents", () => {
   });
 
   it("rejects SV as the país on the foreign path", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const response = await worker.fetch(
       intentRequest(validIntentBody({ departamento: "00", municipio: "00", distrito: "00", pais: "SV" })),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_pais_sv" });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("rejects a foreign-path intent whose país is missing or outside CAT-020", async () => {
     const missing = await worker.fetch(
       intentRequest(validIntentBody({ departamento: "00", municipio: "00", distrito: "00" })),
-      env(new InMemoryD1())
+      env(sqliteD1(migratedDatabase()))
     );
     expect(missing.status).toBe(400);
     await expect(missing.json()).resolves.toMatchObject({ error: "invalid_pais" });
 
     const bogus = await worker.fetch(
       intentRequest(validIntentBody({ departamento: "00", municipio: "00", distrito: "00", pais: "XX" })),
-      env(new InMemoryD1())
+      env(sqliteD1(migratedDatabase()))
     );
     expect(bogus.status).toBe(400);
     await expect(bogus.json()).resolves.toMatchObject({ error: "invalid_pais" });
   });
 
   it("rejects an amount below the one-dollar minimum", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody({ amount: "0.99" })), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody({ amount: "0.99" })), env(sqliteD1(db)));
 
     expect(response.status).toBe(400);
     const payload = (await response.json()) as { error: string; message: string };
     expect(payload.error).toBe("invalid_amount");
     expect(payload.message).toMatch(/usted|monto/i);
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("rejects an amount above the twenty-thousand-dollar maximum", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody({ amount: "20000.01" })), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody({ amount: "20000.01" })), env(sqliteD1(db)));
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_amount" });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("ignores a donorName/donorEmail on non-NIT intents: they are neither validated nor persisted", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     // Even if a client sends name/email on a non-NIT intent, the endpoint neither
     // requires nor stores them (the razón social is bound only for NIT/36, so the
     // webhook cardholder name still wins for personal donors).
     const response = await worker.fetch(
       intentRequest(validIntentBody({ donorName: "Ignorado", donorEmail: "ignorado@example.org" })),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(201);
-    expect(db.donationIntents).toHaveLength(1);
-    expect(db.donationIntents[0].donor_name).toBeNull();
-    expect(db.donationIntents[0].donor_email).toBeNull();
+    expect(storedRows(db, "donation_intents")).toHaveLength(1);
+    expect(storedRows(db, "donation_intents")[0].donor_name).toBeNull();
+    expect(storedRows(db, "donation_intents")[0].donor_email).toBeNull();
   });
 
   it("rejects a DUI that fails the check digit for document type 13", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody({ donorDocument: BAD_CHECKSUM_DUI })), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody({ donorDocument: BAD_CHECKSUM_DUI })), env(sqliteD1(db)));
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({
       error: "invalid_dui",
       message: "DUI inválido: revise el número y el dígito verificador."
     });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("rejects a municipio that does not belong to the given departamento", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     // 23 is a valid San Salvador (06) municipio but not valid under Ahuachapán (01).
-    const response = await worker.fetch(intentRequest(validIntentBody({ departamento: "01", municipio: "23", distrito: "01" })), env(db));
+    const response = await worker.fetch(intentRequest(validIntentBody({ departamento: "01", municipio: "23", distrito: "01" })), env(sqliteD1(db)));
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_municipio" });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("rejects a distrito that does not belong to the given departamento", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     // 14 is a valid district under San Salvador (06) but not under Ahuachapán (01).
-    const response = await worker.fetch(intentRequest(validIntentBody({ departamento: "01", municipio: "13", distrito: "14" })), env(db));
+    const response = await worker.fetch(intentRequest(validIntentBody({ departamento: "01", municipio: "13", distrito: "14" })), env(sqliteD1(db)));
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_distrito" });
@@ -578,40 +616,40 @@ describe("donation intents", () => {
   // it, so an intent without one is now the NORMAL case — the street address arrives on
   // the payment webhook and is resolved into the CDE at issuance.
   it("accepts an intent with no complemento and stores it as null", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody({ complemento: undefined })), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody({ complemento: undefined })), env(sqliteD1(db)));
 
     expect(response.status).toBe(201);
-    expect(db.donationIntents[0].direccion_complemento).toBeNull();
+    expect(storedRows(db, "donation_intents")[0].direccion_complemento).toBeNull();
   });
 
   it("accepts an intent with no donorPhone and stores it as null", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody({ donorPhone: undefined })), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody({ donorPhone: undefined })), env(sqliteD1(db)));
 
     expect(response.status).toBe(201);
-    expect(db.donationIntents[0].donor_phone).toBeNull();
+    expect(storedRows(db, "donation_intents")[0].donor_phone).toBeNull();
   });
 
   it("rejects a complemento longer than the MH schema's 200-char cap", async () => {
     // fe-cd-v2 caps receptor direccion.complemento at 200. Anything longer would
     // pass intent validation, take the donor's payment, and then FAIL the schema
     // at CDE build time — a paid donation stranded without a comprobante.
-    const db = new InMemoryD1();
-    const response = await worker.fetch(intentRequest(validIntentBody({ complemento: "x".repeat(201) })), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(intentRequest(validIntentBody({ complemento: "x".repeat(201) })), env(sqliteD1(db)));
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_complemento" });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("blocks the sixth intent from one IP within 15 minutes with a 429", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       const clientKeyHash = await sha256Hex(utf8Bytes("203.0.113.7"));
       for (let i = 0; i < 5; i += 1) {
-        providerCreationClaims(db).push({
+        insertRow(db, "provider_creation_claims", {
           id: `provider_seed_${i}`,
           provider: "WOMPI",
           client_key_hash: clientKeyHash,
@@ -621,7 +659,7 @@ describe("donation intents", () => {
         });
       }
 
-      const response = await worker.fetch(intentRequest(validIntentBody()), env(db));
+      const response = await worker.fetch(intentRequest(validIntentBody()), env(sqliteD1(db)));
 
       expect(response.status).toBe(429);
       await expect(response.json()).resolves.toEqual({
@@ -629,7 +667,7 @@ describe("donation intents", () => {
         message: "Demasiados intentos. Espere 15 minutos e intente de nuevo."
       });
       // No new intent was created.
-      expect(db.donationIntents).toHaveLength(0);
+      expect(storedRows(db, "donation_intents")).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }
@@ -640,9 +678,9 @@ describe("donation intents", () => {
     const legacyClientKeyHash = await sha256Hex(utf8Bytes(clientIp));
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       for (let index = 0; index < 5; index += 1) {
-        db.securityRateLimitClaims.push({
+        insertRow(db, "security_rate_limit_claims", {
           id: `legacy_provider_client_${index}`,
           scope: "donation_intent",
           key_hash: legacyClientKeyHash,
@@ -653,12 +691,12 @@ describe("donation intents", () => {
 
       const response = await worker.fetch(
         intentRequest(validIntentBody(), { "cf-connecting-ip": clientIp }),
-        env(db)
+        env(sqliteD1(db))
       );
 
       expect(response.status).toBe(429);
       await expect(response.json()).resolves.toMatchObject({ error: "too_many_attempts" });
-      expect(db.donationIntents).toHaveLength(0);
+      expect(storedRows(db, "donation_intents")).toHaveLength(0);
       expect(providerCreationClaims(db)).toHaveLength(0);
     } finally {
       vi.useRealTimers();
@@ -681,8 +719,7 @@ describe("donation intents", () => {
         urlEnlaceLargo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=synthetic-link"
       }), { status: 200, headers: { "Content-Type": "application/json" } }));
     try {
-      const testEnv = env(new InMemoryD1(), {
-        DB: sqliteD1(database),
+      const testEnv = env(sqliteD1(database), {
         MOCK_EXTERNAL_SERVICES: "false",
         APP_ORIGIN: "https://example.org",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -745,7 +782,7 @@ describe("donation intents", () => {
   });
 
   it("returns 502 and leaves the intent PENDING when a fiscally-ready Wompi link request fails", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "wompi-token", expires_in: 3600, token_type: "Bearer" }), {
@@ -756,7 +793,7 @@ describe("donation intents", () => {
     try {
       const response = await worker.fetch(
         intentRequest(validIntentBody()),
-        env(db, {
+        env(sqliteD1(db), {
           MOCK_EXTERNAL_SERVICES: "false",
           APP_ORIGIN: "https://donar.example.org",
           EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -777,10 +814,10 @@ describe("donation intents", () => {
         error: "wompi_link_failed",
         message: "No se pudo preparar su entrega con Wompi. Intente de nuevo en unos minutos."
       });
-      expect(db.donationIntents).toHaveLength(1);
-      expect(db.donationIntents[0].status).toBe("PENDING");
+      expect(storedRows(db, "donation_intents")).toHaveLength(1);
+      expect(storedRows(db, "donation_intents")[0].status).toBe("PENDING");
       expect(providerCreationClaims(db)).toHaveLength(1);
-      expect(db.donationIntents[0].provider_creation_claim_id)
+      expect(storedRows(db, "donation_intents")[0].provider_creation_claim_id)
         .toBe(providerCreationClaims(db)[0].id);
       expect(fetchSpy).toHaveBeenCalledTimes(2);
       const [tokenUrl, tokenInit] = fetchSpy.mock.calls[0];
@@ -800,13 +837,13 @@ describe("donation intents", () => {
   });
 
   it("returns the donor-safe 502 and leaves the intent PENDING when fiscal readiness is invalid", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
       const response = await worker.fetch(
         intentRequest(validIntentBody()),
-        env(db, {
+        env(sqliteD1(db), {
           MOCK_EXTERNAL_SERVICES: "false",
           APP_ORIGIN: "https://donar.example.org"
         })
@@ -814,10 +851,10 @@ describe("donation intents", () => {
 
       expect(response.status).toBe(502);
       await expect(response.json()).resolves.toMatchObject({ error: "wompi_link_failed" });
-      expect(db.donationIntents).toHaveLength(1);
-      expect(db.donationIntents[0].status).toBe("PENDING");
+      expect(storedRows(db, "donation_intents")).toHaveLength(1);
+      expect(storedRows(db, "donation_intents")[0].status).toBe("PENDING");
       expect(providerCreationClaims(db)).toHaveLength(1);
-      expect(db.donationIntents[0].provider_creation_claim_id)
+      expect(storedRows(db, "donation_intents")[0].provider_creation_claim_id)
         .toBe(providerCreationClaims(db)[0].id);
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(errorSpy).toHaveBeenCalledWith({
@@ -834,10 +871,10 @@ describe("donation intents", () => {
   });
 
   it("returns the status and paid flag for a known intent id", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push({ id: "di_known", status: "LINK_CREATED", donor_name: "Secreto", donor_document: "10000001-9", paid_at: null });
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({ id: "di_known", status: "LINK_CREATED", donor_name: "Secreto", donor_document: "10000001-9", paid_at: null }));
 
-    const response = await worker.fetch(new Request("https://example.org/api/donations/intent/di_known/status"), env(db));
+    const response = await worker.fetch(new Request("https://example.org/api/donations/intent/di_known/status"), env(sqliteD1(db)));
 
     expect(response.status).toBe(200);
     // Backward-compatible: status unchanged, paid added. Unpaid intent → paid:false.
@@ -845,16 +882,16 @@ describe("donation intents", () => {
   });
 
   it("reports paid:true once paid_at is stamped (donor thanks keys on payment, not MH acceptance)", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push({
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_paidflag",
       status: "LINK_CREATED",
       donor_name: "Secreto",
       donor_document: "10000001-9",
       paid_at: "2026-07-04T12:30:00.000Z"
-    });
+    }));
 
-    const response = await worker.fetch(new Request("https://example.org/api/donations/intent/di_paidflag/status"), env(db));
+    const response = await worker.fetch(new Request("https://example.org/api/donations/intent/di_paidflag/status"), env(sqliteD1(db)));
 
     expect(response.status).toBe(200);
     // Status is still LINK_CREATED (CDE not yet accepted) but the donor already paid.
@@ -862,42 +899,40 @@ describe("donation intents", () => {
   });
 
   it("returns 404 for an unknown intent id", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(new Request("https://example.org/api/donations/intent/di_missing/status"), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(new Request("https://example.org/api/donations/intent/di_missing/status"), env(sqliteD1(db)));
 
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: "intent_not_found" });
   });
 
   it("expires overdue unpaid (PENDING and LINK_CREATED) intents on the 15-minute cron sweep", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push(
-      { id: "di_overdue", status: "PENDING", wompi_id_enlace: null, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" },
-      { id: "di_link_overdue", status: "LINK_CREATED", wompi_id_enlace: 555, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" },
-      { id: "di_fresh", status: "PENDING", wompi_id_enlace: null, amount_cents: 2550, expires_at: "2026-07-04T13:00:00.000Z", created_at: "2026-07-04T12:00:00.000Z" },
-      { id: "di_done", status: "COMPLETED", wompi_id_enlace: 999, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }
-    );
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({ id: "di_overdue", status: "PENDING", wompi_id_enlace: null, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }));
+    insertRow(db, "donation_intents", makeIntent({ id: "di_link_overdue", status: "LINK_CREATED", wompi_id_enlace: 555, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }));
+    insertRow(db, "donation_intents", makeIntent({ id: "di_fresh", status: "PENDING", wompi_id_enlace: null, amount_cents: 2550, expires_at: "2026-07-04T13:00:00.000Z", created_at: "2026-07-04T12:00:00.000Z" }));
+    insertRow(db, "donation_intents", makeIntent({ id: "di_done", status: "COMPLETED", wompi_id_enlace: 999, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }));
     // Mock mode (env's default): deactivatePaymentLink is a no-op, so no fetch happens.
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
-      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(db));
+      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(sqliteD1(db)));
     } finally {
       vi.useRealTimers();
     }
 
     // An abandoned checkout (link minted, donor never paid) must not sit as
     // LINK_CREATED forever — it expires just like an unlinked PENDING intent.
-    expect(db.donationIntents.find((row) => row.id === "di_overdue")?.status).toBe("EXPIRED");
-    expect(db.donationIntents.find((row) => row.id === "di_link_overdue")?.status).toBe("EXPIRED");
-    expect(db.donationIntents.find((row) => row.id === "di_fresh")?.status).toBe("PENDING");
-    expect(db.donationIntents.find((row) => row.id === "di_done")?.status).toBe("COMPLETED");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_overdue")?.status).toBe("EXPIRED");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_link_overdue")?.status).toBe("EXPIRED");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_fresh")?.status).toBe("PENDING");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_done")?.status).toBe("COMPLETED");
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("recovers an approved Wompi transaction whose webhook never arrived before expiring links", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push({
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_reconcile",
       status: "EXPIRED",
       amount_cents: 12500,
@@ -923,7 +958,7 @@ describe("donation intents", () => {
       created_at: "2026-07-29T10:00:00.000Z",
       updated_at: "2026-07-29T11:00:00.000Z",
       expires_at: "2026-07-29T11:00:00.000Z"
-    });
+    }));
     const queued: unknown[] = [];
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -962,7 +997,7 @@ describe("donation intents", () => {
     try {
       await worker.scheduled(
         { cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent,
-        env(db, {
+        env(sqliteD1(db), {
           APP_ENV: "production",
           MOCK_EXTERNAL_SERVICES: "false",
           APP_ORIGIN: "https://donations.example.invalid",
@@ -978,30 +1013,30 @@ describe("donation intents", () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(fetchSpy.mock.calls[1]?.[0]).toBe("https://api.wompi.sv/EnlacePago/555");
-    expect(db.donationIntents[0].paid_at).not.toBeNull();
-    expect(db.wompiEvents).toHaveLength(1);
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRows(db, "donation_intents")[0].paid_at).not.toBeNull();
+    expect(storedRows(db, "wompi_events")).toHaveLength(1);
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({
       transaction_id: "tx-recovered",
       environment: "01",
       amount_cents: 12500,
       issuance_status: "RETRY_QUEUED"
     });
-    expect(JSON.parse(String(db.wompiEvents[0].headers_json))).toEqual({
+    expect(JSON.parse(String(storedRows(db, "wompi_events")[0].headers_json))).toEqual({
       "x-wompi-event-source": "payment-link-reconciliation"
     });
-    expect(db.audits.some((audit) =>
+    expect(storedRows(db, "audit_logs").some((audit) =>
       audit.action === "WOMPI_RECONCILED" &&
-      audit.entity_id === db.wompiEvents[0].id
+      audit.entity_id === storedRows(db, "wompi_events")[0].id
     )).toBe(true);
     expect(queued).toEqual([{
-      wompiEventId: db.wompiEvents[0].id,
-      issuanceAttemptId: db.wompiEvents[0].issuance_attempt_id
+      wompiEventId: storedRows(db, "wompi_events")[0].id,
+      issuanceAttemptId: storedRows(db, "wompi_events")[0].issuance_attempt_id
     }]);
   });
 
   it("throttles a reconciled link with no approved transaction without creating fiscal work", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push({
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_still_unpaid",
       status: "EXPIRED",
       amount_cents: 500,
@@ -1010,7 +1045,7 @@ describe("donation intents", () => {
       created_at: "2026-07-29T10:00:00.000Z",
       updated_at: "2026-07-29T11:00:00.000Z",
       expires_at: "2026-07-29T11:00:00.000Z"
-    });
+    }));
     const queued: unknown[] = [];
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -1029,7 +1064,7 @@ describe("donation intents", () => {
     try {
       await worker.scheduled(
         { cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent,
-        env(db, {
+        env(sqliteD1(db), {
           APP_ENV: "production",
           MOCK_EXTERNAL_SERVICES: "false",
           APP_ORIGIN: "https://donations.example.invalid",
@@ -1043,14 +1078,14 @@ describe("donation intents", () => {
     }
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(db.donationIntents[0].updated_at).toBe("2026-07-30T02:00:00.000Z");
-    expect(db.wompiEvents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")[0].updated_at).toBe("2026-07-30T02:00:00.000Z");
+    expect(storedRows(db, "wompi_events")).toHaveLength(0);
     expect(queued).toHaveLength(0);
   });
 
   it("does not expire an overdue intent after its payment marker is present", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push({
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_paid_before_expiry",
       status: "LINK_CREATED",
       wompi_id_enlace: 557,
@@ -1059,27 +1094,25 @@ describe("donation intents", () => {
       expires_at: "2026-07-04T11:00:00.000Z",
       created_at: "2026-07-04T10:00:00.000Z",
       updated_at: "2026-07-04T11:59:59.000Z"
-    });
+    }));
 
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
       await worker.scheduled(
         { cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent,
-        env(db)
+        env(sqliteD1(db))
       );
     } finally {
       vi.useRealTimers();
     }
 
-    expect(db.donationIntents[0].status).toBe("LINK_CREATED");
+    expect(storedRows(db, "donation_intents")[0].status).toBe("LINK_CREATED");
   });
 
   it("deactivates the Wompi link of each expired LINK_CREATED intent in real mode", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push(
-      { id: "di_link_overdue", status: "LINK_CREATED", wompi_id_enlace: 555, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" },
-      { id: "di_pending_overdue", status: "PENDING", wompi_id_enlace: null, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }
-    );
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({ id: "di_link_overdue", status: "LINK_CREATED", wompi_id_enlace: 555, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }));
+    insertRow(db, "donation_intents", makeIntent({ id: "di_pending_overdue", status: "PENDING", wompi_id_enlace: null, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }));
     // Token, then the PUT that deactivates the one link with a wompi_id_enlace.
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -1088,7 +1121,7 @@ describe("donation intents", () => {
 
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
-      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(db, {
+      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         APP_ORIGIN: "https://donar.example.org",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -1100,8 +1133,8 @@ describe("donation intents", () => {
     }
 
     // Both intents expire; only the linked one triggers a token + PUT (2 calls).
-    expect(db.donationIntents.find((row) => row.id === "di_link_overdue")?.status).toBe("EXPIRED");
-    expect(db.donationIntents.find((row) => row.id === "di_pending_overdue")?.status).toBe("EXPIRED");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_link_overdue")?.status).toBe("EXPIRED");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_pending_overdue")?.status).toBe("EXPIRED");
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const [putUrl, putInit] = fetchSpy.mock.calls[1];
     expect(putUrl).toBe("https://api.wompi.sv/EnlacePago/555");
@@ -1109,10 +1142,8 @@ describe("donation intents", () => {
   });
 
   it("still expires intents when a Wompi deactivation PUT fails", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push(
-      { id: "di_link_overdue", status: "LINK_CREATED", wompi_id_enlace: 555, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }
-    );
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({ id: "di_link_overdue", status: "LINK_CREATED", wompi_id_enlace: 555, amount_cents: 2550, expires_at: "2026-07-04T11:00:00.000Z", created_at: "2026-07-04T10:00:00.000Z" }));
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: "tok", expires_in: 3600, token_type: "Bearer" }), { status: 200 }))
@@ -1121,7 +1152,7 @@ describe("donation intents", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
       // A deactivation failure must not throw out of the sweep or leave the intent unexpired.
-      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(db, {
+      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(sqliteD1(db), {
         MOCK_EXTERNAL_SERVICES: "false",
         APP_ORIGIN: "https://donar.example.org",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -1132,39 +1163,39 @@ describe("donation intents", () => {
       vi.useRealTimers();
     }
 
-    expect(db.donationIntents.find((row) => row.id === "di_link_overdue")?.status).toBe("EXPIRED");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_link_overdue")?.status).toBe("EXPIRED");
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it("caps one sweep at INTENT_EXPIRY_SWEEP_LIMIT and lets the next tick continue", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     // More expirable rows than a single tick can process, so attacker-created intents
     // cannot force one cron invocation to snapshot or deactivate an unbounded set.
     const overflow = 5;
     for (let i = 0; i < INTENT_EXPIRY_SWEEP_LIMIT + overflow; i += 1) {
       const suffix = String(i).padStart(4, "0");
-      db.donationIntents.push({
+      insertRow(db, "donation_intents", makeIntent({
         id: `di_exp_${suffix}`,
         status: "PENDING",
         wompi_id_enlace: null,
         amount_cents: 2550,
         expires_at: "2026-07-04T11:00:00.000Z",
         created_at: "2026-07-04T10:00:00.000Z"
-      });
+      }));
     }
-    const expiredCount = () => db.donationIntents.filter((row) => row.status === "EXPIRED").length;
+    const expiredCount = () => storedRows(db, "donation_intents").filter((row) => row.status === "EXPIRED").length;
 
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:00:00.000Z") });
     try {
-      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(db));
+      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(sqliteD1(db)));
       // Exactly the cap expires this tick; the remainder stays PENDING for the next one.
       expect(expiredCount()).toBe(INTENT_EXPIRY_SWEEP_LIMIT);
-      expect(db.donationIntents.filter((row) => row.status === "PENDING")).toHaveLength(overflow);
+      expect(storedRows(db, "donation_intents").filter((row) => row.status === "PENDING")).toHaveLength(overflow);
 
-      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(db));
+      await worker.scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() } as ScheduledEvent, env(sqliteD1(db)));
       // The next tick continues from where the first left off.
       expect(expiredCount()).toBe(INTENT_EXPIRY_SWEEP_LIMIT + overflow);
-      expect(db.donationIntents.some((row) => row.status === "PENDING")).toBe(false);
+      expect(storedRows(db, "donation_intents").some((row) => row.status === "PENDING")).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -1186,8 +1217,8 @@ describe("donation intents", () => {
     }
 
     it("mints the Wompi link for a draft carrying only { amount, giftType } (donor data absent)", async () => {
-      const db = new InMemoryD1();
-      const response = await worker.fetch(draftRequest({ amount: "25.50", giftType: "DIEZMO" }), env(db));
+      const db = migratedDatabase();
+      const response = await worker.fetch(draftRequest({ amount: "25.50", giftType: "DIEZMO" }), env(sqliteD1(db)));
 
       expect(response.status).toBe(201);
       const payload = (await response.json()) as {
@@ -1203,8 +1234,8 @@ describe("donation intents", () => {
       expect(payload).not.toHaveProperty("urlEnlace");
       expect(payload).not.toHaveProperty("urlEnlaceLargo");
 
-      expect(db.donationIntents).toHaveLength(1);
-      const intent = db.donationIntents[0];
+      expect(storedRows(db, "donation_intents")).toHaveLength(1);
+      const intent = storedRows(db, "donation_intents")[0];
       expect(intent.status).toBe("LINK_CREATED");
       expect(intent.wompi_url_enlace).toBe(`https://mock.wompi.sv/enlace/${payload.intentId}`);
       expect(intent.wompi_url_enlace_largo).toBe(`https://mock.wompi.sv/enlace-largo/${payload.intentId}`);
@@ -1221,7 +1252,7 @@ describe("donation intents", () => {
     });
 
     it("rejects cross-site simple and mismatched-origin JSON before any side effect", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       const simpleResponse = await worker.fetch(
         new Request("https://example.org/api/donations/intent", {
           method: "POST",
@@ -1233,7 +1264,7 @@ describe("donation intents", () => {
           },
           body: JSON.stringify({ amount: "25.50", giftType: "DIEZMO" })
         }),
-        env(db)
+        env(sqliteD1(db))
       );
       const mismatchedOriginResponse = await worker.fetch(
         new Request("https://example.org/api/donations/intent", {
@@ -1246,83 +1277,83 @@ describe("donation intents", () => {
           },
           body: JSON.stringify({ amount: "25.50", giftType: "DIEZMO" })
         }),
-        env(db)
+        env(sqliteD1(db))
       );
 
       expect(simpleResponse.status).toBe(415);
       expect(mismatchedOriginResponse.status).toBe(403);
-      expect(db.securityRateLimitClaims).toHaveLength(0);
-      expect(db.donationIntents).toHaveLength(0);
-      expect(db.audits).toHaveLength(0);
+      expect(storedRows(db, "security_rate_limit_claims")).toHaveLength(0);
+      expect(storedRows(db, "donation_intents")).toHaveLength(0);
+      expect(storedRows(db, "audit_logs")).toHaveLength(0);
     });
 
     it("accepts same-origin JSON through the public mutation admission check", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       const response = await worker.fetch(
         draftRequest(
           { amount: "25.50", giftType: "DIEZMO" },
           { Origin: "https://example.org", "Sec-Fetch-Site": "same-origin" }
         ),
-        env(db)
+        env(sqliteD1(db))
       );
 
       expect(response.status).toBe(201);
-      expect(db.donationIntents).toHaveLength(1);
+      expect(storedRows(db, "donation_intents")).toHaveLength(1);
     });
 
     it("accepts the request origin when APP_ORIGIN names a different canonical host", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       const response = await worker.fetch(
         draftRequest(
           { amount: "25.50", giftType: "DIEZMO" },
           { Origin: "https://example.org", "Sec-Fetch-Site": "same-origin" }
         ),
-        env(db, { APP_ORIGIN: "https://canonical.example.org" })
+        env(sqliteD1(db), { APP_ORIGIN: "https://canonical.example.org" })
       );
 
       expect(response.status).toBe(201);
-      expect(db.donationIntents).toHaveLength(1);
+      expect(storedRows(db, "donation_intents")).toHaveLength(1);
     });
 
     it("mints a draft with no gift type at all (US / legacy background mint)", async () => {
-      const db = new InMemoryD1();
-      const response = await worker.fetch(draftRequest({ amount: "10" }), env(db));
+      const db = migratedDatabase();
+      const response = await worker.fetch(draftRequest({ amount: "10" }), env(sqliteD1(db)));
 
       expect(response.status).toBe(201);
-      expect(db.donationIntents).toHaveLength(1);
-      expect(db.donationIntents[0].gift_type).toBeNull();
-      expect(db.donationIntents[0].donor_document).toBeNull();
+      expect(storedRows(db, "donation_intents")).toHaveLength(1);
+      expect(storedRows(db, "donation_intents")[0].gift_type).toBeNull();
+      expect(storedRows(db, "donation_intents")[0].donor_document).toBeNull();
     });
 
     it("still validates the amount for a draft (same rule as the full create)", async () => {
-      const db = new InMemoryD1();
-      const response = await worker.fetch(draftRequest({ amount: "0.50", giftType: "DIEZMO" }), env(db));
+      const db = migratedDatabase();
+      const response = await worker.fetch(draftRequest({ amount: "0.50", giftType: "DIEZMO" }), env(sqliteD1(db)));
 
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({
         error: "invalid_amount",
         message: "El monto debe estar entre $1.00 y $20,000.00."
       });
-      expect(db.donationIntents).toHaveLength(0);
+      expect(storedRows(db, "donation_intents")).toHaveLength(0);
     });
 
     it("rejects a present-but-invalid gift type on a draft (no persistence)", async () => {
-      const db = new InMemoryD1();
-      const response = await worker.fetch(draftRequest({ amount: "25.00", giftType: "GIFT" }), env(db));
+      const db = migratedDatabase();
+      const response = await worker.fetch(draftRequest({ amount: "25.00", giftType: "GIFT" }), env(sqliteD1(db)));
 
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({
         error: "invalid_gift_type",
         message: "Seleccione el tipo de aportación: diezmo u ofrenda."
       });
-      expect(db.donationIntents).toHaveLength(0);
+      expect(storedRows(db, "donation_intents")).toHaveLength(0);
     });
 
     it("applies the same per-IP throttle to draft creates", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       const clientKeyHash = await sha256Hex(utf8Bytes("203.0.113.7"));
       for (let i = 0; i < 5; i += 1) {
-        providerCreationClaims(db).push({
+        insertRow(db, "provider_creation_claims", {
           id: `provider_seed_${i}`,
           provider: "WOMPI",
           client_key_hash: clientKeyHash,
@@ -1333,9 +1364,9 @@ describe("donation intents", () => {
       }
       vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:05:00.000Z") });
       try {
-        const response = await worker.fetch(draftRequest({ amount: "25.00", giftType: "DIEZMO" }), env(db));
+        const response = await worker.fetch(draftRequest({ amount: "25.00", giftType: "DIEZMO" }), env(sqliteD1(db)));
         expect(response.status).toBe(429);
-        expect(db.donationIntents).toHaveLength(0);
+        expect(storedRows(db, "donation_intents")).toHaveLength(0);
       } finally {
         vi.useRealTimers();
       }
@@ -1357,7 +1388,7 @@ describe("donation intents", () => {
       vi.useRealTimers();
     });
 
-    async function seedDraft(db: InMemoryD1, overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    async function seedDraft(db: DatabaseSync, overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
       const draft = {
         id: "di_draft_1",
         status: "LINK_CREATED",
@@ -1385,7 +1416,7 @@ describe("donation intents", () => {
         expires_at: "2026-07-04T13:00:00.000Z",
         ...overrides
       };
-      db.donationIntents.push(draft);
+      insertRow(db, "donation_intents", draft);
       return draft;
     }
 
@@ -1412,7 +1443,7 @@ describe("donation intents", () => {
     };
 
     it("rejects unsafe datos mutations before spending their dedicated IP budget", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
       const simple = await worker.fetch(
         datosRequest("di_draft_1", validDatos, {
@@ -1421,7 +1452,7 @@ describe("donation intents", () => {
           "Sec-Fetch-Site": "cross-site",
           "X-Donation-Datos-Token": DATOS_TOKEN
         }),
-        env(db)
+        env(sqliteD1(db))
       );
       const mismatchedOrigin = await worker.fetch(
         datosRequest("di_draft_1", validDatos, {
@@ -1429,21 +1460,21 @@ describe("donation intents", () => {
           "Sec-Fetch-Site": "same-site",
           "X-Donation-Datos-Token": DATOS_TOKEN
         }),
-        env(db)
+        env(sqliteD1(db))
       );
 
       expect(simple.status).toBe(415);
       expect(mismatchedOrigin.status).toBe(403);
-      expect(db.securityRateLimitClaims.filter((claim) => claim.scope === "donation_datos")).toHaveLength(0);
-      expect(db.donationIntents[0].donor_document).toBeNull();
+      expect(storedRows(db, "security_rate_limit_claims").filter((claim) => claim.scope === "donation_datos")).toHaveLength(0);
+      expect(storedRows(db, "donation_intents")[0].donor_document).toBeNull();
     });
 
     it("attaches donor data to a minted draft without a Wompi call or an amount/gift change", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
       const fetchSpy = vi.spyOn(globalThis, "fetch");
 
-      const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(db));
+      const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(sqliteD1(db)));
 
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({
@@ -1456,7 +1487,7 @@ describe("donation intents", () => {
       // No outbound HTTP: datos is D1-only.
       expect(fetchSpy).not.toHaveBeenCalled();
 
-      const intent = db.donationIntents.find((row) => row.id === "di_draft_1")!;
+      const intent = storedRows(db, "donation_intents").find((row) => row.id === "di_draft_1")!;
       expect(intent.donor_document).toBe("10000001-9"); // stored canonically
       expect(intent.donor_document_type).toBe("13");
       expect(intent.donor_phone).toBe("70001122");
@@ -1474,14 +1505,14 @@ describe("donation intents", () => {
     // The shape /donar actually submits now: no teléfono, no dirección. Both are
     // forced on Wompi's sheet and arrive on the payment webhook instead.
     it("completes a draft from datos that carries no phone or address", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
       const { donorPhone: _p, complemento: _c, ...datosWithoutContact } = validDatos;
 
-      const response = await worker.fetch(datosRequest("di_draft_1", datosWithoutContact), env(db));
+      const response = await worker.fetch(datosRequest("di_draft_1", datosWithoutContact), env(sqliteD1(db)));
 
       expect(response.status).toBe(200);
-      const intent = db.donationIntents.find((row) => row.id === "di_draft_1")!;
+      const intent = storedRows(db, "donation_intents").find((row) => row.id === "di_draft_1")!;
       expect(intent.donor_document).toBe("10000001-9");
       expect(intent.direccion_departamento).toBe("06");
       // Left NULL for the webhook backfill to fill from Wompi's collected values.
@@ -1491,11 +1522,11 @@ describe("donation intents", () => {
     });
 
     it("rejects an oversized public datos body with 413 before mutating the draft", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
       const response = await worker.fetch(
         datosRequest("di_draft_1", { ...validDatos, filler: "x".repeat(17 * 1024) }),
-        env(db)
+        env(sqliteD1(db))
       );
 
       expect(response.status).toBe(413);
@@ -1504,13 +1535,13 @@ describe("donation intents", () => {
         message: "La solicitud es demasiado grande."
       });
       // The draft is untouched: donor data was never attached.
-      expect(db.donationIntents.find((row) => row.id === "di_draft_1")?.donor_document).toBeNull();
+      expect(storedRows(db, "donation_intents").find((row) => row.id === "di_draft_1")?.donor_document).toBeNull();
     });
 
     it("mirrors the full-create validation messages (invalid DUI)", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
-      const response = await worker.fetch(datosRequest("di_draft_1", { ...validDatos, donorDocument: "01234567-0" }), env(db));
+      const response = await worker.fetch(datosRequest("di_draft_1", { ...validDatos, donorDocument: "01234567-0" }), env(sqliteD1(db)));
 
       expect(response.status).toBe(400);
       await expect(response.json()).resolves.toEqual({
@@ -1518,15 +1549,15 @@ describe("donation intents", () => {
         message: "DUI inválido: revise el número y el dígito verificador."
       });
       // Nothing persisted on a rejected datos call.
-      expect(db.donationIntents.find((row) => row.id === "di_draft_1")?.donor_document).toBeNull();
+      expect(storedRows(db, "donation_intents").find((row) => row.id === "di_draft_1")?.donor_document).toBeNull();
     });
 
     it("requires the razón social for a NIT (36) datos completion", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
       const response = await worker.fetch(
-        datosRequest("di_draft_1", { ...validDatos, donorDocumentType: "36", donorDocument: "06142803901121" }),
-        env(db)
+        datosRequest("di_draft_1", { ...validDatos, donorDocumentType: "36", donorDocument: "06140000001121" }),
+        env(sqliteD1(db))
       );
 
       expect(response.status).toBe(400);
@@ -1537,123 +1568,123 @@ describe("donation intents", () => {
     });
 
     it("returns 404 for an unknown intent id", async () => {
-      const db = new InMemoryD1();
-      const response = await worker.fetch(datosRequest("di_missing", validDatos), env(db));
+      const db = migratedDatabase();
+      const response = await worker.fetch(datosRequest("di_missing", validDatos), env(sqliteD1(db)));
 
       expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({ error: "intent_not_found" });
     });
 
     it("returns 409 for a COMPLETED intent", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db, { status: "COMPLETED", document_id: "dte_prev" });
-      const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(db));
+      const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(sqliteD1(db)));
 
       expect(response.status).toBe(409);
       await expect(response.json()).resolves.toMatchObject({ error: "intent_datos_unavailable" });
       // The completed intent is not mutated.
-      expect(db.donationIntents.find((row) => row.id === "di_draft_1")?.donor_document).toBeNull();
+      expect(storedRows(db, "donation_intents").find((row) => row.id === "di_draft_1")?.donor_document).toBeNull();
     });
 
     it("rejects datos on an EXPIRED intent", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db, { status: "EXPIRED" });
-      const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(db));
+      const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(sqliteD1(db)));
 
       expect(response.status).toBe(409);
       await expect(response.json()).resolves.toMatchObject({ error: "intent_datos_unavailable" });
-      const intent = db.donationIntents.find((row) => row.id === "di_draft_1")!;
+      const intent = storedRows(db, "donation_intents").find((row) => row.id === "di_draft_1")!;
       expect(intent.donor_document).toBeNull();
       expect(intent.status).toBe("EXPIRED");
     });
 
     it("rejects datos after expires_at even before the cron sweep marks the intent EXPIRED", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db, { status: "LINK_CREATED", expires_at: "2026-07-04T12:59:59.000Z" });
       vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T13:00:00.000Z") });
       try {
-        const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(db));
+        const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(sqliteD1(db)));
 
         expect(response.status).toBe(409);
         await expect(response.json()).resolves.toMatchObject({ error: "intent_datos_unavailable" });
-        expect(db.donationIntents[0].donor_document).toBeNull();
-        expect(db.donationIntents[0].datos_token_hash).not.toBeNull();
+        expect(storedRows(db, "donation_intents")[0].donor_document).toBeNull();
+        expect(storedRows(db, "donation_intents")[0].datos_token_hash).not.toBeNull();
       } finally {
         vi.useRealTimers();
       }
     });
 
     it("rejects a missing or incorrect datos capability without mutating the draft", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
 
-      const missing = await worker.fetch(datosRequest("di_draft_1", validDatos, {}), env(db));
+      const missing = await worker.fetch(datosRequest("di_draft_1", validDatos, {}), env(sqliteD1(db)));
       const incorrect = await worker.fetch(
         datosRequest("di_draft_1", validDatos, { "X-Donation-Datos-Token": "wrong-capability" }),
-        env(db)
+        env(sqliteD1(db))
       );
 
       expect(missing.status).toBe(409);
       expect(incorrect.status).toBe(409);
       await expect(missing.json()).resolves.toMatchObject({ error: "intent_datos_unavailable" });
       await expect(incorrect.json()).resolves.toMatchObject({ error: "intent_datos_unavailable" });
-      expect(db.donationIntents[0].donor_document).toBeNull();
+      expect(storedRows(db, "donation_intents")[0].donor_document).toBeNull();
     });
 
     it("rejects replay after the datos capability has been consumed", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
 
-      const first = await worker.fetch(datosRequest("di_draft_1", validDatos), env(db));
-      const replay = await worker.fetch(datosRequest("di_draft_1", { ...validDatos, complemento: "Ataque de replay" }), env(db));
+      const first = await worker.fetch(datosRequest("di_draft_1", validDatos), env(sqliteD1(db)));
+      const replay = await worker.fetch(datosRequest("di_draft_1", { ...validDatos, complemento: "Ataque de replay" }), env(sqliteD1(db)));
 
       expect(first.status).toBe(200);
       expect(replay.status).toBe(409);
       await expect(replay.json()).resolves.toMatchObject({ error: "intent_datos_unavailable" });
-      expect(db.donationIntents[0].direccion_complemento).toBe("Colonia Escalón, San Salvador");
+      expect(storedRows(db, "donation_intents")[0].direccion_complemento).toBe("Colonia Escalón, San Salvador");
     });
 
     it("allows exactly one of two concurrent datos capability requests", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
 
       const responses = await Promise.all([
-        worker.fetch(datosRequest("di_draft_1", validDatos), env(db)),
-        worker.fetch(datosRequest("di_draft_1", { ...validDatos, complemento: "Segundo escritor" }), env(db))
+        worker.fetch(datosRequest("di_draft_1", validDatos), env(sqliteD1(db))),
+        worker.fetch(datosRequest("di_draft_1", { ...validDatos, complemento: "Segundo escritor" }), env(sqliteD1(db)))
       ]);
 
       expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
-      expect(db.donationIntents[0].datos_token_hash).toBeNull();
-      expect(["Colonia Escalón, San Salvador", "Segundo escritor"]).toContain(db.donationIntents[0].direccion_complemento);
+      expect(storedRows(db, "donation_intents")[0].datos_token_hash).toBeNull();
+      expect(["Colonia Escalón, San Salvador", "Segundo escritor"]).toContain(storedRows(db, "donation_intents")[0].direccion_complemento);
     });
 
     it("rejects datos after payment and on full-create intents without a capability", async () => {
-      const paidDb = new InMemoryD1();
+      const paidDb = migratedDatabase();
       await seedDraft(paidDb, { paid_at: "2026-07-04T12:30:00.000Z" });
-      const paid = await worker.fetch(datosRequest("di_draft_1", validDatos), env(paidDb));
+      const paid = await worker.fetch(datosRequest("di_draft_1", validDatos), env(sqliteD1(paidDb)));
 
-      const fullDb = new InMemoryD1();
+      const fullDb = migratedDatabase();
       await seedDraft(fullDb, {
         donor_document: "10000001-9",
         direccion_complemento: "Colonia Escalón, San Salvador",
         datos_token_hash: null
       });
-      const full = await worker.fetch(datosRequest("di_draft_1", { ...validDatos, complemento: "Sobrescritura" }), env(fullDb));
+      const full = await worker.fetch(datosRequest("di_draft_1", { ...validDatos, complemento: "Sobrescritura" }), env(sqliteD1(fullDb)));
 
       expect(paid.status).toBe(409);
       expect(full.status).toBe(409);
       await expect(paid.json()).resolves.toMatchObject({ error: "intent_datos_unavailable" });
       await expect(full.json()).resolves.toMatchObject({ error: "intent_datos_unavailable" });
-      expect(paidDb.donationIntents[0].donor_document).toBeNull();
-      expect(fullDb.donationIntents[0].direccion_complemento).toBe("Colonia Escalón, San Salvador");
+      expect(storedRows(paidDb, "donation_intents")[0].donor_document).toBeNull();
+      expect(storedRows(fullDb, "donation_intents")[0].direccion_complemento).toBe("Colonia Escalón, San Salvador");
     });
 
     it("applies the per-IP throttle to the public datos endpoint", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
       const keyHash = await sha256Hex(utf8Bytes("203.0.113.7"));
       for (let i = 0; i < 5; i += 1) {
-        db.securityRateLimitClaims.push({
+        insertRow(db, "security_rate_limit_claims", {
           id: `datos_rate_${i}`,
           scope: "donation_datos",
           key_hash: keyHash,
@@ -1663,40 +1694,37 @@ describe("donation intents", () => {
       }
       vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:05:00.000Z") });
       try {
-        const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(db));
+        const response = await worker.fetch(datosRequest("di_draft_1", validDatos), env(sqliteD1(db)));
         expect(response.status).toBe(429);
         // The draft was not modified.
-        expect(db.donationIntents.find((row) => row.id === "di_draft_1")?.donor_document).toBeNull();
+        expect(storedRows(db, "donation_intents").find((row) => row.id === "di_draft_1")?.donor_document).toBeNull();
       } finally {
         vi.useRealTimers();
       }
     });
 
     it("counts failed datos capability guesses even when no intent rows are created", async () => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       await seedDraft(db);
       const statuses: number[] = [];
 
       for (let index = 0; index < 6; index += 1) {
         const response = await worker.fetch(
           datosRequest("di_draft_1", validDatos, { "X-Donation-Datos-Token": `wrong-${index}` }),
-          env(db)
+          env(sqliteD1(db))
         );
         statuses.push(response.status);
       }
 
       expect(statuses).toEqual([409, 409, 409, 409, 409, 429]);
-      expect(db.donationIntents).toHaveLength(1);
-      expect(db.donationIntents[0].donor_document).toBeNull();
-      expect(db.securityRateLimitClaims.filter((claim) => claim.scope === "donation_datos")).toHaveLength(5);
-      expect(db.securityRateLimitClaims.some((claim) => claim.scope === "donation_intent")).toBe(false);
+      expect(storedRows(db, "donation_intents")).toHaveLength(1);
+      expect(storedRows(db, "donation_intents")[0].donor_document).toBeNull();
+      expect(storedRows(db, "security_rate_limit_claims").filter((claim) => claim.scope === "donation_datos")).toHaveLength(5);
+      expect(storedRows(db, "security_rate_limit_claims").some((claim) => claim.scope === "donation_intent")).toBe(false);
     });
   });
 });
 
-function providerCreationClaims(db: InMemoryD1): Array<Record<string, unknown>> {
-  const claims = (db as unknown as { providerCreationClaims?: Array<Record<string, unknown>> })
-    .providerCreationClaims;
-  expect(claims, "the in-memory D1 mirrors provider creation claims").toBeInstanceOf(Array);
-  return claims ?? [];
+function providerCreationClaims(db: DatabaseSync): Array<Record<string, any>> {
+  return storedRows(db, "provider_creation_claims");
 }

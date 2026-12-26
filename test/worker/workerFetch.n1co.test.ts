@@ -2,11 +2,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { bytesToBase64, utf8Bytes } from "../../src/worker/utils/encoding";
+import { validateStripeCheckoutInput } from "../../src/worker/services/stripeDonations";
 import type { Env } from "../../src/worker/types";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
-import { migratedDatabase } from "./support/migratedDatabase";
+import { env } from "./support/env";
 import { sqliteD1 } from "./support/sqliteD1";
+import { migratedDatabase } from "./support/migratedDatabase";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { signWompiBody } from "./support/workerFetchHelpers";
 
@@ -30,7 +31,7 @@ function harness(): Harness {
     database,
     queued,
     env: (values = {}) => ({
-      ...env(new InMemoryD1()),
+      ...env(sqliteD1(migratedDatabase())),
       DB: sqliteD1(database),
       ISSUANCE_QUEUE: { send: async (message: unknown) => { queued.push(message); } } as unknown as Env["ISSUANCE_QUEUE"],
       ...values
@@ -260,7 +261,6 @@ describe("n1co secondary provider", () => {
 
     it.each([
       ["fiscal data is not attached yet", { donor_document: null }],
-      ["the intent is paid", { paid_at: NOW }],
       ["the intent expired", { expires_at: "2026-10-10T17:59:00.000Z" }],
       ["the intent is still PENDING", { status: "PENDING", wompi_id_enlace: null }]
     ])("refuses when %s, before any provider call", async (_label, overrides) => {
@@ -272,6 +272,23 @@ describe("n1co secondary provider", () => {
       expect(response.status).toBe(409);
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(intentRow(h.database).payment_provider).toBe("WOMPI");
+    });
+
+    // The donor page thanks for this answer; "Inicie una nueva entrega" would invite a second gift.
+    it.each(["WOMPI", "N1CO"])("says a gift already recorded through %s was received, before any provider call", async (provider) => {
+      seedIntent(h.database);
+      if (provider === "N1CO") moveToN1co(h.database);
+      h.database.prepare("UPDATE donation_intents SET paid_at = ? WHERE id = ?").run(NOW, INTENT_ID);
+      const fetchSpy = stubFetch();
+
+      const response = await worker.fetch(switchRequest(), await realModeEnv(h));
+
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({
+        error: "intent_already_paid",
+        message: "Su entrega ya fue recibida."
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it("is unavailable without both n1co secrets", async () => {
@@ -580,6 +597,39 @@ describe("n1co secondary provider", () => {
         error: "invalid_amount",
         message: "El monto debe estar entre $1.00 y $20,000.00."
       });
+    });
+
+    // The wizard refuses at Paso 1 what this read states, so it must be exactly what the
+    // create enforces: the stated maximum is accepted and one cent more is refused.
+    it.each([
+      ["with n1co", {}, 2_000_000],
+      ["without n1co", { N1CO_CHECKOUT_SECRET_KEY: undefined }, 100_000]
+    ])("states publicly the maximum it enforces %s", async (_case, values, svMaxCents) => {
+      stubFetch(
+        wompiToken,
+        n1coCreate,
+        (url, init) => url === "https://api.wompi.sv/EnlacePago" && init?.method === "POST"
+          ? json({ idEnlace: 987654, urlEnlace: "https://s.wompi.sv/abc", urlEnlaceLargo: "https://pagos.wompi.sv/IntentoPago/Redirect?id=abc" })
+          : undefined,
+        (url) => url.startsWith("https://api.wompi.sv/") ? json({}) : undefined
+      );
+      const workerEnv = await realModeEnv(h, values);
+
+      const branding = await worker.fetch(new Request("https://donar.example.org/api/branding"), workerEnv);
+      const { giftLimits } = (await branding.json()) as { giftLimits: { svMaxCents: number; stripeMaxCents: number } };
+
+      expect(giftLimits.svMaxCents).toBe(svMaxCents);
+      expect((await worker.fetch(createRequest((giftLimits.svMaxCents / 100).toFixed(2)), workerEnv)).status).toBe(201);
+      expect((await worker.fetch(createRequest(((giftLimits.svMaxCents + 1) / 100).toFixed(2)), workerEnv)).status).toBe(400);
+
+      const usGift = (cents: number) => () => validateStripeCheckoutInput({
+        requestId: "11111111-1111-4111-8111-111111111111",
+        amount: (cents / 100).toFixed(2),
+        frequency: "once",
+        giftType: "tithe"
+      });
+      expect(usGift(giftLimits.stripeMaxCents)).not.toThrow();
+      expect(usGift(giftLimits.stripeMaxCents + 1)).toThrow("El monto debe estar entre $1.00 y $25,000.00.");
     });
 
     it("keeps the Wompi-only draft create within the cap", async () => {

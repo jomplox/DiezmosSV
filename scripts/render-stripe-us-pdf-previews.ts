@@ -102,13 +102,13 @@ async function renderAnnualPreview(configuration: StripeUsPdfPreviewConfiguratio
       currency: "usd",
       donor_name: "SAMPLE PREVIEW DONOR",
       donor_email: "sample-preview-donor@example.org",
-      donor_phone: "+1 (616) 555-0192",
+      donor_phone: "+1 (555) 555-0192",
       donor_address_json: JSON.stringify({
-        line1: "1250 Cedar Street",
+        line1: "1250 Sample Street",
         line2: null,
-        city: "Grand Rapids",
+        city: "Example City",
         state: "MI",
-        postalCode: "49503",
+        postalCode: "00000",
         country: "US"
       }),
       settled_at: `2025-0${index + 1}-15T16:00:00.000Z`,

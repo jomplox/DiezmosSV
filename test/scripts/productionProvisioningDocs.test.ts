@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -39,6 +39,15 @@ const releaseSafetyReadmes = [
     /los builds de release[\s\S]{0,220}archivo de despliegue vinculado al ambiente[\s\S]{0,220}propiedad del usuario actual, con permisos `0600`,[\s\S]{0,100}fuera de este repositorio y sin enlaces simbólicos/i
   ]
 ] as const;
+// Each README states the latest migration twice: the repository tree and the data-model summary.
+const migrationFrontierStatements = [
+  ["English README", readme, [/append-only 0001…(\d{4})/, /extended through (\d{4})/]],
+  ["Spanish README", readmeEs, [/solo se agrega, 0001…(\d{4})/, /extendidas hasta la (\d{4})/]]
+] as const;
+const latestMigration = readdirSync(resolve(repoRoot, "migrations"))
+  .flatMap((name) => /^(\d{4})_.*\.sql$/.exec(name)?.[1] ?? [])
+  .sort()
+  .at(-1);
 // Fixed synthetic UUIDs used across the repository's docs, fixtures and examples. They are
 // literals, so they cannot stand in for a live Cloudflare or D1 identifier.
 const placeholderUuids = [
@@ -346,10 +355,20 @@ const allowedWranglerDocumentationCases = [
   ["proxy lookalike token", "rtkx npx wrangler secret put X --env staging"]
 ] as const;
 
+describe("migration numbers in the READMEs", () => {
+  it.each(migrationFrontierStatements)(
+    "%s states the latest migration in the folder",
+    (_label, document, statements) => {
+      expect(statements.map((statement) => statement.exec(document)?.[1])).toEqual(
+        statements.map(() => latestMigration)
+      );
+    }
+  );
+});
+
 describe("remote provisioning documentation", () => {
   it("mirrors the current Stripe migration range and non-archived ledgers in both READMEs", () => {
     for (const document of [readme, readmeEs]) {
-      expect(document).toContain("0001…0048");
       expect(document).toContain("stripe_retention_generations");
       expect(document).toContain("stripe_invoice_settlement_retention_generations");
       expect(document).toContain("Stripe");
@@ -403,6 +422,7 @@ describe("remote provisioning documentation", () => {
       expect(document).toContain("VITE_GIVEBUTTER_CAMPAIGN");
       expect(document).toContain("VITE_GIVEBUTTER_TITHE_FUND_ID");
       expect(document).toContain("VITE_GIVEBUTTER_OFFERING_FUND_ID");
+      expect(document).toContain("VITE_GIVEBUTTER_ABOUT_URL");
     }
   );
 

@@ -6,6 +6,7 @@ import { RETENTION_FOREIGN_KEY_PROTOCOL } from "../../src/worker/services/retent
 import { Repository } from "../../src/worker/storage/repository";
 import { SqliteD1 } from "./support/sqliteD1";
 import { migratedDatabase, migratedDatabaseThrough } from "./support/migratedDatabase";
+import { insertRow } from "./support/rows";
 
 const migrationsDirectory = resolve(import.meta.dirname, "../../migrations");
 
@@ -595,7 +596,8 @@ describe("fiscal repository SQL on SQLite", () => {
     const reserved = await repository.reserveWompiDocumentIdentifiers(
       wompiEventId,
       "00",
-      "M001P004"
+      "M001P004",
+      "2026-07-18"
     );
     const document = await repository.createClaimedWompiDteDocument({
       wompiEventId,
@@ -711,7 +713,8 @@ describe("fiscal repository SQL on SQLite", () => {
     const reserved = await repository.reserveWompiDocumentIdentifiers(
       wompiEventId,
       "00",
-      "M001P004"
+      "M001P004",
+      "2026-07-18"
     );
     const document = await repository.createClaimedWompiDteDocument({
       wompiEventId,
@@ -1240,6 +1243,7 @@ describe("fiscal repository SQL on SQLite", () => {
         fiscalClaimId,
         environment: "00",
         controlPrefix: "M001P004",
+        fecEmi: "2026-07-18",
         codigoGeneracion: "91919191-9191-4191-8191-919191919191"
       });
       if (!identifiers) return false;
@@ -1281,6 +1285,7 @@ describe("fiscal repository SQL on SQLite", () => {
       fiscalClaimId,
       environment: "00",
       controlPrefix: "M001P004",
+      fecEmi: "2026-07-18",
       codigoGeneracion: "92929292-9292-4292-8292-929292929292"
     });
     expect(reserved).toEqual({
@@ -1340,6 +1345,7 @@ describe("fiscal repository SQL on SQLite", () => {
       fiscalClaimId,
       environment: "00",
       controlPrefix: "M001P004",
+      fecEmi: "2026-07-18",
       codigoGeneracion: "93939393-9393-4393-8393-939393939393"
     })).resolves.toEqual(reserved);
     expect(database.prepare(
@@ -1722,7 +1728,7 @@ describe("fiscal repository SQL on SQLite", () => {
     const allocations = await Promise.all(
       [first, second].map((result) =>
         result.kind === "claimed"
-          ? repository.nextControlSequence("00", "M001P004")
+          ? repository.nextControlSequence("00", "M001P004", "2026-07-18")
           : Promise.resolve(null)
       )
     );
@@ -3153,7 +3159,7 @@ describe("fiscal repository SQL on SQLite", () => {
       acceptedAt: "2026-07-01T15:00:00.000Z",
       actorId: "user_operator",
       raw: { estado: "PROCESADO" }
-    })).toBe(true);
+    })).toEqual({ notice: null });
 
     expect(database.prepare(
       `SELECT status, fiscal_operation_claim_id, fiscal_operation_kind,
@@ -3370,22 +3376,24 @@ describe("fiscal repository SQL on SQLite", () => {
       post_accept_email_dispatch_started_at: expect.any(String)
     });
 
-    await repository.recordEmailDelivery({
-      documentId: "doc_finalization_crash",
-      toEmail: "donor@example.org",
+    insertRow(database, "email_deliveries", {
+      id: "email_evidence_1",
+      document_id: "doc_finalization_crash",
+      to_email: "donor@example.org",
       status: "FAILED",
-      emailType: "dteReceipt",
-      documentStatusAtSend: "REJECTED"
+      email_type: "dteReceipt",
+      document_status_at_send: "REJECTED"
     });
     expect(await repository.hasHandledEmail("doc_finalization_crash", "dteReceipt", "ACCEPTED")).toBe(false);
     expect(await repository.claimDocumentPostAcceptFinalization("doc_finalization_crash", "owner_with_rejected_evidence")).toBe(false);
 
-    await repository.recordEmailDelivery({
-      documentId: "doc_finalization_crash",
-      toEmail: "donor@example.org",
+    insertRow(database, "email_deliveries", {
+      id: "email_evidence_2",
+      document_id: "doc_finalization_crash",
+      to_email: "donor@example.org",
       status: "FAILED",
-      emailType: "dteReceipt",
-      documentStatusAtSend: "ACCEPTED"
+      email_type: "dteReceipt",
+      document_status_at_send: "ACCEPTED"
     });
     expect(await repository.hasHandledEmail("doc_finalization_crash", "dteReceipt", "ACCEPTED")).toBe(true);
     expect(await repository.claimDocumentPostAcceptFinalization("doc_finalization_crash", "owner_with_evidence")).toBe(true);
@@ -4649,7 +4657,8 @@ function seedFailedCorrectionOwnedDocument(
     input.documentStatus === "PENDING" ? null : `signed-${suffix}`,
     `2026-07-18T12:${suffix}:00.000Z`,
     `fiscal_correction_${correctionId}`,
-    `2026-07-18T12:${suffix}:01.000Z`,
+    // A correction still at work took its claim just now; after an hour it would need attention too.
+    input.correctionStatus === "PROCESSING" ? new Date().toISOString() : `2026-07-18T12:${suffix}:01.000Z`,
     `2026-07-18T12:${suffix}:00.000Z`,
     `2026-07-18T12:${suffix}:01.000Z`
   );
@@ -4777,6 +4786,7 @@ async function reserveDocumentCorrectionIdentifiers(
     fiscalClaimId: correction.fiscal_claim_id,
     environment: correction.environment,
     controlPrefix,
+    fecEmi: "2026-07-18",
     codigoGeneracion
   })).resolves.toEqual({
     sequence: Number(sequenceText),

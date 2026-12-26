@@ -1,17 +1,14 @@
+import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import worker from "../../src/worker/index";
 import { Repository } from "../../src/worker/storage/repository";
 import { utf8Bytes } from "../../src/worker/utils/encoding";
 import type { IssuanceMessage } from "../../src/worker/types";
-import {
-  analyticsDocumentRow,
-  analyticsIntentRow,
-  authedDb,
-  env,
-  FakeArchiveBucket,
-  InMemoryD1
-} from "./support/inMemoryD1";
-import { makeDocument as testDocument } from "./fixtures";
+import { env, FakeArchiveBucket } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertDocument, insertRow, openSession, storedRows, updateRow } from "./support/rows";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
+import { makeDocument as testDocument, makeIntent, numberedDocument } from "./fixtures";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { wompiEventForReservation } from "./support/wompiEventFixtures";
 
@@ -38,14 +35,14 @@ describe("audit actor context", () => {
   };
 
   it("records the client IP and cf context on a failed login audit", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
 
     const request = withCf(
       new Request("https://example.org/api/auth/login", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "cf-connecting-ip": "190.86.1.2",
+          "cf-connecting-ip": "203.0.113.86",
           "user-agent": "Mozilla/5.0 Test"
         },
         body: JSON.stringify({ email: "nobody@example.org", password: "whatever" })
@@ -53,12 +50,12 @@ describe("audit actor context", () => {
       SV_CF
     );
 
-    const response = await worker.fetch(request, env(db));
+    const response = await worker.fetch(request, env(sqliteD1(db)));
 
     expect(response.status).toBe(401);
-    const failure = db.audits.find((audit) => audit.action === "LOGIN_FAILED");
+    const failure = storedRows(db, "audit_logs").find((audit) => audit.action === "LOGIN_FAILED");
     expect(failure).toBeTruthy();
-    expect(failure?.actor_ip).toBe("190.86.1.2");
+    expect(failure?.actor_ip).toBe("203.0.113.86");
     expect(JSON.parse(String(failure?.actor_context))).toMatchObject({
       country: "SV",
       city: "San Salvador",
@@ -68,7 +65,7 @@ describe("audit actor context", () => {
   });
 
   it("bounds oversized actor fields on a failed login audit", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const request = withCf(
       new Request("https://example.org/api/auth/login", {
         method: "POST",
@@ -88,10 +85,10 @@ describe("audit actor context", () => {
       }
     );
 
-    const response = await worker.fetch(request, env(db));
+    const response = await worker.fetch(request, env(sqliteD1(db)));
 
     expect(response.status).toBe(401);
-    const failure = db.audits.find((audit) => audit.action === "LOGIN_FAILED");
+    const failure = storedRows(db, "audit_logs").find((audit) => audit.action === "LOGIN_FAILED");
     expect(failure).toBeTruthy();
     expect(utf8Bytes(String(failure?.actor_ip)).byteLength).toBeLessThanOrEqual(64);
     const actorContext = String(failure?.actor_context);
@@ -103,8 +100,8 @@ describe("audit actor context", () => {
   });
 
   it("bounds actor fields when createAudit is called directly", async () => {
-    const db = new InMemoryD1();
-    const repo = new Repository(env(db).DB);
+    const db = migratedDatabase();
+    const repo = new Repository(env(sqliteD1(db)).DB);
 
     await repo.createAudit({
       action: "DIRECT_AUDIT_TEST",
@@ -120,7 +117,7 @@ describe("audit actor context", () => {
       }
     });
 
-    const audit = db.audits.find((row) => row.action === "DIRECT_AUDIT_TEST");
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "DIRECT_AUDIT_TEST");
     expect(audit).toBeTruthy();
     expect(utf8Bytes(String(audit?.actor_ip)).byteLength).toBeLessThanOrEqual(64);
     expect(String(audit?.actor_ip)).not.toContain("�");
@@ -134,19 +131,9 @@ describe("audit actor context", () => {
   });
 
   it("records the client IP and cf context on an admin user update audit", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin", email: "admin@example.org", name: "Admin", role: "ADMIN" };
-    db.users.push({
-      id: "user_operator",
-      email: "operator@example.org",
-      name: "Operator",
-      role: "OPERATOR",
-      password_hash: "old-hash",
-      password_salt: "old-salt",
-      disabled_at: "",
-      created_at: "2026-06-26T01:46:47.015Z",
-      updated_at: "2026-06-26T01:46:47.015Z"
-    });
+    const db = migratedDatabase();
+    openSession(db, "OPERATOR");
+    openSession(db, "ADMIN");
 
     const request = withCf(
       new Request("https://example.org/api/users/user_operator", {
@@ -154,7 +141,7 @@ describe("audit actor context", () => {
         headers: {
           Authorization: "Bearer test-token",
           "Content-Type": "application/json",
-          "cf-connecting-ip": "201.203.9.9",
+          "cf-connecting-ip": "203.0.113.209",
           "user-agent": "AdminBrowser/1.0"
         },
         body: JSON.stringify({ role: "ADMIN" })
@@ -162,11 +149,11 @@ describe("audit actor context", () => {
       SV_CF
     );
 
-    const response = await worker.fetch(request, env(db));
+    const response = await worker.fetch(request, env(sqliteD1(db)));
 
     expect(response.status).toBe(200);
-    const audit = db.audits.find((row) => row.action === "USER_UPDATED");
-    expect(audit?.actor_ip).toBe("201.203.9.9");
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "USER_UPDATED");
+    expect(audit?.actor_ip).toBe("203.0.113.209");
     expect(JSON.parse(String(audit?.actor_context))).toMatchObject({
       asOrganization: "Claro El Salvador",
       userAgent: "AdminBrowser/1.0"
@@ -174,8 +161,8 @@ describe("audit actor context", () => {
   });
 
   it("leaves cron/queue (SYSTEM) audits without actor IP or context", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push(wompiEventForReservation({
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", wompiEventForReservation({
       id: "wompi_1",
       transaction_id: "wompi_1_tx",
       issuance_status: "PROCESSING",
@@ -193,18 +180,19 @@ describe("audit actor context", () => {
           }
         ]
       } as unknown as MessageBatch<IssuanceMessage>,
-      env(db)
+      env(sqliteD1(db))
     );
 
-    const audit = db.audits.find((row) => row.action === "ISSUANCE_DEAD_LETTERED");
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "ISSUANCE_DEAD_LETTERED");
     expect(audit).toBeTruthy();
     expect(audit?.actor_ip ?? null).toBeNull();
     expect(audit?.actor_context ?? null).toBeNull();
   });
 
   it.each(["VIEWER", "OPERATOR"] as const)("projects account audit rows safely for %s users", async (role) => {
-    const db = authedDb(role, new InMemoryD1());
-    db.users.push({
+    const db = migratedDatabase();
+    openSession(db, role);
+    insertRow(db, "users", {
       id: "user_admin",
       email: "admin@example.org",
       name: "Ada Admin",
@@ -215,7 +203,7 @@ describe("audit actor context", () => {
       created_at: "2026-06-26T01:46:47.015Z",
       updated_at: "2026-06-26T01:46:47.015Z"
     });
-    db.audits.push({
+    insertRow(db, "audit_logs", {
       id: "audit_user_1",
       actor_type: "USER",
       actor_id: "user_admin",
@@ -224,11 +212,11 @@ describe("audit actor context", () => {
       entity_id: "user_operator",
       summary: "Usuario actualizado",
       metadata_json: "{}",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: JSON.stringify({ city: "San Salvador", country: "SV", asOrganization: "Claro El Salvador" }),
       created_at: "2026-06-26T01:46:47.015Z"
     });
-    db.audits.push({
+    insertRow(db, "audit_logs", {
       id: "audit_system_1",
       actor_type: "SYSTEM",
       actor_id: null,
@@ -244,7 +232,7 @@ describe("audit actor context", () => {
 
     const response = await worker.fetch(
       new Request("https://example.org/api/audit", { headers: { Authorization: "Bearer test-token" } }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -277,25 +265,26 @@ describe("audit actor context", () => {
     ];
 
     for (const query of userScopeQueries) {
-      const db = authedDb(role, new InMemoryD1());
-      db.preparedSql.length = 0;
+      const db = migratedDatabase();
+      const d1 = new SqliteD1(db);
+      openSession(db, role);
 
       const response = await worker.fetch(
         new Request(`https://example.org/api/audit?${query}`, {
           headers: { Authorization: "Bearer test-token" }
         }),
-        env(db)
+        env(d1.database)
       );
 
       expect(response.status, query).toBe(403);
-      expect(db.preparedSql.some((sql) => sql.includes("FROM audit_logs")), query).toBe(false);
+      expect(d1.statements.some(({ sql }) => sql.includes("FROM audit_logs")), query).toBe(false);
     }
   });
 
   it.each(["VIEWER", "OPERATOR"] as const)("keeps non-user audit scopes available with the lower-role projection for %s", async (role) => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: `user_${role.toLowerCase()}`, email: `${role.toLowerCase()}@example.org`, name: role, role };
-    db.users.push({
+    const db = migratedDatabase();
+    openSession(db, role);
+    insertRow(db, "users", {
       id: "user_admin",
       email: "admin@example.org",
       name: "Ada Admin",
@@ -307,61 +296,59 @@ describe("audit actor context", () => {
       updated_at: "2026-06-26T01:46:47.015Z"
     });
     const sensitiveContext = JSON.stringify({ city: "San Salvador", country: "SV" });
-    db.audits.push(
-      {
-        id: "audit_scoped_user",
-        actor_type: "USER",
-        actor_id: "user_admin",
-        action: "USER_UPDATED",
-        entity_type: "user",
-        entity_id: "user_operator",
-        summary: "operator@example.org ascendido",
-        metadata_json: JSON.stringify({ email: "operator@example.org" }),
-        actor_ip: "190.86.1.2",
-        actor_context: sensitiveContext,
-        created_at: "2026-06-26T01:46:49.015Z"
-      },
-      {
-        id: "audit_document_projection",
-        actor_type: "USER",
-        actor_id: "user_admin",
-        action: "DTE_RETRIED",
-        entity_type: "dte_document",
-        entity_id: "doc_projection",
-        summary: "Documento reintentado",
-        metadata_json: "{}",
-        actor_ip: "190.86.1.2",
-        actor_context: sensitiveContext,
-        created_at: "2026-06-26T01:46:48.015Z"
-      },
-      {
-        id: "audit_contingency_projection",
-        actor_type: "USER",
-        actor_id: "user_admin",
-        action: "CONTINGENCY_OPENED",
-        entity_type: "contingency_period",
-        entity_id: "cont_projection",
-        summary: "Contingencia abierta",
-        metadata_json: "{}",
-        actor_ip: "190.86.1.2",
-        actor_context: sensitiveContext,
-        created_at: "2026-06-26T01:46:47.015Z"
-      }
-    );
+    insertRow(db, "audit_logs", {
+      id: "audit_scoped_user",
+      actor_type: "USER",
+      actor_id: "user_admin",
+      action: "USER_UPDATED",
+      entity_type: "user",
+      entity_id: "user_operator",
+      summary: "operator@example.org ascendido",
+      metadata_json: JSON.stringify({ email: "operator@example.org" }),
+      actor_ip: "203.0.113.86",
+      actor_context: sensitiveContext,
+      created_at: "2026-06-26T01:46:49.015Z"
+    });
+    insertRow(db, "audit_logs", {
+      id: "audit_document_projection",
+      actor_type: "USER",
+      actor_id: "user_admin",
+      action: "DTE_RETRIED",
+      entity_type: "dte_document",
+      entity_id: "doc_projection",
+      summary: "Documento reintentado",
+      metadata_json: "{}",
+      actor_ip: "203.0.113.86",
+      actor_context: sensitiveContext,
+      created_at: "2026-06-26T01:46:48.015Z"
+    });
+    insertRow(db, "audit_logs", {
+      id: "audit_contingency_projection",
+      actor_type: "USER",
+      actor_id: "user_admin",
+      action: "CONTINGENCY_OPENED",
+      entity_type: "contingency_period",
+      entity_id: "cont_projection",
+      summary: "Contingencia abierta",
+      metadata_json: "{}",
+      actor_ip: "203.0.113.86",
+      actor_context: sensitiveContext,
+      created_at: "2026-06-26T01:46:47.015Z"
+    });
 
     const headers = { Authorization: "Bearer test-token" };
     const [userScopedResponse, documentResponse, contingencyResponse] = await Promise.all([
       worker.fetch(
         new Request("https://example.org/api/audit?entityType=user&entityId=user_operator", { headers }),
-        env(db)
+        env(sqliteD1(db))
       ),
       worker.fetch(
         new Request("https://example.org/api/audit?entityType=dte_document&entityId=doc_projection", { headers }),
-        env(db)
+        env(sqliteD1(db))
       ),
       worker.fetch(
         new Request("https://example.org/api/audit?entityType=contingency_period&entityId=cont_projection", { headers }),
-        env(db)
+        env(sqliteD1(db))
       )
     ]);
 
@@ -377,19 +364,19 @@ describe("audit actor context", () => {
   });
 
   it.each(["ADMIN", "OWNER"] as const)("retains account-scoped audit identity and context for %s", async (role) => {
-    const db = authedDb(role, new InMemoryD1());
-    db.users.push({
+    const db = migratedDatabase();
+    insertRow(db, "users", {
       id: "user_admin",
       email: "admin@example.org",
       name: "Ada Admin",
       role: "ADMIN",
       password_hash: "h",
       password_salt: "s",
-      disabled_at: "",
       created_at: "2026-06-26T01:46:47.015Z",
       updated_at: "2026-06-26T01:46:47.015Z"
     });
-    db.audits.push({
+    openSession(db, role);
+    insertRow(db, "audit_logs", {
       id: "audit_user_scoped_identity",
       actor_type: "USER",
       actor_id: "user_admin",
@@ -398,7 +385,7 @@ describe("audit actor context", () => {
       entity_id: "user_operator",
       summary: "Usuario actualizado",
       metadata_json: "{}",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: JSON.stringify({ city: "San Salvador", country: "SV" }),
       created_at: "2026-06-26T01:46:47.015Z"
     });
@@ -407,7 +394,7 @@ describe("audit actor context", () => {
       new Request("https://example.org/api/audit?entityType=user&entityId=user_operator", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -416,16 +403,16 @@ describe("audit actor context", () => {
       actor_id: "user_admin",
       actor_name: "Ada Admin",
       actor_email: "admin@example.org",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       entity_id: "user_operator"
     });
     expect(JSON.parse(String(body.audit[0]?.actor_context))).toMatchObject({ city: "San Salvador" });
   });
 
   it("returns sensitive audit actor fields for ADMIN users", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_admin_session", email: "admin-session@example.org", name: "Admin Session", role: "ADMIN" };
-    db.users.push({
+    const db = migratedDatabase();
+    openSession(db, "ADMIN", { id: "user_admin_session", email: "admin-session@example.org", name: "Admin Session" });
+    insertRow(db, "users", {
       id: "user_admin",
       email: "admin@example.org",
       name: "Ada Admin",
@@ -436,7 +423,7 @@ describe("audit actor context", () => {
       created_at: "2026-06-26T01:46:47.015Z",
       updated_at: "2026-06-26T01:46:47.015Z"
     });
-    db.audits.push({
+    insertRow(db, "audit_logs", {
       id: "audit_user_1",
       actor_type: "USER",
       actor_id: "user_admin",
@@ -445,14 +432,14 @@ describe("audit actor context", () => {
       entity_id: "user_operator",
       summary: "Usuario actualizado",
       metadata_json: "{}",
-      actor_ip: "190.86.1.2",
+      actor_ip: "203.0.113.86",
       actor_context: JSON.stringify({ city: "San Salvador", country: "SV", asOrganization: "Claro El Salvador" }),
       created_at: "2026-06-26T01:46:47.015Z"
     });
 
     const response = await worker.fetch(
       new Request("https://example.org/api/audit", { headers: { Authorization: "Bearer test-token" } }),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
@@ -460,26 +447,28 @@ describe("audit actor context", () => {
     expect(body.audit[0]).toMatchObject({
       actor_name: "Ada Admin",
       actor_email: "admin@example.org",
-      actor_ip: "190.86.1.2"
+      actor_ip: "203.0.113.86"
     });
     expect(JSON.parse(String(body.audit[0]?.actor_context))).toMatchObject({ city: "San Salvador" });
   });
 });
 
 describe("branding", () => {
-  function ownerDb(): InMemoryD1 {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+  function ownerDb(): DatabaseSync {
+    const db = migratedDatabase();
+    openSession(db, "OWNER");
     return db;
   }
 
-  function authed(role: "VIEWER" | "OPERATOR" | "ADMIN" | "OWNER"): InMemoryD1 {
-    return authedDb(role, new InMemoryD1());
+  function authed(role: "VIEWER" | "OPERATOR" | "ADMIN" | "OWNER"): DatabaseSync {
+    const db = migratedDatabase();
+    openSession(db, role);
+    return db;
   }
 
   it("returns the defaults for the public branding endpoint before anything is set", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(new Request("https://example.org/api/branding"), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(new Request("https://example.org/api/branding"), env(sqliteD1(db)));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
@@ -487,7 +476,8 @@ describe("branding", () => {
       accentColor: "#0f766e",
       supportEmail: "legacy-contact-1@example.com",
       logoVersion: null,
-      donorLogoVersion: null
+      donorLogoVersion: null,
+      giftLimits: { svMaxCents: 2_000_000, stripeMaxCents: 2_500_000 }
     });
   });
 
@@ -499,7 +489,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "  Iglesia Central  ", accentColor: "#123ABC", supportEmail: "  legacy-email-119@example.com " })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(put.status).toBe(200);
     await expect(put.json()).resolves.toMatchObject({
@@ -508,9 +498,9 @@ describe("branding", () => {
       accentColor: "#123abc",
       supportEmail: "legacy-email-119@example.com"
     });
-    expect(db.audits.at(-1)).toMatchObject({ action: "BRANDING_UPDATED", entity_type: "app_setting" });
+    expect(storedRows(db, "audit_logs").at(-1)).toMatchObject({ action: "BRANDING_UPDATED", entity_type: "app_setting" });
 
-    const response = await worker.fetch(new Request("https://example.org/api/branding"), env(db));
+    const response = await worker.fetch(new Request("https://example.org/api/branding"), env(sqliteD1(db)));
     await expect(response.json()).resolves.toMatchObject({
       displayName: "Iglesia Central",
       accentColor: "#123abc",
@@ -528,9 +518,9 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "Iglesia Central", accentColor: "#123abc", supportEmail: "legacy-email-119@example.com" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
-    const audit = db.audits.at(-1) as { action: string; metadata_json?: string };
+    const audit = storedRows(db, "audit_logs").at(-1) as { action: string; metadata_json?: string };
     expect(audit.action).toBe("BRANDING_UPDATED");
     expect(String(audit.metadata_json)).toContain("legacy-email-119@example.com");
   });
@@ -543,13 +533,13 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "Iglesia", accentColor: "#0f766e", supportEmail: "no-arroba" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: string; message: string };
     expect(body.error).toBe("invalid_branding");
     expect(body.message).toContain("correo");
-    expect(db.audits).toHaveLength(0);
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 
   it("rejects a bad hex color with a Spanish message", async () => {
@@ -560,13 +550,13 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "Iglesia", accentColor: "#zzz" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: string; message: string };
     expect(body.error).toBe("invalid_branding");
     expect(body.message).toContain("color");
-    expect(db.audits).toHaveLength(0);
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 
   it("rejects an empty name with a Spanish message", async () => {
@@ -577,7 +567,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "   ", accentColor: "#0f766e" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_branding" });
@@ -591,7 +581,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "a".repeat(81), accentColor: "#0f766e" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_branding" });
@@ -605,7 +595,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "Iglesia", accentColor: "#0f766e" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(403);
   });
@@ -618,20 +608,20 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "Iglesia", accentColor: "#0f766e" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(403);
   });
 
   it("requires a session to write branding", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const response = await worker.fetch(
       new Request("https://example.org/api/settings/branding", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ displayName: "Iglesia", accentColor: "#0f766e" })
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(401);
   });
@@ -654,24 +644,24 @@ describe("branding", () => {
           headers: { Authorization: "Bearer test-token", "Content-Type": contentType },
           body: bytes
         }),
-        env(db, { ARCHIVE: archive as unknown as R2Bucket })
+        env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
       );
       expect(put.status).toBe(200);
       const putBody = (await put.json()) as { ok: boolean; logoVersion: string };
       expect(putBody.ok).toBe(true);
       expect(putBody.logoVersion).toBeTruthy();
       expect(archive.putCalls.at(-1)?.key).toBe("branding/logo");
-      expect(db.audits.at(-1)).toMatchObject({ action: "BRANDING_LOGO_UPDATED" });
+      expect(storedRows(db, "audit_logs").at(-1)).toMatchObject({ action: "BRANDING_LOGO_UPDATED" });
 
       const publicBranding = await worker.fetch(
         new Request("https://example.org/api/branding"),
-        env(db, { ARCHIVE: archive as unknown as R2Bucket })
+        env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
       );
       await expect(publicBranding.json()).resolves.toMatchObject({ logoVersion: putBody.logoVersion });
 
       const logo = await worker.fetch(
         new Request("https://example.org/api/branding/logo"),
-        env(db, { ARCHIVE: archive as unknown as R2Bucket })
+        env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
       );
       expect(logo.status).toBe(200);
       expect(logo.headers.get("Content-Type")).toBe(contentType);
@@ -694,7 +684,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "image/png" },
         body: adminBytes
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     const adminBody = (await adminPut.json()) as { logoVersion: string };
 
@@ -704,7 +694,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "image/png" },
         body: donorBytes
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     expect(donorPut.status).toBe(200);
     const donorBody = (await donorPut.json()) as { ok: boolean; donorLogoVersion: string };
@@ -712,11 +702,11 @@ describe("branding", () => {
     expect(donorBody.donorLogoVersion).toBeTruthy();
     expect(archive.putCalls.map((call) => call.key)).toContain("branding/logo");
     expect(archive.putCalls.map((call) => call.key)).toContain("branding/donor-logo");
-    expect(db.audits.at(-1)).toMatchObject({ action: "BRANDING_DONOR_LOGO_UPDATED" });
+    expect(storedRows(db, "audit_logs").at(-1)).toMatchObject({ action: "BRANDING_DONOR_LOGO_UPDATED" });
 
     const publicBranding = await worker.fetch(
       new Request("https://example.org/api/branding"),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     await expect(publicBranding.json()).resolves.toMatchObject({
       logoVersion: adminBody.logoVersion,
@@ -725,7 +715,7 @@ describe("branding", () => {
 
     const donorLogo = await worker.fetch(
       new Request("https://example.org/api/branding/donor-logo"),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     expect(donorLogo.status).toBe(200);
     expect(donorLogo.headers.get("Content-Type")).toBe("image/png");
@@ -733,7 +723,7 @@ describe("branding", () => {
 
     const adminLogo = await worker.fetch(
       new Request("https://example.org/api/branding/logo"),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     await expect(adminLogo.arrayBuffer()).resolves.toEqual(adminBytes.buffer);
   });
@@ -747,12 +737,12 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "image/gif" },
         body: new Uint8Array([1, 2, 3])
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_branding_logo" });
     expect(archive.putCalls).toHaveLength(0);
-    expect(db.audits).toHaveLength(0);
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 
   it("rejects a logo upload larger than 512 KB", async () => {
@@ -765,7 +755,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "image/png" },
         body: bytes
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     expect(response.status).toBe(413);
     await expect(response.json()).resolves.toMatchObject({ error: "request_body_too_large" });
@@ -773,8 +763,8 @@ describe("branding", () => {
   });
 
   it("returns 404 for the logo stream when none is stored", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(new Request("https://example.org/api/branding/logo"), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(new Request("https://example.org/api/branding/logo"), env(sqliteD1(db)));
     expect(response.status).toBe(404);
   });
 
@@ -787,7 +777,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "image/png" },
         body: new Uint8Array([9, 9, 9])
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
 
     const remove = await worker.fetch(
@@ -795,16 +785,16 @@ describe("branding", () => {
         method: "DELETE",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     expect(remove.status).toBe(200);
     await expect(remove.json()).resolves.toMatchObject({ ok: true });
     expect(archive.deleteCalls).toContain("branding/logo");
-    expect(db.audits.at(-1)).toMatchObject({ action: "BRANDING_LOGO_REMOVED" });
+    expect(storedRows(db, "audit_logs").at(-1)).toMatchObject({ action: "BRANDING_LOGO_REMOVED" });
 
     const publicBranding = await worker.fetch(
       new Request("https://example.org/api/branding"),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     await expect(publicBranding.json()).resolves.toMatchObject({ logoVersion: null });
   });
@@ -818,7 +808,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "image/png" },
         body: new Uint8Array([1, 1, 1])
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     const donorPut = await worker.fetch(
       new Request("https://example.org/api/settings/branding/donor-logo", {
@@ -826,7 +816,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "image/png" },
         body: new Uint8Array([2, 2, 2])
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     const donorBody = (await donorPut.json()) as { donorLogoVersion: string };
 
@@ -835,18 +825,18 @@ describe("branding", () => {
         method: "DELETE",
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     expect(remove.status).toBe(200);
     await expect(remove.json()).resolves.toMatchObject({ ok: true, donorLogoVersion: null });
     expect(donorBody.donorLogoVersion).toBeTruthy();
     expect(archive.deleteCalls).toContain("branding/donor-logo");
     expect(archive.deleteCalls).not.toContain("branding/logo");
-    expect(db.audits.at(-1)).toMatchObject({ action: "BRANDING_DONOR_LOGO_REMOVED" });
+    expect(storedRows(db, "audit_logs").at(-1)).toMatchObject({ action: "BRANDING_DONOR_LOGO_REMOVED" });
 
     const publicBranding = await worker.fetch(
       new Request("https://example.org/api/branding"),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     await expect(publicBranding.json()).resolves.toMatchObject({ logoVersion: expect.any(String), donorLogoVersion: null });
   });
@@ -860,7 +850,7 @@ describe("branding", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "image/png" },
         body: new Uint8Array([1, 2, 3])
       }),
-      env(db, { ARCHIVE: archive as unknown as R2Bucket })
+      env(sqliteD1(db), { ARCHIVE: archive as unknown as R2Bucket })
     );
     expect(response.status).toBe(403);
     expect(archive.putCalls).toHaveLength(0);
@@ -868,6 +858,9 @@ describe("branding", () => {
 });
 
 const ANALYTICS_MAX_BYTES = 8 * 1024 * 1024;
+// The tests that fill the 10,000-row budget make the Worker read 323 pages. They take under
+// 2 seconds in CI and up to 7 on an overloaded machine, over the default limit of 5.
+const ROW_BUDGET_TIMEOUT_MS = 10_000;
 const ANALYTICS_CAPACITY_RESPONSE = {
   error: "analytics_range_too_large",
   message: "El rango solicitado contiene demasiados datos. Reduzca las fechas."
@@ -875,61 +868,59 @@ const ANALYTICS_CAPACITY_RESPONSE = {
 
 describe("analytics endpoint", () => {
   it("requires a session (401 without a token)", async () => {
-    const db = new InMemoryD1();
-    const response = await worker.fetch(new Request("https://example.org/api/analytics"), env(db));
+    const db = migratedDatabase();
+    const response = await worker.fetch(new Request("https://example.org/api/analytics"), env(sqliteD1(db)));
     expect(response.status).toBe(401);
   });
 
   it("rejects a malformed date range", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
     const response = await worker.fetch(
       new Request("https://example.org/api/analytics?from=2026-13-40&to=2026-01-01", { headers: { Authorization: "Bearer test-token" } }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_analytics_range" });
   });
 
   it("rejects analytics ranges wider than one year", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
     const response = await worker.fetch(
       new Request("https://example.org/api/analytics?from=1900-01-01&to=9998-12-31", { headers: { Authorization: "Bearer test-token" } }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_analytics_range" });
   });
 
   it("charts hand-issued CDEs alongside the Wompi lane", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
     // Wompi-lane accepted doc (environment 00).
-    db.documents.push(
-      testDocument({
-        id: "doc_wompi",
-        wompi_event_id: "wompi_lane",
-        environment: "00",
-        status: "ACCEPTED",
-        donor_email: "lane@example.org",
-        donor_name: "Lane Donor",
-        amount_cents: 5000,
-        issued_at: "2026-06-10T18:00:00.000Z",
-        accepted_at: "2026-06-10T18:00:20.000Z"
-      }),
-      // Hand-issued CDE (no wompi_event_id, no intent): counted, with no gift type or address.
-      testDocument({
-        id: "doc_manual",
-        wompi_event_id: null,
-        environment: "00",
-        status: "ACCEPTED",
-        donor_email: "manual@example.org",
-        amount_cents: 999999,
-        issued_at: "2026-06-11T18:00:00.000Z"
-      })
-    );
-    db.donationIntents.push({
+    insertDocument(db, testDocument({
+      id: "doc_wompi",
+      wompi_event_id: "wompi_lane",
+      environment: "00",
+      status: "ACCEPTED",
+      donor_email: "lane@example.org",
+      donor_name: "Lane Donor",
+      amount_cents: 5000,
+      issued_at: "2026-06-10T18:00:00.000Z",
+      accepted_at: "2026-06-10T18:00:20.000Z"
+    }));
+    // Hand-issued CDE (no wompi_event_id, no intent): counted, with no gift type or address.
+    insertDocument(db, numberedDocument(10, {
+      id: "doc_manual",
+      wompi_event_id: null,
+      environment: "00",
+      status: "ACCEPTED",
+      donor_email: "manual@example.org",
+      amount_cents: 999999,
+      issued_at: "2026-06-11T18:00:00.000Z"
+    }));
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_lane",
       status: "COMPLETED",
       document_id: "doc_wompi",
@@ -940,17 +931,15 @@ describe("analytics endpoint", () => {
       donor_pais: null,
       created_at: "2026-06-10T17:50:00.000Z",
       paid_at: "2026-06-10T17:55:00.000Z"
-    });
-    db.emailDeliveries.push(
-      { id: "em_1", document_id: "doc_wompi", status: "SENT", created_at: "2026-06-10T18:01:00.000Z" },
-      { id: "em_2", document_id: "doc_manual", status: "SENT", created_at: "2026-06-11T18:01:00.000Z" }
-    );
+    }));
+    insertRow(db, "email_deliveries", { id: "em_1", to_email: "lane@example.org", document_id: "doc_wompi", status: "SENT", created_at: "2026-06-10T18:01:00.000Z" });
+    insertRow(db, "email_deliveries", { id: "em_2", to_email: "manual@example.org", document_id: "doc_manual", status: "SENT", created_at: "2026-06-11T18:01:00.000Z" });
 
     const response = await worker.fetch(
       new Request("https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(200);
     const body = (await response.json()) as { analytics: Record<string, any> };
@@ -976,29 +965,28 @@ describe("analytics endpoint", () => {
   });
 
   it("totals every channel for the period, the period before and the same period last year", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
+    let sequence = 0;
     const accepted = (id: string, wompiEventId: string | null, amountCents: number, issuedAt: string, overrides: Record<string, unknown> = {}) =>
-      testDocument({ id, wompi_event_id: wompiEventId, environment: "00", status: "ACCEPTED", amount_cents: amountCents, issued_at: issuedAt, ...overrides });
-    db.documents.push(
-      accepted("doc_online", "wompi_lane", 5000, "2026-06-10T18:00:00.000Z"),
-      accepted("doc_manual", null, 20000, "2026-06-11T18:00:00.000Z"),
-      accepted("doc_manual_rejected", null, 7000, "2026-06-12T18:00:00.000Z", { status: "REJECTED" }),
-      accepted("doc_manual_invalidated", null, 9000, "2026-06-13T18:00:00.000Z", { status: "INVALIDATED" }),
-      accepted("doc_other_environment", null, 40000, "2026-06-14T18:00:00.000Z", { environment: "01" }),
-      accepted("doc_previous_month", "wompi_may", 3000, "2026-05-20T18:00:00.000Z"),
-      accepted("doc_last_year", null, 1000, "2025-06-20T18:00:00.000Z")
-    );
-    db.stripeGifts.push(
-      { id: "gift_partial", amount_cents: 10000, refunded_amount_cents: 2500, status: "PARTIALLY_REFUNDED", settled_at: "2026-06-12T15:00:00.000Z", gift_type: "TITHE" },
-      { id: "gift_refunded", amount_cents: 6000, refunded_amount_cents: 6000, status: "REFUNDED", settled_at: "2026-06-12T16:00:00.000Z", gift_type: "TITHE" }
-    );
+      numberedDocument(++sequence, { id, wompi_event_id: wompiEventId, environment: "00", status: "ACCEPTED", amount_cents: amountCents, issued_at: issuedAt, ...overrides });
+    insertDocument(db, accepted("doc_online", "wompi_lane", 5000, "2026-06-10T18:00:00.000Z"));
+    insertDocument(db, accepted("doc_manual", null, 20000, "2026-06-11T18:00:00.000Z"));
+    insertDocument(db, accepted("doc_manual_rejected", null, 7000, "2026-06-12T18:00:00.000Z", { status: "REJECTED" }));
+    insertDocument(db, accepted("doc_manual_invalidated", null, 9000, "2026-06-13T18:00:00.000Z", { status: "INVALIDATED" }));
+    // An invalidation or a retry is deciding on this one, so it is not a gift to count yet.
+    insertDocument(db, accepted("doc_under_operation", "wompi_operation", 8000, "2026-06-13T19:00:00.000Z", { fiscal_operation_claim_id: "claim_operation" }));
+    insertDocument(db, accepted("doc_other_environment", null, 40000, "2026-06-14T18:00:00.000Z", { environment: "01" }));
+    insertDocument(db, accepted("doc_previous_month", "wompi_may", 3000, "2026-05-20T18:00:00.000Z"));
+    insertDocument(db, accepted("doc_last_year", null, 1000, "2025-06-20T18:00:00.000Z"));
+    insertRow(db, "stripe_gifts", { id: "gift_partial", source_type: "PAYMENT_INTENT", source_id: "pi_gift_partial", frequency: "ONCE", amount_cents: 10000, refunded_amount_cents: 2500, status: "PARTIALLY_REFUNDED", settled_at: "2026-06-12T15:00:00.000Z", gift_type: "TITHE" });
+    insertRow(db, "stripe_gifts", { id: "gift_refunded", source_type: "PAYMENT_INTENT", source_id: "pi_gift_refunded", frequency: "ONCE", amount_cents: 6000, refunded_amount_cents: 6000, status: "REFUNDED", settled_at: "2026-06-12T16:00:00.000Z", gift_type: "TITHE" });
     const summaryFor = async (environment: "00" | "01") => {
       const response = await worker.fetch(
         new Request(`https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=${environment}`, {
           headers: { Authorization: "Bearer test-token" }
         }),
-        env(db)
+        env(sqliteD1(db))
       );
       expect(response.status).toBe(200);
       return ((await response.json()) as { analytics: { summary: Record<string, any>; hasData: boolean; giving: Record<string, any> } }).analytics;
@@ -1035,26 +1023,24 @@ describe("analytics endpoint", () => {
     ["ADMIN", true],
     ["OWNER", true]
   ] as const)("shows donor names in analytics to %s: %s", async (role, visible) => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_role", email: "panel@example.org", name: "Panel", role };
-    db.documents.push(
-      testDocument({
-        id: "doc_wompi",
-        wompi_event_id: "wompi_lane",
-        environment: "00",
-        status: "ACCEPTED",
-        donor_email: "lane@example.org",
-        donor_name: "Lane Donor",
-        amount_cents: 5000,
-        issued_at: "2026-06-10T18:00:00.000Z",
-        accepted_at: "2026-06-10T18:00:20.000Z"
-      })
-    );
+    const db = migratedDatabase();
+    openSession(db, role, { id: "user_role", email: "panel@example.org", name: "Panel" });
+    insertDocument(db, testDocument({
+      id: "doc_wompi",
+      wompi_event_id: "wompi_lane",
+      environment: "00",
+      status: "ACCEPTED",
+      donor_email: "lane@example.org",
+      donor_name: "Lane Donor",
+      amount_cents: 5000,
+      issued_at: "2026-06-10T18:00:00.000Z",
+      accepted_at: "2026-06-10T18:00:20.000Z"
+    }));
     const response = await worker.fetch(
       new Request("https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(200);
     const text = await response.text();
@@ -1064,174 +1050,116 @@ describe("analytics endpoint", () => {
   });
 
   it("returns 422 before materializing more than ten thousand analytics rows", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = {
-      id: "user_viewer",
-      email: "viewer@example.org",
-      name: "Viewer",
-      role: "VIEWER"
-    };
-    for (let index = 0; index < 10_001; index += 1) {
-      db.documents.push(
-        testDocument({
-          id: `doc_budget_${String(index).padStart(5, "0")}`,
-          wompi_event_id: `wompi_budget_${index}`,
-          environment: "00",
-          issued_at: "2026-06-10T18:00:00.000Z"
-        })
-      );
-    }
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "VIEWER");
+    insertAcceptedDocuments(db, 10_001);
 
     const response = await worker.fetch(
       new Request(
         "https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00",
         { headers: { Authorization: "Bearer test-token" } }
       ),
-      env(db)
+      env(d1.database)
     );
 
     expect(response.status).toBe(422);
     await expect(response.json()).resolves.toEqual(ANALYTICS_CAPACITY_RESPONSE);
     expect(
-      db.preparedSql.some((sql) => sql.includes("FROM donation_intents i"))
+      d1.statements.some(({ sql }) => sql.includes("FROM donation_intents i"))
     ).toBe(false);
     expect(
-      db.preparedSql.some((sql) => sql.includes("FROM email_deliveries e"))
+      d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
-  });
+  }, ROW_BUDGET_TIMEOUT_MS);
 
   it("returns 422 when serialized analytics rows exceed eight MiB", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = {
-      id: "user_viewer",
-      email: "viewer@example.org",
-      name: "Viewer",
-      role: "VIEWER"
-    };
-    db.documents.push(
-      testDocument({
-        id: "doc_byte_budget",
-        wompi_event_id: "wompi_byte_budget",
-        environment: "00",
-        donor_name: "🧪".repeat(2_100_000),
-        issued_at: "2026-06-10T18:00:00.000Z"
-      })
-    );
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
+    insertDocument(db, testDocument({
+      id: "doc_byte_budget",
+      wompi_event_id: "wompi_byte_budget",
+      environment: "00",
+      donor_name: "🧪".repeat(2_100_000),
+      issued_at: "2026-06-10T18:00:00.000Z"
+    }));
 
     const response = await worker.fetch(
       new Request(
         "https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00",
         { headers: { Authorization: "Bearer test-token" } }
       ),
-      env(db)
+      env(sqliteD1(db))
     );
     expect(response.status).toBe(422);
     await expect(response.json()).resolves.toEqual(ANALYTICS_CAPACITY_RESPONSE);
   });
 
   it("shares remaining row capacity across document and intent readers", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = {
-      id: "user_viewer",
-      email: "viewer@example.org",
-      name: "Viewer",
-      role: "VIEWER"
-    };
-    for (let index = 0; index < 9_999; index += 1) {
-      db.documents.push(
-        testDocument({
-          id: `doc_shared_budget_${String(index).padStart(5, "0")}`,
-          wompi_event_id: `wompi_shared_budget_${index}`,
-          environment: "00",
-          issued_at: "2026-06-10T18:00:00.000Z"
-        })
-      );
-    }
-    db.donationIntents.push(
-      testAnalyticsIntent({ id: "di_shared_budget_1" }),
-      testAnalyticsIntent({ id: "di_shared_budget_2" })
-    );
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "VIEWER");
+    insertAcceptedDocuments(db, 9_999);
+    insertRow(db, "donation_intents", testAnalyticsIntent({ id: "di_shared_budget_1" }));
+    insertRow(db, "donation_intents", testAnalyticsIntent({ id: "di_shared_budget_2" }));
 
     const response = await worker.fetch(
       new Request(
         "https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00",
         { headers: { Authorization: "Bearer test-token" } }
       ),
-      env(db)
+      env(d1.database)
     );
 
     expect(response.status).toBe(422);
     await expect(response.json()).resolves.toEqual(ANALYTICS_CAPACITY_RESPONSE);
     expect(
-      db.analyticsQueryLimits.find((query) => query.reader === "intents")?.limit
+      d1.statements.find(({ sql }) => sql.includes("FROM donation_intents i"))?.args.at(-1)
     ).toBe(2);
     expect(
-      db.preparedSql.some((sql) => sql.includes("FROM email_deliveries e"))
+      d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
-  });
+  }, ROW_BUDGET_TIMEOUT_MS);
 
   it("accepts exactly ten thousand analytics rows", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = {
-      id: "user_viewer",
-      email: "viewer@example.org",
-      name: "Viewer",
-      role: "VIEWER"
-    };
-    for (let index = 0; index < 10_000; index += 1) {
-      db.documents.push(
-        testDocument({
-          id: `doc_exact_budget_${String(index).padStart(5, "0")}`,
-          wompi_event_id: `wompi_exact_budget_${index}`,
-          environment: "00",
-          issued_at: "2026-06-10T18:00:00.000Z"
-        })
-      );
-    }
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "VIEWER");
+    insertAcceptedDocuments(db, 10_000);
 
     const response = await worker.fetch(
       new Request(
         "https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00",
         { headers: { Authorization: "Bearer test-token" } }
       ),
-      env(db)
+      env(d1.database)
     );
 
     expect(response.status).toBe(200);
     const body = (await response.json()) as { analytics: { giving: { monthly: Array<{ count: number }> } } };
     expect(body.analytics.giving.monthly[0]?.count).toBe(10_000);
     expect(
-      db.analyticsQueryLimits.find((query) => query.reader === "intents")?.limit
+      d1.statements.find(({ sql }) => sql.includes("FROM donation_intents i"))?.args.at(-1)
     ).toBe(1);
-  });
+  }, ROW_BUDGET_TIMEOUT_MS);
 
   it("bounds document query pages for realistically amended donor emails", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = {
-      id: "user_viewer",
-      email: "viewer@example.org",
-      name: "Viewer",
-      role: "VIEWER"
-    };
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "VIEWER");
     const amendedEmail = `${"a".repeat(262_000)}@x.co`;
     expect(
       utf8Bytes(JSON.stringify({ email: amendedEmail })).byteLength
     ).toBeLessThanOrEqual(256 * 1024);
     for (let index = 0; index < 32; index += 1) {
-      db.documents.push(
-        testDocument({
-          id: `doc_amended_email_${String(index).padStart(2, "0")}`,
-          wompi_event_id: `wompi_amended_email_${index}`,
-          environment: "00",
-          donor_email: amendedEmail,
-          issued_at: "2026-06-10T18:00:00.000Z"
-        })
-      );
+      insertDocument(db, numberedDocument(index, {
+        id: `doc_amended_email_${String(index).padStart(2, "0")}`,
+        environment: "00",
+        donor_email: amendedEmail,
+        issued_at: "2026-06-10T18:00:00.000Z"
+      }));
     }
-    const serializedRowBytes =
-      utf8Bytes(
-        JSON.stringify(analyticsDocumentRow(db.documents[0], []))
-      ).byteLength + 1;
+    const serializedRowBytes = await analyticsRowBytes(db, "documents");
     expect(serializedRowBytes * 31).toBeLessThan(ANALYTICS_MAX_BYTES);
     expect(serializedRowBytes * 32).toBeGreaterThan(ANALYTICS_MAX_BYTES);
 
@@ -1240,29 +1168,25 @@ describe("analytics endpoint", () => {
         "https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00",
         { headers: { Authorization: "Bearer test-token" } }
       ),
-      env(db)
+      env(d1.database)
     );
 
     expect(response.status).toBe(422);
     await expect(response.json()).resolves.toEqual(ANALYTICS_CAPACITY_RESPONSE);
-    const documentQueryLimits = db.analyticsQueryLimits
-      .filter((query) => query.reader === "documents")
-      .map((query) => query.limit);
+    const documentQueryLimits = d1.statements
+      .filter(({ sql }) => sql.includes("SELECT d.id, d.wompi_event_id"))
+      .map(({ args }) => Number(args.at(-1)));
     expect(documentQueryLimits[0]).toBe(31);
     expect(documentQueryLimits.every((limit) => limit <= 31)).toBe(true);
     expect(
-      db.preparedSql.some((sql) => sql.includes("FROM donation_intents i"))
+      d1.statements.some(({ sql }) => sql.includes("FROM donation_intents i"))
     ).toBe(false);
   });
 
   it("shares serialized UTF-8 capacity across document and intent readers", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = {
-      id: "user_viewer",
-      email: "viewer@example.org",
-      name: "Viewer",
-      role: "VIEWER"
-    };
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
+    openSession(db, "VIEWER");
     const document = testDocument({
       id: "doc_combined_bytes",
       wompi_event_id: "wompi_combined_bytes",
@@ -1274,13 +1198,11 @@ describe("analytics endpoint", () => {
       id: "di_combined_bytes",
       donor_document: "🧪".repeat(1_050_000)
     });
-    db.documents.push(document);
-    db.donationIntents.push(intent);
+    insertDocument(db, document);
+    insertRow(db, "donation_intents", intent);
 
-    const documentBytes = utf8Bytes(
-      JSON.stringify(analyticsDocumentRow(document, db.donationIntents))
-    ).byteLength + 1;
-    const intentBytes = utf8Bytes(JSON.stringify(analyticsIntentRow(intent))).byteLength + 1;
+    const documentBytes = await analyticsRowBytes(db, "documents");
+    const intentBytes = await analyticsRowBytes(db, "intents");
     expect(documentBytes).toBeLessThan(ANALYTICS_MAX_BYTES);
     expect(intentBytes).toBeLessThan(ANALYTICS_MAX_BYTES);
     expect(documentBytes + intentBytes).toBeGreaterThan(ANALYTICS_MAX_BYTES);
@@ -1290,64 +1212,48 @@ describe("analytics endpoint", () => {
         "https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00",
         { headers: { Authorization: "Bearer test-token" } }
       ),
-      env(db)
+      env(d1.database)
     );
 
     expect(response.status).toBe(422);
     await expect(response.json()).resolves.toEqual(ANALYTICS_CAPACITY_RESPONSE);
     expect(
-      db.preparedSql.some((sql) => sql.includes("FROM donation_intents i"))
+      d1.statements.some(({ sql }) => sql.includes("FROM donation_intents i"))
     ).toBe(true);
     expect(
-      db.preparedSql.some((sql) => sql.includes("FROM email_deliveries e"))
+      d1.statements.some(({ sql }) => sql.includes("FROM email_deliveries e"))
     ).toBe(false);
   });
 
   it("accepts exactly eight MiB of serialized analytics rows", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = {
-      id: "user_viewer",
-      email: "viewer@example.org",
-      name: "Viewer",
-      role: "VIEWER"
-    };
-    const intent = analyticsIntentWithSerializedBytes(ANALYTICS_MAX_BYTES);
-    expect(
-      utf8Bytes(JSON.stringify(analyticsIntentRow(intent))).byteLength + 1
-    ).toBe(ANALYTICS_MAX_BYTES);
-    db.donationIntents.push(intent);
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
+    await insertIntentWithAnalyticsBytes(db, ANALYTICS_MAX_BYTES);
+    expect(await analyticsRowBytes(db, "intents")).toBe(ANALYTICS_MAX_BYTES);
 
     const response = await worker.fetch(
       new Request(
         "https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00",
         { headers: { Authorization: "Bearer test-token" } }
       ),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(200);
   });
 
   it("rejects one byte beyond eight MiB with the exact capacity response", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = {
-      id: "user_viewer",
-      email: "viewer@example.org",
-      name: "Viewer",
-      role: "VIEWER"
-    };
-    const intent = analyticsIntentWithSerializedBytes(ANALYTICS_MAX_BYTES + 1);
-    expect(
-      utf8Bytes(JSON.stringify(analyticsIntentRow(intent))).byteLength + 1
-    ).toBe(ANALYTICS_MAX_BYTES + 1);
-    db.donationIntents.push(intent);
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
+    await insertIntentWithAnalyticsBytes(db, ANALYTICS_MAX_BYTES + 1);
+    expect(await analyticsRowBytes(db, "intents")).toBe(ANALYTICS_MAX_BYTES + 1);
 
     const response = await worker.fetch(
       new Request(
         "https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=00",
         { headers: { Authorization: "Bearer test-token" } }
       ),
-      env(db)
+      env(sqliteD1(db))
     );
 
     expect(response.status).toBe(422);
@@ -1355,17 +1261,15 @@ describe("analytics endpoint", () => {
   });
 
   it("scopes every metric to the requested ambiente", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_viewer", email: "viewer@example.org", name: "Viewer", role: "VIEWER" };
-    db.documents.push(
-      testDocument({ id: "doc_00", wompi_event_id: "w00", environment: "00", amount_cents: 1000, issued_at: "2026-06-10T18:00:00.000Z" }),
-      testDocument({ id: "doc_01", wompi_event_id: "w01", environment: "01", amount_cents: 8000, issued_at: "2026-06-10T18:00:00.000Z" })
-    );
+    const db = migratedDatabase();
+    openSession(db, "VIEWER");
+    insertDocument(db, testDocument({ id: "doc_00", wompi_event_id: "w00", environment: "00", amount_cents: 1000, issued_at: "2026-06-10T18:00:00.000Z" }));
+    insertDocument(db, numberedDocument(1, { id: "doc_01", wompi_event_id: "w01", environment: "01", amount_cents: 8000, issued_at: "2026-06-10T18:00:00.000Z" }));
     const response = await worker.fetch(
       new Request("https://example.org/api/analytics?from=2026-06-01&to=2026-06-30&environment=01", {
         headers: { Authorization: "Bearer test-token" }
       }),
-      env(db)
+      env(sqliteD1(db))
     );
     const body = (await response.json()) as { analytics: Record<string, any> };
     const june = body.analytics.giving.monthly.find((point: any) => point.key === "2026-06");
@@ -1375,36 +1279,45 @@ describe("analytics endpoint", () => {
 });
 
 function testAnalyticsIntent(
-  overrides: Record<string, unknown> = {}
-): Record<string, unknown> {
-  return {
+  overrides: Parameters<typeof makeIntent>[0] = {}
+): ReturnType<typeof makeIntent> {
+  return makeIntent({
     id: "di_analytics",
     status: "COMPLETED",
-    document_id: null,
     donor_document: "10000000-1",
     gift_type: "DIEZMO",
     created_at: "2026-06-10T17:50:00.000Z",
     paid_at: "2026-06-10T17:55:00.000Z",
-    direccion_departamento: "06",
-    donor_pais: null,
     ...overrides
-  };
+  });
 }
 
-function analyticsIntentWithSerializedBytes(
-  serializedBytes: number
-): Record<string, unknown> {
-  const intent = testAnalyticsIntent({
-    id: "di_exact_byte_budget",
-    donor_document: ""
-  });
-  const baseBytes =
-    utf8Bytes(JSON.stringify(analyticsIntentRow(intent))).byteLength + 1;
-  if (serializedBytes < baseBytes) {
-    throw new Error("El presupuesto de prueba no alcanza para la fila base");
+/** What the first analytics row of that reader counts against the byte budget. */
+async function analyticsRowBytes(db: DatabaseSync, reader: "documents" | "intents"): Promise<number> {
+  const repo = new Repository(sqliteD1(db));
+  const june = { startIso: "2026-06-01T06:00:00.000Z", endIso: "2026-07-01T06:00:00.000Z" };
+  const [row] = reader === "documents"
+    ? await repo.listDocumentsForAnalytics(june, "00", null, 1)
+    : await repo.listDonationIntentsForAnalytics(june, "00", null, 1);
+  return utf8Bytes(JSON.stringify(row)).byteLength + 1;
+}
+
+async function insertIntentWithAnalyticsBytes(db: DatabaseSync, bytes: number): Promise<void> {
+  insertRow(db, "donation_intents", testAnalyticsIntent({ id: "di_exact_byte_budget", donor_document: "" }));
+  const missing = bytes - (await analyticsRowBytes(db, "intents"));
+  updateRow(db, "donation_intents", "di_exact_byte_budget", { donor_document: "a".repeat(missing) });
+}
+
+/** One transaction, and no Wompi events, so that ten thousand rows go in quickly. */
+function insertAcceptedDocuments(db: DatabaseSync, count: number): void {
+  db.exec("BEGIN");
+  for (let index = 0; index < count; index += 1) {
+    insertDocument(db, numberedDocument(index, {
+      id: `doc_budget_${String(index).padStart(5, "0")}`,
+      wompi_event_id: null,
+      environment: "00",
+      issued_at: "2026-06-10T18:00:00.000Z"
+    }));
   }
-  return {
-    ...intent,
-    donor_document: "a".repeat(serializedBytes - baseBytes)
-  };
+  db.exec("COMMIT");
 }

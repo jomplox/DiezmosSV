@@ -30,10 +30,9 @@ describe("Stripe donation repository", () => {
 
   afterEach(() => database.close());
 
-  it("reserves one Checkout identity and detects a conflicting client replay", async () => {
+  it("reserves one Checkout for a request and returns it to every later one", async () => {
     const first = await reserveStripeCheckout(db, checkoutInput());
-    expect(first.kind).toBe("CREATED");
-    expect(first.record).toMatchObject({
+    expect(first).toMatchObject({
       id: "stripe_checkout_one",
       request_id: "0c2e2165-edb7-4e4b-bc50-95a7fa3cdfe5",
       request_fingerprint: "once:tithe:5000",
@@ -41,19 +40,18 @@ describe("Stripe donation repository", () => {
       status: "CREATING"
     });
 
-    expect(await reserveStripeCheckout(db, checkoutInput({ id: "unused_second_id" })))
-      .toMatchObject({ kind: "EXISTING", record: { id: "stripe_checkout_one" } });
+    expect(await reserveStripeCheckout(db, checkoutInput({ id: "unused_second_id" }))).toEqual(first);
     expect(await reserveStripeCheckout(db, checkoutInput({
-      id: "unused_conflict_id",
+      id: "unused_other_gift_id",
       requestFingerprint: "monthly:5000",
       frequency: "MONTHLY"
-    }))).toMatchObject({ kind: "CONFLICT", record: { id: "stripe_checkout_one" } });
+    }))).toEqual(first);
   });
 
   it("idempotently attaches one durable Checkout Session without regressing provider state", async () => {
     const triggerCountingDb = withInflatedChanges(db);
     expect(await reserveStripeCheckout(triggerCountingDb, checkoutInput()))
-      .toMatchObject({ kind: "CREATED", record: { id: "stripe_checkout_one" } });
+      .toMatchObject({ id: "stripe_checkout_one" });
 
     expect(await attachStripeCheckoutSession(triggerCountingDb, {
       id: "stripe_checkout_one",
@@ -152,7 +150,7 @@ describe("Stripe donation repository", () => {
     })).toBeNull();
   });
 
-  it("fences ambiguous fingerprint drift but atomically freezes a corrected definite retry", async () => {
+  it("fences ambiguous fingerprint drift, also after a definite failure of a later attempt", async () => {
     await reserveStripeCheckout(db, checkoutInput({ requestFingerprint: "v2:original" }));
     await failStripeCheckoutCreation(db, {
       outcomeClass: "AMBIGUOUS",
@@ -200,12 +198,16 @@ describe("Stripe donation repository", () => {
         expectedProviderCreationClaimId: "provider_claim_one",
         expectedIdempotencyGeneration: 1
       }
-    })).toMatchObject({
-      status: "CREATING",
-      creation_attempt_count: 3,
-      request_fingerprint: "v2:corrected",
-      idempotency_generation: 2,
-      provider_creation_claim_id: "provider_claim_two"
+    })).toBeNull();
+    expect(database.prepare(
+      `SELECT status, creation_attempt_count, creation_outcome_class, request_fingerprint, idempotency_generation
+         FROM stripe_checkout_sessions WHERE id = 'stripe_checkout_one'`
+    ).get()).toEqual({
+      status: "FAILED",
+      creation_attempt_count: 2,
+      creation_outcome_class: "AMBIGUOUS",
+      request_fingerprint: "v2:original",
+      idempotency_generation: 1
     });
   });
 
@@ -610,14 +612,16 @@ function checkoutInput(overrides: Partial<Parameters<typeof reserveStripeCheckou
 }
 
 function withInflatedChanges(db: D1Database): D1Database {
+  const inflate = (statement: D1PreparedStatement): D1PreparedStatement => {
+    const bind = statement.bind.bind(statement);
+    const run = statement.run.bind(statement);
+    return Object.assign(statement, {
+      bind: (...values: unknown[]) => inflate(bind(...values)),
+      run: async () => inflateChanges(await run())
+    });
+  };
   return {
-    prepare(sql: string) {
-      const statement = db.prepare(sql);
-      const mutableStatement = statement as unknown as { run: () => Promise<D1Result> };
-      const run = mutableStatement.run.bind(mutableStatement);
-      mutableStatement.run = async () => inflateChanges(await run());
-      return statement;
-    },
+    prepare: (sql: string) => inflate(db.prepare(sql)),
     async batch(statements: D1PreparedStatement[]) {
       return (await db.batch(statements)).map(inflateChanges);
     }

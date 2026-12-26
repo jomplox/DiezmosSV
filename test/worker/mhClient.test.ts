@@ -198,25 +198,200 @@ describe("MH client", () => {
     expectNoMhSecrets(serializeError(error));
   });
 
-  it("discards provider codes and descriptions when a successful authentication response has no token", async () => {
-    const environment = testEnv();
-    environment.MH_USER_TEST = MH_SECRET_USER;
-    environment.MH_PASSWORD_TEST = MH_SECRET_PASSWORD;
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
-      status: "ERROR",
-      body: {
-        codigoMsg: `AUTH-${MH_SECRET_USER}-${MH_SECRET_USER_FORM}`,
-        descripcionMsg: `Credential ${MH_SECRET_PASSWORD} ${MH_SECRET_PASSWORD_PERCENT} ${MH_SECRET_PASSWORD_FORM}`
+  describe("a sign-in that returns no token", () => {
+    const NO_TOKEN = "La autenticación con el Ministerio de Hacienda no devolvió body.token";
+    const refusal = (codigoMsg: unknown, descripcionMsg: unknown, init?: ResponseInit) =>
+      jsonResponse({ status: "ERROR", body: { codigoMsg, descripcionMsg } }, init);
+    const noToken = () => jsonResponse({ status: "ERROR" });
+
+    async function signInFails(responses: Response[], ambiente: "00" | "01" = "00", overrides: Partial<Env> = {}) {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const fetchMock = vi.fn();
+      for (const response of responses) fetchMock.mockResolvedValueOnce(response);
+      vi.stubGlobal("fetch", fetchMock);
+      const error = await transmitTestDte(new MhClient({ ...testEnv(), ...overrides }), ambiente).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(MhPreDispatchError);
+      expect(fetchMock).toHaveBeenCalledTimes(responses.length);
+      return { error, message: (error as Error).message, logs: logged.mock.calls.map(([entry]) => entry) };
+    }
+    const log = (sign_in_address: string, mh_code: string, http_status = 200, app_env = "staging") =>
+      ({ event: "mh_sign_in_refused", app_env, sign_in_address, mh_code, http_status });
+
+    it.each<[string, () => Response[], string, ReturnType<typeof log>[]]>([
+      ["both addresses refuse", () => [refusal("106", "CREDENCIALES INVÁLIDAS"), refusal("103", "CONTRASEÑA EXPIRADA")],
+        `${NO_TOKEN} (pruebas respondió 106 CREDENCIALES INVÁLIDAS; central respondió 103 CONTRASEÑA EXPIRADA)`, [log("test", "106"), log("central", "103")]],
+      ["the first address refuses with a code that has no second try", () => [refusal("103", "CONTRASEÑA EXPIRADA")],
+        `${NO_TOKEN} (pruebas respondió 103 CONTRASEÑA EXPIRADA)`, [log("test", "103")]],
+      ["the second address is down", () => [refusal("106", "CREDENCIALES INVÁLIDAS"), new Response("bad gateway", { status: 503 })],
+        "Falló la autenticación con el Ministerio de Hacienda (HTTP 503) (pruebas respondió 106 CREDENCIALES INVÁLIDAS; central respondió HTTP 503)",
+        [log("test", "106"), log("central", "unknown", 503)]],
+      ["the refusal comes with an HTTP error", () => [refusal(109, "ERROR EN GENERACIÓN DE TOKEN", { status: 401 })],
+        "Falló la autenticación con el Ministerio de Hacienda (HTTP 401) (pruebas respondió 109 ERROR EN GENERACIÓN DE TOKEN)", [log("test", "109", 401)]],
+      ["the answer explains nothing", () => [noToken()], NO_TOKEN, [log("test", "unknown")]]
+    ])("records what Hacienda answered when %s", async (_name, responses, expected, logs) => {
+      const seen = await signInFails(responses());
+      expect(seen.message).toBe(expected);
+      expect(seen.logs).toEqual(logs);
+    });
+
+    it("names the production address", async () => {
+      const seen = await signInFails([refusal("106", "CREDENCIALES INVÁLIDAS")], "01", {
+        APP_ENV: "production", MH_USER_PROD: MH_NUMERIC_USER, MH_PASSWORD_PROD: MH_NUMERIC_PASSWORD,
+        MH_AUTH_URL_PROD: "https://api.dtes.mh.gob.sv/seguridad/auth"
+      });
+      expect(seen.message).toBe(`${NO_TOKEN} (producción respondió 106 CREDENCIALES INVÁLIDAS)`);
+      expect(seen.logs).toEqual([log("production", "106", 200, "production")]);
+    });
+
+    it("keeps the first refusal when the second address does not answer", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.stubGlobal("fetch", vi.fn()
+        .mockResolvedValueOnce(refusal("106", "CREDENCIALES INVÁLIDAS"))
+        .mockRejectedValueOnce(new DOMException("timed out", "TimeoutError")));
+
+      await expect(transmitTestDte(new MhClient(testEnv()))).rejects.toThrow(
+        "Ministerio de Hacienda no disponible: tiempo de espera agotado (pruebas respondió 106 CREDENCIALES INVÁLIDAS)"
+      );
+      expect(logged.mock.calls).toEqual([[log("test", "106")]]);
+    });
+
+    it("logs nothing when the second address gives the token", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.stubGlobal("fetch", vi.fn()
+        .mockResolvedValueOnce(refusal("106", "CREDENCIALES INVÁLIDAS"))
+        .mockResolvedValueOnce(jsonResponse({ status: "OK", body: { token: "Bearer test-token" } }))
+        .mockResolvedValueOnce(jsonResponse({ estado: "PROCESADO", selloRecibido: "TESTSEAL" })));
+
+      expect((await transmitTestDte(new MhClient(testEnv()))).accepted).toBe(true);
+      expect(logged).not.toHaveBeenCalled();
+    });
+
+    const credentials = { MH_USER_TEST: MH_SECRET_USER, MH_PASSWORD_TEST: MH_SECRET_PASSWORD };
+    const shortPassword = { ...credentials, MH_PASSWORD_TEST: 'Ab/12"cd' };
+    it.each<[string, Partial<Env>, string]>([
+      ["the user", credentials, `Usuario ${MH_SECRET_USER} incorrecto`],
+      ["the user, encoded", credentials, `Usuario ${MH_SECRET_USER_FORM} incorrecto`],
+      ["the password", credentials, `Clave ${MH_SECRET_PASSWORD} incorrecta`],
+      ["the password in capitals", credentials, `CLAVE ${MH_SECRET_PASSWORD.toUpperCase()} INCORRECTA`],
+      ["the password, encoded, past the length kept", credentials, `${"NO ".repeat(100)}${MH_SECRET_PASSWORD_PERCENT}`],
+      ["a password saved with a line break at its end", { ...credentials, MH_PASSWORD_TEST: "a+1c\n" }, "Clave a+1c incorrecta"],
+      ["the password, encoded twice", shortPassword, "Clave Ab%252F12%2522cd incorrecta"],
+      ["the password, escaped for JSON", shortPassword, 'Clave Ab/12\\"cd incorrecta'],
+      ["the password, split by punctuation", shortPassword, "Clave A-b-1-2-c-d incorrecta"],
+      ["the password, in base64", shortPassword, "Clave QWIvMTIiY2Q= incorrecta"]
+    ])("drops the whole message when it repeats %s", async (_name, overrides, message) => {
+      const seen = await signInFails([refusal("103", message)], "00", overrides);
+      expect(seen.message).toBe(`${NO_TOKEN} (pruebas respondió 103)`);
+      expectNoMhSecrets(serializeError(seen.error) + JSON.stringify(seen.logs));
+    });
+
+    it("masks what may be a document number or a token, and keeps the message short", async () => {
+      const seen = await signInFails([
+        refusal("101", `CONTACTAR\n SOPORTE 1000-000000-000-1 eyJhbGciOiJSUzUxMiJ9.e30.c2ln ${"CONTACTAR ".repeat(60)}`)
+      ]);
+      expect(seen.message).toContain("(pruebas respondió 101 CONTACTAR SOPORTE [REDACTED] [REDACTED] CONTACTAR");
+      expect(seen.message.length).toBeLessThan(320);
+    });
+
+    it("still says why when a credential is too short to tell from an ordinary word", async () => {
+      const seen = await signInFails([refusal("103", "CONTRASEÑA EXPIRADA")], "00", { ...credentials, MH_PASSWORD_TEST: "e-x-p" });
+      expect(seen.message).toBe(`${NO_TOKEN} (pruebas respondió 103 CONTRASEÑA EXPIRADA)`);
+    });
+
+    // The second address is production's, so only the code as Hacienda documents it, a text, opens it.
+    it("does not try the second address for a 106 sent as a number", async () => {
+      const seen = await signInFails([refusal(106, "CREDENCIALES INVÁLIDAS")]);
+      expect(seen.message).toBe(`${NO_TOKEN} (pruebas respondió 106 CREDENCIALES INVÁLIDAS)`);
+    });
+
+    it.each([[200, NO_TOKEN], [401, "Falló la autenticación con el Ministerio de Hacienda (HTTP 401)"]])(
+      "keeps the usual reason when the code of an HTTP %i answer cannot become text", async (status, reason) => {
+        const seen = await signInFails([refusal({ toString: null }, null, { status })]);
+        expect(seen.message).toBe(reason);
       }
-    })));
-
-    const error = await transmitTestDte(new MhClient(environment)).catch((caught: unknown) => caught);
-
-    expect(error).toBeInstanceOf(MhPreDispatchError);
-    expect((error as Error).message).toBe(
-      "La autenticación con el Ministerio de Hacienda no devolvió body.token"
     );
-    expectNoMhSecrets(serializeError(error));
+
+    const HTTP_401 = "Falló la autenticación con el Ministerio de Hacienda (HTTP 401)";
+    it("keeps the usual reason when the body of a failed sign-in cannot be read", async () => {
+      const broken = new ReadableStream({ start: (body) => body.error(new Error("connection lost")) });
+      const seen = await signInFails([new Response(broken, { status: 401 })]);
+      expect(seen.message).toBe(HTTP_401);
+    });
+
+    it("waits three seconds at most for the body of a failed sign-in", async () => {
+      vi.useFakeTimers();
+      try {
+        const answered = vi.fn();
+        const cancelled = vi.fn();
+        const failing = signInFails([new Response(new ReadableStream({ cancel: cancelled }), { status: 401 })]).finally(answered);
+        await vi.advanceTimersByTimeAsync(2_900);
+        expect(answered).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(answered).toHaveBeenCalled();
+        expect((await failing).message).toBe(HTTP_401);
+        expect(cancelled).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the usual reason, with nothing left unhandled, when the unread body cannot be cancelled", async () => {
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      vi.useFakeTimers();
+      try {
+        const stuck = new ReadableStream({ cancel: () => Promise.reject(new Error("cancel failed")) });
+        const failing = signInFails([new Response(stuck, { status: 401 })]);
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect((await failing).message).toBe(HTTP_401);
+        vi.useRealTimers();
+        // Node reports an unhandled rejection after the current turn.
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        process.off("unhandledRejection", unhandled);
+      }
+    });
+
+    it("reads the whole reason of a failed sign-in when it arrives in pieces", async () => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ body: { codigoMsg: "103", descripcionMsg: "CONTRASEÑA EXPIRADA" } }));
+      const insideTheAccent = bytes.indexOf(0xc3) + 1;
+      const pieces = new ReadableStream({
+        start: (body) => {
+          body.enqueue(bytes.slice(0, insideTheAccent));
+          body.enqueue(bytes.slice(insideTheAccent));
+          body.close();
+        }
+      });
+      const seen = await signInFails([new Response(pieces, { status: 401 })]);
+      expect(seen.message).toBe(`${HTTP_401} (pruebas respondió 103 CONTRASEÑA EXPIRADA)`);
+    });
+
+    it("does not put the three-second limit on a sign-in that gives a token", async () => {
+      vi.useFakeTimers();
+      try {
+        const token = JSON.stringify({ status: "OK", body: { token: "Bearer test-token" } });
+        const slow = new ReadableStream({
+          start: (body) => void setTimeout(() => { body.enqueue(new TextEncoder().encode(token)); body.close(); }, 10_000)
+        });
+        vi.stubGlobal("fetch", vi.fn()
+          .mockResolvedValueOnce(new Response(slow))
+          .mockResolvedValueOnce(jsonResponse({ estado: "PROCESADO", selloRecibido: "TESTSEAL" })));
+        const sent = transmitTestDte(new MhClient(testEnv())).catch((caught: unknown) => caught);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await sent).toMatchObject({ accepted: true });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("records only a code of three digits", async () => {
+      const seen = await signInFails([refusal(`AUTH-${MH_SECRET_USER}`, null)], "00", credentials);
+      expect(seen.message).toBe(NO_TOKEN);
+      expect(seen.logs).toEqual([log("test", "unknown")]);
+      expectNoMhSecrets(serializeError(seen.error) + JSON.stringify(seen.logs));
+    });
   });
 
   it("uses the same bounded token-missing error for a non-object authentication body", async () => {

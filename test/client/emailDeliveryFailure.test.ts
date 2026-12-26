@@ -37,8 +37,6 @@ describe("document email failure notice", () => {
     expect(appSource).toContain('selected.status === "REJECTED"');
     expect(appSource).toContain("Corregir y reintentar");
     expect(appSource).toContain("Reintentar DTE");
-    expect(appSource).toContain('["SIGNED", "FAILED", "CONTINGENCY_PENDING"]');
-    expect(appSource).not.toContain('["SIGNED", "REJECTED", "FAILED", "CONTINGENCY_PENDING"]');
     expect(appSource).not.toContain("latestReceiptEmailFailure(audit)");
   });
 

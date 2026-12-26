@@ -91,7 +91,7 @@ facturado por invocación, auditable y barato de operar.
 | 🏷️ **Marca blanca** | Personalice el panel, las páginas del donante, el correo al donante, **el PDF del comprobante y la constancia anual** con el nombre visible de su iglesia, su color de acento, su dirección de soporte y sus logos (guardados en R2) desde la configuración de **Marca** — sin necesidad de un fork. Un logo cargado se ajusta a la misma banda de tinta reservada que trae el logo por defecto, de modo que el diseño alrededor sigue siendo válido. |
 | 🛡️ **Acceso seguro** | Hash de contraseñas con PBKDF2, sesiones por token bearer, control de acceso basado en roles, restablecimiento de contraseña autogestionado y limitación de tasa respaldada en D1 sobre el inicio de sesión, el restablecimiento de contraseña y los endpoints públicos de donación — con procedencia auditada por cada claim. |
 | 📬 **Correo con marca** | Todo el correo al donante se envía como HTML con la marca de la organización. Los propietarios pueden editar plantillas separadas de asunto/cuerpo para comprobantes CDE e invalidaciones de El Salvador, y para constancias inmediatas, correcciones/revocaciones por reembolso y constancias anuales de Stripe en EE. UU. Los PDF estadounidenses permanecen como documentos legales fijos. |
-| 🚨 **Alertas operativas** | Alerta a una dirección de correo configurable ante fallos de emisión, fallos de entrega del comprobante, indisponibilidad de MH, eventos estancados, fallos de retención y vencimiento del certificado de firma de MH. Cada incidente emite además un evento `operational_alert` en Workers Logs, libre de datos personales, para alertar de forma independiente desde Cloudflare Observability y entregar por Notifications. |
+| 🚨 **Alertas operativas** | Alerta a una dirección de correo configurable ante fallos de emisión, fallos de entrega del comprobante, indisponibilidad de MH, CDE sin resultado de MH, CDE aceptados sin terminar, eventos estancados, fallos de retención y vencimiento del certificado de firma de MH. Cada incidente emite además un evento `operational_alert` en Workers Logs, libre de datos personales, para alertar de forma independiente desde Cloudflare Observability y entregar por Notifications. |
 | 🗃️ **Retención legal** | Un cron mensual exporta a R2 una instantánea inmutable y verificada por hash de todos los registros legales, para retención tributaria de varios años con independencia de D1. El panel **Respaldos mensuales** permite explorar, verificar y descargar cada mes como ZIP. |
 
 > 💸 **Ejecútelo antes de tener credenciales.** La configuración por defecto (local) de `wrangler.toml`
@@ -159,7 +159,7 @@ versionan los subconjuntos woff2 generados.
 | **D1** | `DB` | Eventos de Wompi, documentos DTE, eventos firmados, tokens, usuarios, sesiones, bitácora de auditoría, periodos de contingencia y configuración de la aplicación. |
 | **Queues** | `ISSUANCE_QUEUE` → `diezmossv-local-issuance-example` (+ `-dlq`) | Emisión asíncrona (lotes ≤ 10, hasta 3 reintentos) para tres tipos de mensaje: un webhook aprobado de Wompi, un CDE avanzado emitido a mano y una corrección fiscal — cada uno identificado por su propio token de propiedad, y un mensaje que no lleve ninguno se rechaza de plano. Los mensajes que agotan los reintentos caen en una cola de mensajes fallidos que audita y alerta por cada uno. |
 | **R2** | `ARCHIVE` → `diezmossv-<env>-archive-example` | Bucket de la exportación mensual de retención legal (instantáneas NDJSON + manifiesto SHA-256), más los objetos del logo de marca (`branding/logo`, `branding/donor-logo`). |
-| **Cron Triggers** | `*/15 * * * *` · `0 9 1 * *` | Cada 15 min, once barridos protegidos de forma independiente: limpieza de claims vencidos de login/límite de tasa, reintento de transmisión diferida, reintento de finalización posterior a la aceptación, reintento de finalización de Wompi aceptado, barrido de eventos previos al CDE estancados, recuperación de correcciones fiscales estancadas, conciliación de webhooks no recibidos contra la API de enlaces de pago de Wompi, conciliación de callbacks no recibidos contra la API de órdenes de n1co, expiración de intentos de donación + desactivación del enlace de Wompi, y la revisión de vencimiento del certificado del firmador. Un barrido que falle nunca aborta el ciclo. Mensual (09:00 UTC del día 1): exportación de retención a R2. |
+| **Cron Triggers** | `*/15 * * * *` · `0 9 1 * *` | Cada 15 min, doce barridos protegidos de forma independiente: limpieza de claims vencidos de login/límite de tasa, reintento de transmisión diferida, reintento de finalización posterior a la aceptación, reintento de finalización de Wompi aceptado, reintento de avisos de invalidación pendientes, barrido de eventos previos al CDE estancados, recuperación de correcciones fiscales estancadas, conciliación de webhooks no recibidos contra la API de enlaces de pago de Wompi, conciliación de callbacks no recibidos contra la API de órdenes de n1co, expiración de intentos de donación + desactivación del enlace de Wompi, y la revisión de vencimiento del certificado del firmador. Un barrido que falle nunca aborta el ciclo. Mensual (09:00 UTC del día 1): exportación de retención a R2. |
 | **Activos estáticos** | `ASSETS` → `./dist/client` | Panel de administración de React servido desde el Worker con fallback de SPA. |
 
 `compatibility_date = 2026-06-02` con `nodejs_compat` habilitado para las operaciones de criptografía.
@@ -211,7 +211,7 @@ DiezmosSV/
 │   ├── client/                 # Panel React + Vite, /donar, fuentes, recursos
 │   └── shared/                 # Catálogos · DUI · NIT · ventanas legales · política de contraseñas
 │                               # correcciones fiscales · entrega · montos · correo
-├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0048)
+├── migrations/                 # Esquema D1 (incremental, solo se agrega, 0001…0053)
 ├── DTE/svfe-json-schemas/      # Esquemas JSON de MH para validación
 ├── docs/                       # Despliegue/UAT · manual del operador · restauración de retención
 │                               # cutover/conciliación de claims fiscales · recuperación previa al CDE
@@ -387,6 +387,10 @@ VITE_GIVEBUTTER_CAMPAIGN=example-campaign
 # Opcional: reemplace ambos valores con IDs numéricos reales y distintos, u omita ambos.
 # VITE_GIVEBUTTER_TITHE_FUND_ID=<id-real-fondo-diezmo>
 # VITE_GIVEBUTTER_OFFERING_FUND_ID=<id-real-fondo-ofrenda>
+# Opcional: la página https a la que enlaza el nombre de la organización estadounidense, u omítala.
+# VITE_GIVEBUTTER_ABOUT_URL=https://<direccion-de-la-pagina-de-campana>
+# Opcional: la conversión de Google Ads que reporta una entrega confirmada, u omítala.
+# VITE_GOOGLE_ADS_DONATION_SEND_TO=AW-<id-de-conversion>/<etiqueta-de-conversion>
 DIEZMOSSV_APP_ORIGIN=https://staging.example.invalid
 DIEZMOSSV_DONOR_LOGO_FILE=/ruta/privada/absoluta/logo.png
 ```
@@ -407,6 +411,29 @@ mapea a `VITE_GIVEBUTTER_TITHE_FUND_ID` y Ofrenda a `VITE_GIVEBUTTER_OFFERING_FU
 rechaza un par incompleto, vacío, no numérico, parecido a un marcador o duplicado. Son identificadores
 públicos de enrutamiento que solo entran al navegador después de la validación; nunca los adivine a partir
 del nombre de la campaña.
+
+La dirección de la página de la campaña es opcional e independiente de los IDs de fondo. Defina
+`VITE_GIVEBUTTER_ABOUT_URL` con la dirección https de la página que presenta a la organización
+estadounidense, y su nombre en el paso de entrega de EE. UU. enlaza a ella en una pestaña nueva. Omita la
+clave y la misma oración muestra el nombre como texto simple; el build privado lo avisa en una línea y
+continúa. Rechaza un valor vacío, que no sea una dirección https o que lleve
+un nombre de usuario (`https://usuario@…`).
+
+La conversión de donación de Google Ads también es opcional. Defina `VITE_GOOGLE_ADS_DONATION_SEND_TO` con
+el destino `AW-<ID de conversión>/<etiqueta>` de una acción de conversión de Google Ads, y el navegador
+reporta cada entrega que el servidor confirma (Wompi, n1co y Stripe; la alternativa Givebutter termina en
+Givebutter y no se reporta). La aplicación nunca carga la etiqueta de Google: la sirve el despliegue (por
+ejemplo, con la puerta de enlace de etiquetas de Google de Cloudflare), y sin la etiqueta el evento en cola
+no llega a ningún lado. El evento lleva el monto en USD, un SHA-256 truncado del ID de la intención o de la
+Checkout Session como `transaction_id` (nunca el ID mismo, que abre las páginas de la entrega) y la dirección
+de la página sin su consulta. Primero van los valores predeterminados de consentimiento: sin almacenamiento
+publicitario en el EEE, el Reino Unido y Suiza, y sin personalización ni Analytics en ningún lugar. No hay
+`gtag('config')`, de modo que los demás destinos de la misma etiqueta de Google no envían nada. Sin esa
+llamada, la etiqueta tampoco guarda el clic de un anuncio; por eso, cuando un anuncio enlaza directamente a
+la aplicación, esta guarda el `gclid` en la cookie `_gcl_aw` de gtag durante 90 días, una vez que
+`/cdn-cgi/trace` del borde de Cloudflare ubica al visitante fuera de esas regiones de consentimiento; sin
+respuesta, no guarda nada. El build privado rechaza cualquier otro valor; omita la clave y el navegador no
+reporta ni guarda nada.
 
 ```bash
 export DIEZMOSSV_STAGING_DEPLOY_CONFIG=/ruta/privada/absoluta/staging.env
@@ -621,7 +648,8 @@ configuración privada seleccionada y se duplican por ambiente de Wrangler:
 | `EMAIL` (binding) | Binding `send_email` de Cloudflare usado para enviar los correos del comprobante con los adjuntos PDF/JSON. Los bindings remotos de raíz, staging y producción se declaran únicamente en la configuración privada seleccionada. |
 | `ARCHIVE` (binding) | Binding del bucket de R2 para la exportación mensual de retención legal y los objetos del logo de marca blanca. La configuración de ejemplo versionada nombra `diezmossv-local-archive-example`, `diezmossv-staging-archive-example` y `diezmossv-production-archive-example`; los nombres reales de bucket pertenecen únicamente a la configuración privada seleccionada. |
 | `EMAIL_ARBITRARY_RECIPIENTS` | Marcador opcional `"true"` que se define después de confirmar que Cloudflare Email Sending puede alcanzar direcciones externas de donantes. El ejemplo versionado ya lo define para `staging`; local y producción lo dejan sin definir. |
-| `DONATION_INTAKE_DISABLED` | Interruptor de emergencia para nueva recepción pública. Cuando vale exactamente `"true"`, las mutaciones de intentos Wompi y `POST /api/donations/stripe/checkout` responden `503 donation_intake_disabled`; `/`, `/donar` y `/donar/gracias` sirven un documento vacío y cerrado. La página de resultado de Stripe, lecturas de estado, webhook, recibos y Billing Portal siguen disponibles para no dejar varado a un donante existente o mensual. El webhook de Wompi, la tubería de emisión y el panel de administración también siguen funcionando. El ejemplo versionado lo fija en `"true"` para `production`; sin definir o con cualquier otro valor, la recepción queda abierta. |
+| `DONATION_INTAKE_DISABLED` | Interruptor de emergencia para nueva recepción pública. Cuando vale exactamente `"true"`, las mutaciones de intentos Wompi y `POST /api/donations/stripe/checkout` responden `503 donation_intake_disabled`; `/`, `/donar` y `/donar/gracias` sirven un documento vacío y cerrado. La página de resultado de Stripe, lecturas de estado, webhook, recibos y Billing Portal (incluido el enlace de administración enviado por correo) siguen disponibles para no dejar varado a un donante existente o mensual. El webhook de Wompi, la tubería de emisión y el panel de administración también siguen funcionando. El ejemplo versionado lo fija en `"true"` para `production`; sin definir o con cualquier otro valor, la recepción queda abierta. |
+| `GIFT_PURPOSES` | Mapa JSON opcional de un código de campaña a su etiqueta, por ejemplo `{"campana":"Fondo de construcción"}`; cada etiqueta tiene de 1 a 60 caracteres. Una campaña con sus propios correos de recibo usa un objeto: `{"campana":{"label":"Fondo de construcción","emails":{"dteReceipt":{"subject":"…","body":"…"},"stripeAcknowledgment":{"subject":"…","body":"…"}}}}`, con las mismas variables que las plantillas del panel de administración; si falta uno o no es válido, se usa la plantilla habitual. Un sitio de campaña aparte envía el código como `purpose` al iniciar una entrega. La etiqueta se guarda con la entrega, así que los cambios posteriores no alteran las ya iniciadas. Un código sin etiqueta utilizable se rechaza con `400 invalid_gift_purpose` antes de realizar la entrega; las entregas sin `purpose` no cambian. |
 | `MH_AUTH_URL_*` · `MH_RECEPCION_URL_*` · `MH_ANULACION_URL_*` | Endpoints de MH disponibles solo para el carril de credenciales del despliegue. `MH_AUTH_URL_TEST_FALLBACK` puede estar ausente/vacío, ser la URL oficial exacta de autenticación TEST (sin efecto), o la URL exacta de autenticación central `https://api.dtes.mh.gob.sv/seguridad/auth` para cuentas TEST tras el código 106 de MH. Cualquier otro valor se rechaza antes de la recepción por Wompi y antes de enviar credenciales al respaldo; no es una capacidad de transmisión en PROD. |
 | `MH_USER_AGENT` | Encabezado User-Agent enviado a MH. |
 | `EMISOR_CONFIG_JSON` | La configuración del emisor de demostración/local vive en el archivo de entorno privado seleccionado; el valor remoto real se define como secreto de Cloudflare. |
@@ -631,7 +659,7 @@ configuración privada seleccionada y se duplican por ambiente de Wrangler:
 | `STRIPE_WEBHOOK_SECRET_NEXT` | `whsec_…` preparado y de solo escritura para una rotación dual; se acepta junto al activo hasta que un OWNER lo promueva o cancele explícitamente. |
 | `STRIPE_PAYMENT_METHOD_CONFIGURATION_ID` | `pmc_…` activo del carril de EE. UU. Habilita métodos elegibles dinámicos y excluye todo BNPL/financiamiento sin publicar código. |
 | `STRIPE_BILLING_PORTAL_CONFIGURATION_ID` | `bpc_…` para la ruta en español de administración de la entrega mensual. |
-| `STRIPE_US_LEGAL_NAME` · `STRIPE_US_EIN` | Identidad legal exacta de la 501(c)(3) estadounidense que aparece en el recibo en español. |
+| `STRIPE_US_LEGAL_NAME` · `STRIPE_US_EIN` | Identidad legal exacta de la 501(c)(3) estadounidense que aparece en el recibo en español. El nombre se imprime tal como está guardado: guárdelo con las mayúsculas y tildes que deben ver los donantes. Cambiar su escritura también cambia la constancia anual: quien ya la recibió recibe una corregida en el siguiente envío. |
 | `STRIPE_US_TIME_ZONE` | Zona IANA que define el año calendario y las fechas de aportación de la constancia anual estadounidense; solo es visible/editable para OWNER. |
 | `STRIPE_US_PHONE` · `STRIPE_US_WEBSITE` · `STRIPE_US_MAILING_ADDRESS` | Bloque de contacto de la organización estadounidense que aparece en el recibo individual y la constancia anual. Separe los renglones de la dirección postal con saltos de línea. |
 | `STRIPE_US_SIGNER_NAME` · `STRIPE_US_SIGNER_TITLE` | Representante autorizado que aparece en cada recibo caritativo inmediato de EE. UU. |
@@ -640,7 +668,7 @@ configuración privada seleccionada y se duplican por ambiente de Wrangler:
 
 **Frontera de tiempo de build.** La envoltura vinculada al ambiente
 `npm run build:private -- --env staging|production` valida el archivo externo de release/marca e
-inyecta únicamente el slug público `VITE_GIVEBUTTER_CAMPAIGN` usado por la alternativa elegida por el donante. Las claves, IDs de configuración, identidad legal y
+inyecta únicamente valores públicos: el slug `VITE_GIVEBUTTER_CAMPAIGN` usado por la alternativa elegida por el donante, sus IDs de fondo opcionales, la página de campaña opcional `VITE_GIVEBUTTER_ABOUT_URL` y el destino de conversión opcional `VITE_GOOGLE_ADS_DONATION_SEND_TO`. Las claves, IDs de configuración, identidad legal y
 política BNPL de Stripe son configuración de runtime del Worker. Solo la clave publicable se devuelve
 al navegador, junto con una sesión de Embedded Checkout creada; la clave restringida y el secreto del webhook
 nunca salen del Worker. Colocar cualquiera en un valor `VITE_*` está prohibido porque fijaría el ambiente
@@ -782,9 +810,10 @@ regresiva.
 monto exacto del intento (`orderReference` = el id del intento; el éxito regresa a `/donar/gracias` y la
 cancelación a `/donar?ruta=sv`; el enlace vence con el intento, entre 5 y 60 minutos). Solo entonces
 desactiva el enlace de Wompi del intento y lo vuelve a leer: si Wompi ya recibió la entrega, el cambio
-se rechaza con `409 intent_already_paid`. Un trigger de D1 hace el cambio de una sola vía
-(`WOMPI → N1CO`, solo intentos sin entrega recibida), y una transacción tardía de Wompi sobre un
-intento cambiado queda en cuarentena, no se emite.
+se rechaza con `409 intent_already_paid`. Si la entrega ya está registrada en el intento, de
+cualquiera de los dos proveedores, la respuesta es la misma de inmediato, sin generar ningún enlace. Un
+trigger de D1 hace el cambio de una sola vía (`WOMPI → N1CO`, solo intentos sin entrega recibida), y
+una transacción tardía de Wompi sobre un intento cambiado queda en cuarentena, no se emite.
 
 **Ambiente.** El despliegue selecciona el ambiente de n1co: `production` habla con `api-pay.n1co.shop`
 y cualquier otro despliegue con el sandbox (`api-pay-sandbox.n1co.shop`). El `EsProductiva` resultante
@@ -854,7 +883,10 @@ el PDF imprime el complemento + el nombre del país en lugar de las etiquetas de
 **EE. UU.**, o marca "Resido en el extranjero" y selecciona Estados Unidos (`US`), desaparecen los
 campos fiscales salvadoreños. El donante elige explícitamente **Tipo de entrega** (**Diezmo** u
 **Ofrenda**) y **Frecuencia** (**Única** o **Mensual**), revisa el monto y continúa al formulario Stripe
-Embedded Checkout en español dentro de la cuenta 501(c)(3) estadounidense conectada. El Worker crea una
+Embedded Checkout en español dentro de la cuenta 501(c)(3) estadounidense conectada. **Única** queda
+preseleccionada y bajo el selector de frecuencia siempre hay una línea visible: con **Única** invita al
+donante a **Mensual**; con **Mensual** indica que la entrega se realiza hoy y cada mes en esa fecha hasta que
+el donante la cancele, y el botón para continuar nombra la entrega mensual. El Worker crea una
 Checkout Session idempotente para esa selección y la verifica de nuevo mediante webhooks firmados; la página
 de resultado lee el estado durable de D1, no el regreso del navegador. Un contribuyente estadounidense
 necesita un acuse de EE. UU., no un CDE salvadoreño, por lo que este carril **nunca toca Wompi,
@@ -867,6 +899,11 @@ mapea a su ID de fondo explícito; el monto y la frecuencia Única/Mensual son v
 el proveedor que se pide confirmar al donante en Givebutter. Sin el par de fondos, la alternativa se oculta.
 **Volver a Stripe — Formulario en español** revierte la elección y reutiliza la Session de Stripe existente
 en vez de crear otra.
+
+El máximo de $25,000.00 por entrega es de Stripe, no de la puerta de EE. UU. El Worker lo aplica y lo indica
+en `GET /api/branding`. Por encima de ese monto, con el par de fondos configurado, el Paso 2 abre directamente
+en Givebutter, lo indica en una línea, no ofrece volver a Stripe y no crea ninguna Session de Stripe. Sin el par
+de fondos, el Paso 1 rechaza el monto igual que lo haría el Worker.
 
 El asistente SV no crea un enlace Wompi en el Paso 1, cuando todavía se desconoce la residencia del
 donante. Si después el donante de la ruta SV selecciona Estados Unidos, la ruta de seguridad conserva el
@@ -884,21 +921,23 @@ entrega, frecuencia e identificadores antes de guardar en D1 el historial durabl
 página de resultado en español consulta ese estado durable en vez de confiar en la redirección del navegador.
 Una factura mensual produce una sola entrega únicamente cuando `invoice.paid` y un InvoicePayment pagado
 de Stripe demuestran una liquidación respaldada por PaymentIntent; ambos órdenes de eventos convergen una
-sola vez. Billing Portal ofrece la ruta de administración recurrente. La aplicación envía un acuse inmediato 501(c)(3) en español con nombre legal, EIN, firmante autorizado, bloque de contacto, tipo,
+sola vez. Billing Portal ofrece la ruta de administración recurrente. Cada acuse mensual incluye además un enlace
+personal a `/donar/stripe/administrar`: durante 45 días abre el portal de esa entrega desde cualquier navegador cuando
+el donante pulsa el botón de la página, y D1 guarda solo un hash de su token (`stripe_portal_email_links`, 0050). La aplicación envía un acuse inmediato 501(c)(3) en español con nombre legal, EIN, firmante autorizado, bloque de contacto, tipo,
 frecuencia, fecha, monto y declaración de bienes/servicios a través de su cerca durable de correo. La dirección de facturación y el teléfono recogidos por Stripe se conservan como evidencia inmutable del donante para el recibo y la constancia anual correspondientes. La
 **Constancia anual de donaciones — EE. UU.** es un estado separado, sobre entregas Stripe liquidadas,
 netas de reembolsos y dentro de `STRIPE_US_TIME_ZONE`; nunca es un CDE ni un dossier anual salvadoreño.
 
 **Frontera de correo de recibo Stripe.** La aplicación omite `receipt_email` de toda Checkout Session,
 incluso de los datos anidados de PaymentIntent, suscripción, factura y Customer. Stripe aún puede recopilar
-`customer_details.email`; el webhook firmado lo usa después para el acuse 501(c)(3) con marca Elim, que es
+`customer_details.email`; el webhook firmado lo usa después para el acuse 501(c)(3) con la marca de la organización, que es
 distinto de solicitar un recibo automático de Stripe. Omitir `receipt_email` por sí solo no suprime los recibos
 automáticos de Stripe: **Successful payments** es una configuración de Customer emails a nivel de cuenta,
 no una opción por Checkout Session. No la cambie durante el congelamiento actual de producción. En una ventana
 de producción aprobada por el propietario, vaya a **Dashboard → Settings → Business → Customer emails → Payments
 → disable `Successful payments`**. Preserve los correos de servicio de suscripción requeridos y distintos de los
 recibos de pagos exitosos, salvo que se apruebe cambiarlos por separado. Después, complete una donación controlada
-y verifique que llegue exactamente un acuse con marca Elim, sin un recibo automático adicional de Stripe. Guía
+y verifique que llegue exactamente un acuse con la marca de la organización, sin un recibo automático adicional de Stripe. Guía
 oficial: [recibos de pagos](https://docs.stripe.com/payments/advanced/receipts) y
 [correos de facturación](https://docs.stripe.com/invoicing/send-email).
 
@@ -934,7 +973,10 @@ solo el vehículo de donación en EE. UU., nunca un beneficiario distinto; el te
 residencia, no en el destino. En la ruta SV el donante primero indica si su aportación es un **diezmo**
 o una **ofrenda** (un selector de chips obligatorio); esa elección da nombre a la hoja de Wompi y viaja
 en el apéndice del CDE como una línea informativa `TipoAportacion`, mientras que la `descripcion` legal
-se mantiene en **`DONACIÓN`**.
+se mantiene en **`DONACIÓN`**. Una entrega iniciada por un sitio de campaña puede tener sus propios
+correos de recibo (vea `GIFT_PURPOSES`). El CDE nunca nombra la campaña: su JSON y su PDF son iguales a
+los de cualquier otra entrega. El recibo de EE. UU. sí la nombra, en una línea «DONATION PURPOSE», igual
+que el formulario de Stripe y el correo del recibo de EE. UU.
 
 El Worker valida los datos del formulario, persiste un **intento de donación** (identidad + dirección
 únicamente; el nombre y el correo se guardan nulos, salvo la razón social de la empresa) y genera un
@@ -1048,7 +1090,12 @@ Usuarios, Exportar, Configuración.
 - **Fallos** lista tanto los fallos a nivel de CDE (`FAILED` y `REJECTED` de MH) **como los fallos de
   emisión previos al CDE** — eventos aprobados de Wompi que murieron antes de que existiera un
   documento — con evidencia del error buscable y recuperación guiada, para que ninguna donación
-  aprobada se pierda en silencio.
+  aprobada se pierda en silencio. También lista un CDE cuya transmisión o invalidación lleva una
+  hora sin un resultado de MH registrado; una alerta diaria lo nombra hasta que alguien lo concilie,
+  y el Worker nunca lo reenvía. Un CDE aceptado que sigue sin terminar después de una hora, cuyo
+  donante quizá no tenga comprobante, aparece como **Comprobante por completar** y también recibe
+  una alerta diaria. También lista, como **Aviso por revisar**, el CDE invalidado cuyo aviso al
+  donante espera a una persona.
 - **Analítica** grafica las tendencias del carril de Wompi (montos, conteos, mezcla diezmo/ofrenda)
   agrupadas en America/El_Salvador (UTC-6 fijo). Los CDE emitidos a mano (rápido/avanzado) se excluyen
   de los gráficos **por diseño** — no llevan `wompi_event_id`. Los totales de cabecera cuentan todos los
@@ -1147,9 +1194,15 @@ stateDiagram-v2
     QUEUED --> PROCESSING: el token de claim coincide
     PROCESSING --> ACCEPTED: MH aceptó el CDE corregido
     PROCESSING --> REJECTED: MH lo rechazó de nuevo
-    PROCESSING --> FAILED: falló antes del envío a MH
+    PROCESSING --> FAILED: no se envió a MH
     PROCESSING --> REVIEW_REQUIRED: resultado de MH desconocido tras el envío
 ```
+
+Cuando el inicio de sesión de MH está caído, es seguro que el CDE corregido no se envió, así que se
+[difiere](#-ciclo-de-vida-del-documento) como cualquier otro: en un solo paso atómico la corrección
+termina en `FAILED` (`MH_PRE_DISPATCH_ERROR`) y el CDE queda "En trámite", con el mismo número y la
+misma firma. El donante recibe el comprobante transitorio y el barrido de 15 minutos envía el CDE.
+Nadie tiene que reintentarlo.
 
 El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de reparación:
 
@@ -1178,7 +1231,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 ## 📚 Modelo de datos
 
 <details>
-<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0048)</strong></summary>
+<summary><strong>Tablas de D1 (migrations/0001_init.sql, extendidas hasta la 0053)</strong></summary>
 
 <br/>
 
@@ -1192,7 +1245,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 | `contingency_periods` | Ventanas históricas de caída de MH (solo lectura; las emisiones nuevas se difieren en su lugar). |
 | `audit_logs` | Bitácora inmutable de acciones: actor, acción, entidad, metadatos. |
 | `mh_tokens` | Tokens de autenticación de MH cacheados, por ambiente. |
-| `document_sequences` | Contadores de número de control por ambiente/prefijo. Los avanza la tubería de emisión y, para las correcciones fiscales, un trigger de base de datos que incrementa el contador dentro de la misma transacción de la sentencia que hace la reserva y aborta salvo que mueva exactamente una fila. |
+| `document_sequences` | Contadores de número de control por ambiente, prefijo y ejercicio fiscal: el número vuelve a 1 con el primer CDE de cada año, según la `fecEmi` en hora de El Salvador. El prefijo solo es la serie de 2026 y anteriores; los años siguientes usan `prefijo@año`, que nunca aparece en el CDE (0053). Los avanza la tubería de emisión y, para las correcciones fiscales, un trigger de base de datos que incrementa el contador dentro de la misma transacción de la sentencia que hace la reserva y aborta salvo que mueva exactamente una fila. |
 | `email_deliveries` | Intentos de correo reclamados, evidencia de envío/resultado, IDs del proveedor y hashes de evidencia del PDF/JSON. |
 | `operational_alert_deliveries` | Claims por incidente y por destinatario para la entrega del correo de alerta. |
 | `stripe_checkout_sessions` | Intento de Checkout del carril estadounidense y estado saneado del proveedor, con cronologías monotónicas independientes de Checkout y suscripción, y marcas de incorporación para suscripciones mensuales heredadas de un sitio de donaciones retirado (0048). |
@@ -1201,6 +1254,7 @@ El modelo de seguridad es el modelo del claim fiscal aplicado a una ruta de repa
 | `stripe_invoice_settlements` | Evidencia independiente del orden de factura mensual, InvoicePayment pagado y método real no sensible; registra la entrega al validar la evidencia financiera y retiene la constancia hasta que converja la evidencia Charge firmada. |
 | `stripe_gifts` | Fuente de verdad de entregas estadounidenses liquidadas, incluido el tipo elegido por el donante, la clasificación no sensible del método realmente usado y el estado durable de reembolso/neto. Las entregas incorporadas al adoptar una suscripción heredada quedan marcadas con `acknowledgment_suppressed` y nunca reciben constancia. |
 | `stripe_acknowledgment_deliveries` | Evidencia inmutable y revisionada de acuses/correcciones inmediatas 501(c)(3) y resultados del proveedor. |
+| `stripe_portal_email_links` | Hashes de los enlaces personales de 45 días al Billing Portal en los acuses mensuales, uno por correo, ligados al Checkout de la entrega; las filas vencidas se depuran (0050). |
 | `stripe_annual_statement_deliveries` | Instantáneas inmutables de constancias anuales estadounidenses, linaje de revisiones, claims con concesión y resultados de envío. |
 | `stripe_retention_generations` | Libro interno y monotónico de pertenencia para exportaciones de retención Stripe acotadas y consistentes en sus referencias. Es metadato de restauración mantenido por triggers, no forma parte del payload archivado y se reconstruye automáticamente al restaurar las filas de Stripe. |
 | `stripe_invoice_settlement_retention_generations` | Libro interno y monotónico de pertenencia para instantáneas de convergencia de facturas mensuales. No forma parte del payload archivado y se reconstruye automáticamente al restaurar. |

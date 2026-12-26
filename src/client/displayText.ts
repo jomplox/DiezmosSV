@@ -1,3 +1,4 @@
+import { isTransmissionDeferred } from "../shared/documentActions";
 import type { AuditActorContext, AuditRow } from "./types";
 
 type DisplayRole = "VIEWER" | "OPERATOR" | "ADMIN" | "OWNER";
@@ -74,6 +75,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   DTE_RETRY_ENQUEUED: "DTE en cola de reintento",
   // Transmisión diferida (MH no disponible al emitir; reintento automático cada 15 min).
   DTE_TRANSMISSION_DEFERRED: "Transmisión diferida",
+  MH_RESULT_PENDING: "CDE sin resultado de Hacienda",
+  CDE_NOT_FINALIZED: "CDE aceptado sin terminar",
   MH_UNAVAILABLE: "Hacienda no disponible",
   EMAIL_FAILED: "Correo fallido",
   EMAIL_INVALIDATION_FAILED: "Aviso de invalidación fallido",
@@ -128,6 +131,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   DONATION_INTENT_N1CO_SELECTED: "n1co elegido para la intención",
   DONOR_CERTIFICATE_SENT: "Constancia anual enviada",
   DONOR_CERTIFICATE_FAILED: "Constancia anual fallida",
+  DONOR_CERTIFICATE_REVIEW: "Constancia anual en revisión",
   DTE_ACCEPTED_FINALIZED: "Cierre posterior a la aceptación completado",
   F960_EXPORTED: "CSV F960 exportado",
   F960_INSPECTION_EXPORTED: "XLSX F960 exportado",
@@ -254,7 +258,7 @@ const CATALOG_LOWERCASE_WORDS = new Set(["a", "al", "con", "de", "del", "e", "el
 // ("En trámite"). Un SIGNED plano — transitorio de pipeline, sin marcador — se
 // sigue mostrando como Firmado.
 export function documentDisplayStatus(document: { status: string; transmission_deferred_at?: string | null }): string {
-  return document.status === "SIGNED" && document.transmission_deferred_at ? "TRANSMISSION_PENDING" : document.status;
+  return isTransmissionDeferred(document) ? "TRANSMISSION_PENDING" : document.status;
 }
 
 export function statusLabel(status: string | null | undefined): string {

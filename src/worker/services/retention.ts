@@ -12,12 +12,11 @@ import {
   type StripeRetentionFence
 } from "../storage/repository";
 import type { Env } from "../types";
-import { EL_SALVADOR_TIME_ZONE } from "../../shared/legalWindows";
+import { elSalvadorMonthWindow, previousElSalvadorMonth } from "../../shared/elSalvadorCalendar";
 import { hexFromBytes, sha256Hex, utf8Bytes } from "../utils/encoding";
 import { sendOperationalAlert } from "./alerts";
 import { logWorkerError } from "./observability";
 
-const EL_SALVADOR_UTC_OFFSET_HOURS = 6;
 const RETENTION_MULTIPART_PART_SIZE = 5 * 1024 * 1024;
 
 export interface RetentionExportResult {
@@ -689,43 +688,4 @@ async function cleanupRetentionTempObject(env: Env, tempKey: string): Promise<vo
       // Cleanup diagnostics must never replace a successful export.
     }
   }
-}
-
-// "Previous calendar month" in El Salvador local time (UTC-6, no DST): if `now`
-// falls on the 1st of the month before 06:00 UTC (= midnight El Salvador), the
-// El Salvador calendar date is still the last day of the prior month, so the
-// "previous month" shifts back one further. Using Intl with the IANA zone
-// handles this correctly without hand-rolling the UTC-6 offset for `now` itself.
-export function previousElSalvadorMonth(now: Date): string {
-  const { year, month } = elSalvadorYearMonth(now);
-  const previous = month === 1 ? { year: year - 1, month: 12 } : { year, month: month - 1 };
-  return `${previous.year}-${String(previous.month).padStart(2, "0")}`;
-}
-
-// The YYYY-MM (El Salvador local time) that a given instant falls in. The backups
-// panel uses this to place the earliest document in its calendar month.
-export function elSalvadorMonth(date: Date): string {
-  const { year, month } = elSalvadorYearMonth(date);
-  return `${year}-${String(month).padStart(2, "0")}`;
-}
-
-function elSalvadorYearMonth(date: Date): { year: number; month: number } {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: EL_SALVADOR_TIME_ZONE,
-    year: "numeric",
-    month: "2-digit"
-  }).formatToParts(date);
-  const value = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((part) => part.type === type)?.value ?? 0);
-  return { year: value("year"), month: value("month") };
-}
-
-// [startIso, endIso) in UTC representing the given YYYY-MM month as observed in
-// El Salvador local time (fixed UTC-6, no DST — a constant offset is exact).
-function elSalvadorMonthWindow(month: string): { startIso: string; endIso: string } {
-  const [yearStr, monthStr] = month.split("-");
-  const year = Number(yearStr);
-  const monthNumber = Number(monthStr);
-  const start = new Date(Date.UTC(year, monthNumber - 1, 1, EL_SALVADOR_UTC_OFFSET_HOURS, 0, 0));
-  const end = new Date(Date.UTC(year, monthNumber, 1, EL_SALVADOR_UTC_OFFSET_HOURS, 0, 0));
-  return { startIso: start.toISOString(), endIso: end.toISOString() };
 }

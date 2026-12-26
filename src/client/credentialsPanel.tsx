@@ -36,6 +36,7 @@ import type {
   StripeSettingsState,
   WompiNotificationSettings
 } from "./types";
+import { type AdminRequest, isSessionExpired } from "./adminRequest";
 import {
   type Branding,
   BRANDING_LOGO_ACCEPT,
@@ -66,10 +67,8 @@ import {
   getCat013Municipalities
 } from "../shared/catalogs";
 import {
-  api,
   CatalogSelect,
   catalogSelectValue,
-  type CredentialFormInput,
   credentialSettingsSectionIcons,
   type IssuerConfigFormInput,
   issuerConfigJsonFromForm,
@@ -77,21 +76,50 @@ import {
   useDialogDismiss
 } from "./App";
 
+export interface CredentialFormInput {
+  environment: "test" | "production";
+  mhUser: string;
+  mhPassword: string;
+  certificateXml: string;
+  certificateFileName: string;
+  certificatePassword: string;
+  emisorConfigJson: string;
+  wompiSecret: string;
+  emailApiKey: string;
+  emailFrom: string;
+  stripeRestrictedKey: string;
+  stripePublishableKey: string;
+  stripeWebhookSecretNext: string;
+  stripePaymentMethodConfigurationId: string;
+  stripeBillingPortalConfigurationId: string;
+  stripeLegalName: string;
+  stripeEin: string;
+  stripeTimeZone: string;
+  stripeOrganizationPhone: string;
+  stripeOrganizationWebsite: string;
+  stripeOrganizationMailingAddress: string;
+  stripeSignerName: string;
+  stripeSignerTitle: string;
+}
+
 export function CredentialsPanel({
   status,
   stripeSettings,
   stripeRotationStatusStale,
   stripeAcknowledgmentReconciliation,
   emissionEnvironment,
+  loadFailed,
   emailTemplates,
   emailTemplateDraft,
   emailSender,
   emailSenderDraft,
   emailReplyToDraft,
+  wompiNotifications,
   wompiNotificationsDraft,
+  alertEmail,
   alertEmailDraft,
   branding,
-  token,
+  request,
   input,
   busy,
   emissionBusy,
@@ -120,7 +148,7 @@ export function CredentialsPanel({
   onAlertEmailSubmit,
   onBrandingSave,
   onBootstrapWriter,
-  runAccountOperation,
+  onError,
   onRefresh
 }: {
   status: CredentialStatus | null;
@@ -128,15 +156,19 @@ export function CredentialsPanel({
   stripeRotationStatusStale: boolean;
   stripeAcknowledgmentReconciliation: StripeAcknowledgmentReconciliationItem[];
   emissionEnvironment: EmissionEnvironmentState | null;
+  // Of the settings below, those that are null have not loaded and cannot be saved.
+  loadFailed: boolean;
   emailTemplates: EmailTemplateSettings | null;
   emailTemplateDraft: Record<string, EmailTemplateValue>;
   emailSender: EmailSenderState | null;
   emailSenderDraft: string;
   emailReplyToDraft: string;
+  wompiNotifications: WompiNotificationSettings | null;
   wompiNotificationsDraft: WompiNotificationSettings;
+  alertEmail: string | null;
   alertEmailDraft: string;
   branding: Branding;
-  token: string;
+  request: AdminRequest;
   input: CredentialFormInput;
   busy: boolean;
   emissionBusy: boolean;
@@ -168,7 +200,7 @@ export function CredentialsPanel({
   onAlertEmailSubmit: () => Promise<void>;
   onBrandingSave: (next: Branding) => void;
   onBootstrapWriter: (cloudflareToken: string) => Promise<boolean>;
-  runAccountOperation: <T>(operation: () => Promise<T>) => Promise<T>;
+  onError: (error: unknown) => void;
   onRefresh: () => Promise<void>;
 }) {
   const groups = status ? Object.entries(status.groups) : [];
@@ -205,7 +237,7 @@ export function CredentialsPanel({
   async function handleCertificateFile(file: File | undefined): Promise<void> {
     if (!file) return;
     try {
-      const text = await runAccountOperation(() => file.text());
+      const text = await file.text();
       const trimmed = text.trim();
       if (!trimmed) {
         setCertificateFileError("El archivo seleccionado está vacío.");
@@ -315,13 +347,14 @@ export function CredentialsPanel({
             {activeSection === "plantillas" ? (
               <EmailTemplateEditor
                 settings={emailTemplates}
+                loadFailed={loadFailed}
                 draft={emailTemplateDraft}
                 busy={templateBusy}
                 onChange={onEmailTemplateChange}
                 onSubmit={onEmailTemplateSubmit}
               />
             ) : activeSection === "marca" ? (
-              <BrandingEditor branding={branding} token={token} onSave={onBrandingSave} runAccountOperation={runAccountOperation} />
+              <BrandingEditor branding={branding} request={request} onSave={onBrandingSave} onError={onError} />
             ) : (
               <form
                 className="credential-form-panel credential-detail-panel"
@@ -525,11 +558,13 @@ export function CredentialsPanel({
                     <button
                       className="primary span-2"
                       type="button"
-                      disabled={wompiNotificationsBusy}
+                      disabled={!wompiNotifications || wompiNotificationsBusy}
+                      aria-describedby={wompiNotifications ? undefined : "wompi-not-loaded"}
                       onClick={() => void onWompiNotificationsSubmit()}
                     >
                       {wompiNotificationsBusy ? "Guardando" : "Guardar notificaciones de Wompi"}
                     </button>
+                    {!wompiNotifications && <NotLoadedReason id="wompi-not-loaded" failed={loadFailed} />}
                   </div>
                 )}
 
@@ -798,10 +833,12 @@ export function CredentialsPanel({
                         className="primary"
                         type="button"
                         disabled={!emailSender || emailSenderBusy}
+                        aria-describedby={emailSender ? undefined : "sender-not-loaded"}
                         onClick={() => void onEmailSenderSubmit()}
                       >
                         {emailSenderBusy ? "Guardando" : "Guardar remitente"}
                       </button>
+                      {!emailSender && <NotLoadedReason id="sender-not-loaded" failed={loadFailed} />}
                     </div>
                     <div className="credential-field-block span-2">
                       <div className="credential-section-title">
@@ -821,11 +858,13 @@ export function CredentialsPanel({
                       <button
                         className="primary"
                         type="button"
-                        disabled={alertEmailBusy}
+                        disabled={alertEmail === null || alertEmailBusy}
+                        aria-describedby={alertEmail === null ? "alerts-not-loaded" : undefined}
                         onClick={() => void onAlertEmailSubmit()}
                       >
                         {alertEmailBusy ? "Guardando" : "Guardar correos de alertas"}
                       </button>
+                      {alertEmail === null && <NotLoadedReason id="alerts-not-loaded" failed={loadFailed} />}
                     </div>
                   </div>
                 )}
@@ -857,7 +896,7 @@ export function CredentialsPanel({
               {status?.target.appEnv ? deploymentLabel(status.target.appEnv) : "sin ambiente"}
             </p>
           </div>
-          <button className="icon-button" onClick={() => void onRefresh()} title="Actualizar">
+          <button className="icon-button" onClick={() => void onRefresh()} title="Actualizar" aria-label="Actualizar">
             <RefreshCw size={17} />
           </button>
         </div>
@@ -962,14 +1001,14 @@ export function CredentialsPanel({
 // bumps the version so every <img src="/api/branding/logo?v="> refreshes.
 function BrandingEditor({
   branding,
-  token,
+  request,
   onSave,
-  runAccountOperation
+  onError
 }: {
   branding: Branding;
-  token: string;
+  request: AdminRequest;
   onSave: (next: Branding) => void;
-  runAccountOperation: <T>(operation: () => Promise<T>) => Promise<T>;
+  onError: (error: unknown) => void;
 }) {
   const [displayName, setDisplayName] = useState(branding.displayName);
   const [accentColor, setAccentColor] = useState(branding.accentColor);
@@ -1005,6 +1044,12 @@ function BrandingEditor({
     };
   }
 
+  // A refusal shows beside what was refused, except the one that ends the session.
+  function showRefusal(err: unknown, show: (message: string) => void) {
+    if (isSessionExpired(err)) onError(err);
+    else show(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+  }
+
   async function saveNameAndColor() {
     const validation = brandingFieldError(displayName, accentColor, supportEmail);
     if (validation) {
@@ -1015,12 +1060,10 @@ function BrandingEditor({
     setError("");
     setSavingText(true);
     try {
-      const result = await runAccountOperation(() =>
-        api<{ displayName: string; accentColor: string; supportEmail: string }>("/api/settings/branding", token, {
-          method: "PUT",
-          body: { displayName: displayName.trim(), accentColor: accentColor.trim().toLowerCase(), supportEmail: supportEmail.trim().toLowerCase() }
-        })
-      );
+      const result = await request.json<{ displayName: string; accentColor: string; supportEmail: string }>("/api/settings/branding", {
+        method: "PUT",
+        body: { displayName: displayName.trim(), accentColor: accentColor.trim().toLowerCase(), supportEmail: supportEmail.trim().toLowerCase() }
+      });
       setDisplayName(result.displayName);
       setAccentColor(result.accentColor);
       setSupportEmail(result.supportEmail);
@@ -1032,7 +1075,7 @@ function BrandingEditor({
       onSave(next);
       setNotice("Marca actualizada.");
     } catch (err) {
-      setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setError);
     } finally {
       setSavingText(false);
     }
@@ -1046,25 +1089,14 @@ function BrandingEditor({
     }
     setLogoBusy(true);
     try {
-      const data = await runAccountOperation(async () => {
-        const response = await fetch("/api/settings/branding/logo", {
-          method: "PUT",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type },
-          body: file
-        });
-        const result = (await response.json().catch(() => ({}))) as { logoVersion?: string; message?: string; error?: string };
-        if (!response.ok) {
-          throw new Error(String(result.message ?? result.error ?? `HTTP ${response.status}`));
-        }
-        return result;
-      });
+      const data = await request.upload<{ logoVersion?: string }>("/api/settings/branding/logo", file);
       const nextVersion = data.logoVersion ?? null;
       setLogoVersion(nextVersion);
       setPreviewUrl(null);
       onSave(draftBranding({ logoVersion: nextVersion }));
       setNotice("Logo de administración y correos actualizado.");
     } catch (err) {
-      setLogoError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setLogoError);
     } finally {
       setLogoBusy(false);
       if (logoInputRef.current) {
@@ -1077,13 +1109,13 @@ function BrandingEditor({
     setLogoError("");
     setLogoBusy(true);
     try {
-      await runAccountOperation(() => api<{ ok: true }>("/api/settings/branding/logo", token, { method: "DELETE" }));
+      await request.json<{ ok: true }>("/api/settings/branding/logo", { method: "DELETE" });
       setLogoVersion(null);
       setPreviewUrl(null);
       onSave(draftBranding({ logoVersion: null }));
       setNotice("Logo de administración y correos eliminado.");
     } catch (err) {
-      setLogoError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setLogoError);
     } finally {
       setLogoBusy(false);
     }
@@ -1107,25 +1139,14 @@ function BrandingEditor({
     }
     setDonorLogoBusy(true);
     try {
-      const data = await runAccountOperation(async () => {
-        const response = await fetch("/api/settings/branding/donor-logo", {
-          method: "PUT",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": file.type },
-          body: file
-        });
-        const result = (await response.json().catch(() => ({}))) as { donorLogoVersion?: string; message?: string; error?: string };
-        if (!response.ok) {
-          throw new Error(String(result.message ?? result.error ?? `HTTP ${response.status}`));
-        }
-        return result;
-      });
+      const data = await request.upload<{ donorLogoVersion?: string }>("/api/settings/branding/donor-logo", file);
       const nextVersion = data.donorLogoVersion ?? null;
       setDonorLogoVersion(nextVersion);
       setDonorPreviewUrl(null);
       onSave(draftBranding({ donorLogoVersion: nextVersion }));
       setNotice("Logo para donantes actualizado.");
     } catch (err) {
-      setDonorLogoError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setDonorLogoError);
     } finally {
       setDonorLogoBusy(false);
       if (donorLogoInputRef.current) {
@@ -1138,13 +1159,13 @@ function BrandingEditor({
     setDonorLogoError("");
     setDonorLogoBusy(true);
     try {
-      await runAccountOperation(() => api<{ ok: true }>("/api/settings/branding/donor-logo", token, { method: "DELETE" }));
+      await request.json<{ ok: true }>("/api/settings/branding/donor-logo", { method: "DELETE" });
       setDonorLogoVersion(null);
       setDonorPreviewUrl(null);
       onSave(draftBranding({ donorLogoVersion: null }));
       setNotice("Logo para donantes eliminado.");
     } catch (err) {
-      setDonorLogoError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      showRefusal(err, setDonorLogoError);
     } finally {
       setDonorLogoBusy(false);
     }
@@ -1496,14 +1517,27 @@ function EmailTemplateBodyEditor({
   );
 }
 
+// Saving settings that never loaded would replace the stored ones with the empty form.
+function NotLoadedReason({ id, failed }: { id: string; failed: boolean }) {
+  return failed ? (
+    <small id={id} className="field-error span-2">
+      No se pudo cargar lo que está guardado, por eso no puede guardar cambios. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo.
+    </small>
+  ) : (
+    <small id={id} className="credential-loading span-2">Cargando lo que está guardado. Podrá guardar cambios cuando termine.</small>
+  );
+}
+
 function EmailTemplateEditor({
   settings,
+  loadFailed,
   draft,
   busy,
   onChange,
   onSubmit
 }: {
   settings: EmailTemplateSettings | null;
+  loadFailed: boolean;
   draft: Record<string, EmailTemplateValue>;
   busy: boolean;
   onChange: (type: string, patch: Partial<EmailTemplateValue>) => void;
@@ -1571,7 +1605,11 @@ function EmailTemplateEditor({
         <Mail size={20} />
       </div>
       {definitions.length === 0 ? (
-        <div className="empty-state">Cargando plantillas de correo.</div>
+        <div className="empty-state">
+          {loadFailed
+            ? "No se pudieron cargar las plantillas de correo. Presione Actualizar, junto a «Estado de secretos», para intentarlo de nuevo."
+            : "Cargando plantillas de correo."}
+        </div>
       ) : (
         <>
           <section className="email-template-country-group" aria-label="Plantillas de El Salvador — CDE">

@@ -1,9 +1,11 @@
 import { markDonorBrandingSettled } from "./donorReady";
+import { reportDonationConversion } from "./adsConversion";
 import svFlag from "./assets/sv-flag.svg";
 import { GIVEBUTTER_ICON_DATA_URI } from "./assets/givebutterIcon";
 import { N1CO_ICON_DATA_URI } from "./assets/n1coIcon";
 import { AlertCircle, CheckCircle2, ShieldCheck, SquareArrowOutUpRight } from "lucide-react";
-import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   DONAR_ALL_COUNTRIES_GROUP_LABEL,
   DONAR_AMOUNT_CHIPS,
@@ -29,6 +31,7 @@ import {
   DONAR_LANDING_HEADING,
   DONAR_LANDING_SUBTITLE,
   DONAR_LANDING_UNIFIER_LEAD,
+  DONAR_LATE_POLL_TIMEOUT_MS,
   DONAR_POLL_INTERVAL_MS,
   DONAR_POLL_TIMEOUT_MS,
   DONAR_VERIFYING_NOTICE_DELAY_MS,
@@ -45,6 +48,7 @@ import {
   DONAR_WOMPI_CHECKOUT_ORIGIN,
   GIVEBUTTER_ABOUT_URL,
   GIVEBUTTER_LOADING_MESSAGE,
+  GIVEBUTTER_ONLY_MESSAGE,
   GIVEBUTTER_RENDER_TIMEOUT_MS,
   STRIPE_CANCELED_MESSAGE,
   STRIPE_CHECKOUT_PATH,
@@ -60,16 +64,20 @@ import {
   clearDonationFieldErrors,
   donarAmountDisplay,
   donarLandingUnifierChurch,
+  donarSeparateEntregaMessage,
   donarStepIndicator,
   donationAmountValidationMessage,
   donationIntentBody,
+  giftSentBy,
   donationStep1FieldErrors,
   donationStep2FieldErrors,
   firstDonationFieldError,
+  giftLimitsFrom,
   doorFromSearch,
   givebutterEmbedUrl,
   givebutterHostedUrl,
   stripeCheckoutBody,
+  stripeFrequencyNote,
   stripeIntroSegments,
   graciasDisplayFromSearch,
   isUsDonation,
@@ -83,7 +91,11 @@ import {
   type DonorDocumentType,
   type StripeGiftType
 } from "./donation";
-import { StripeDonationForm, type StripeCheckoutClientConfig } from "./stripeDonationForm";
+import {
+  StripeDonationForm,
+  StripeGiftNotOpenedError,
+  type StripeCheckoutClientConfig
+} from "./stripeDonationForm";
 import { catalogOptionLabel, userFacingErrorMessage } from "./displayText";
 import {
   donorBrandingRequestFailed,
@@ -92,8 +104,10 @@ import {
   unresolvedDonorBranding,
   type DonorBrandingState
 } from "./branding";
+import { giftReceived, SV_HANDOFF_START, svHandoffReducer, type DonarIntent, type GiftIntent } from "./svHandoff";
 import { ORG_LOGO_PATHS, ORG_LOGO_VIEW_BOX } from "../worker/services/orgLogo";
 import { getCat008Districts, getCat013Municipalities, type CatalogOption } from "../shared/catalogs";
+import type { GiftLimits } from "../shared/donorIntake";
 import { formatDui, isValidDui } from "../shared/dui";
 import { formatUsdAmount } from "../shared/money";
 import { formatNit, isValidNitFormat } from "../shared/nit";
@@ -141,6 +155,9 @@ async function donarApi<T>(path: string, options: { method?: string; body?: unkn
   }
   return data as T;
 }
+
+const readGiftStatus = ({ intentId }: DonarIntent) =>
+  donarApi<{ status: string; paid: boolean }>(`${DONAR_INTENT_PATH}/${intentId}/status`);
 
 // Donor-facing catalog select: no codes, Spanish placeholder, label above.
 function DonarSelect({
@@ -255,12 +272,17 @@ const emptyDonationForm: DonationFormInput = {
   distrito: ""
 };
 
-type DonarStage = "form" | "widget" | "thanks" | "closed";
 type DonarStep = 1 | 2 | 3;
 
 // A desktop pointer gets the provider's page in a new tab (the PayPal pattern);
 // touch devices stay in one tab, where a second tab is easy to lose.
 const DONAR_PROVIDER_TAB_QUERY = "(hover: hover) and (pointer: fine)";
+
+// After this many unconfirmed answers in a row the donor is told plainly. It cannot say that
+// nothing was received, nor offer a new start: only the Worker can rule a session out.
+const STRIPE_UNCONFIRMED_ANSWER_LIMIT = 3;
+const STRIPE_UNCONFIRMED_MESSAGE =
+  "No pudimos confirmar su entrega. Hasta donde sabemos, no se ha recibido nada. Espere unos minutos e inténtelo de nuevo.";
 
 // n1co's checkout is embedded on Paso 3, and its cancelUrl brings the donor back to
 // this page inside that same frame. Only a frame of our own page counts: reading a
@@ -274,16 +296,6 @@ function framedBySelf(): boolean {
   } catch {
     return false;
   }
-}
-
-interface DonarIntent {
-  intentId: string;
-  // Null when the gift is above Wompi's tope and the intent was born on n1co.
-  urlEnlace: string | null;
-  urlEnlaceLargo: string | null;
-  paymentProvider?: "WOMPI" | "N1CO";
-  // The server offers n1co only when it can both mint the link and verify its webhook.
-  n1coAvailable?: boolean;
 }
 
 // The built-in default logo, reusing the vector paths shared with the worker's PDF
@@ -456,10 +468,24 @@ export function DonarPage() {
   // under its own field, cleared the moment that field changes.
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<DonationFieldErrors>({});
-  const [submitting, setSubmitting] = useState(false);
-  const [stage, setStage] = useState<DonarStage>("form");
+  // The El Salvador gift whose intent request is on its way, if any (see giftToSend).
+  const [sentGift, setSentGift] = useState<string | null>(null);
   const [step, setStep] = useState<DonarStep>(1);
-  const [intent, setIntent] = useState<DonarIntent | null>(null);
+  // Everything about Paso 3 of the El Salvador door, and what its events do to it.
+  const [handoff, handoffEvent] = useReducer(svHandoffReducer, SV_HANDOFF_START);
+  const {
+    stage,
+    intent,
+    wompiForm,
+    wompiHeight,
+    n1coRedirecting,
+    n1coError,
+    n1coEmbedUrl,
+    n1coFrameLoaded,
+    providerTab,
+    awaitedGifts,
+    confirmedGifts
+  } = handoff;
   // The two-door chooser: /donar opens on a landing where the donor picks where
   // the gift goes (SV/mundo vs EE. UU.) before any form appears. Preseeded from
   // ?ruta=sv / ?ruta=eeuu; null keeps the donor on the chooser. Door "eeuu" opens
@@ -468,6 +494,12 @@ export function DonarPage() {
   // Branding begins identity-neutral. Once resolved, it either supplies a decoded donor
   // logo or explicitly selects the stock/fixed-space fallback.
   const [branding, setBranding] = useState<DonorBrandingState>(unresolvedDonorBranding);
+  // The maximums the Worker enforces right now, stated on the same read. Null until they
+  // arrive, or if it fails: the Worker then refuses on submit.
+  const [giftLimits, setGiftLimits] = useState<GiftLimits | null>(null);
+  // The smallest amount Stripe's lane has refused on this page, for when the read maximum
+  // is missing or out of date.
+  const [stripeRefusedCents, setStripeRefusedCents] = useState(Number.POSITIVE_INFINITY);
   // US-donor (Stripe) path state: gift type + frequency (stacked segmented
   // control), the stable identifier for one amount/frequency/gift-type attempt, and the
   // promise that initializes Stripe Embedded Checkout inside Paso 2.
@@ -484,7 +516,7 @@ export function DonarPage() {
   // them separate makes the budget authoritative even when an error document fires load.
   const [givebutterFrameLoaded, setGivebutterFrameLoaded] = useState(false);
   const [givebutterFrameDelayed, setGivebutterFrameDelayed] = useState(false);
-  const stripeAttemptRef = useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const stripeAttemptRef = useRef<{ fingerprint: string; requestId: string; unconfirmedAnswers: number } | null>(null);
   const [stripeSessionAttempt, setStripeSessionAttempt] = useState<{
     fingerprint: string;
     sequence: number;
@@ -492,21 +524,6 @@ export function DonarPage() {
   } | null>(null);
   const stripeSessionSequenceRef = useRef(0);
   const stripeRejectedSessionSequenceRef = useRef<number | null>(null);
-  // Paso 3 widget lifecycle: one stable loader from entry until Wompi's iframe loads,
-  // while the quiet hosted-page escape hatch remains available throughout.
-  const [handoff, setHandoff] = useState<"loading" | "ready" | "verifying">("loading");
-  // Height reported by Wompi's checkout via sizeUpdate; null keeps the CSS fallback
-  // (min(78vh, 820px)) until the first message. Tablet/desktop can then track the full
-  // content height; mobile CSS caps the frame and keeps Wompi's own scrolling available.
-  const [embedHeight, setEmbedHeight] = useState<number | null>(null);
-  // n1co alternative on Paso 3: the switch request in flight, its donor-facing failure,
-  // and the n1co page embedded in place of the Wompi form once the switch succeeds.
-  const [n1coRedirecting, setN1coRedirecting] = useState(false);
-  const [n1coError, setN1coError] = useState("");
-  const [n1coEmbedUrl, setN1coEmbedUrl] = useState<string | null>(null);
-  const [n1coFrameLoaded, setN1coFrameLoaded] = useState(false);
-  // Set once a provider's page is open in its own tab: this page waits for the entrega.
-  const [providerTab, setProviderTab] = useState<{ name: "Wompi" | "n1co"; url: string } | null>(null);
   const [opensProviderTab] = useState(() => window.matchMedia(DONAR_PROVIDER_TAB_QUERY).matches);
   // Explicit focus targets: the hero amount input after a quick-fill and the
   // summary's Editar control on an embedded handoff step.
@@ -518,6 +535,12 @@ export function DonarPage() {
   const stripeIntroRef = useRef<HTMLParagraphElement | null>(null);
   const givebutterFallbackRef = useRef<HTMLAnchorElement | null>(null);
   const usProviderSwitchedRef = useRef(false);
+
+  // The door and amount on screen now, for a refusal that arrives after the donor moved on.
+  // The thank-you page shows neither, so no refusal applies to it.
+  const shownGift = stage === "thanks" ? "" : `${door}:${Number.parseFloat(form.amount)}`;
+  const shownGiftRef = useRef(shownGift);
+  shownGiftRef.current = shownGift;
 
   // When to render the Stripe wizard instead of the SV fiscal steps: the EE.
   // UU. door, OR the país=US safety net on the SV form (harmless belt-and-braces).
@@ -537,6 +560,29 @@ export function DonarPage() {
   const givebutterFrameUrl = givebutterEmbedUrl(givebutterInput);
   const givebutterHostedPageUrl = givebutterHostedUrl(givebutterInput);
   const givebutterAvailable = givebutterFrameUrl !== null && givebutterHostedPageUrl !== null;
+  // The U.S. maximum is Stripe's, not the door's: above it Givebutter, where the build
+  // offers it, is the one way on, so Paso 2 shows it unprompted and leads nowhere else.
+  const amountCents = Math.round(Number.parseFloat(form.amount.trim()) * 100);
+  const givebutterOnly = usDonation
+    && givebutterAvailable
+    && (amountCents > (giftLimits?.stripeMaxCents ?? Number.POSITIVE_INFINITY) || amountCents >= stripeRefusedCents);
+  const shownUsProvider = givebutterOnly ? "givebutter" : usProvider;
+  const givebutterShown = givebutterMounted || givebutterOnly;
+
+  // The El Salvador gift that Paso 2 would send as it stands, or null on any other screen.
+  // Paso 3 opens only while this is still the gift that was sent: the donor must never
+  // see one gift over the form of another.
+  const giftToSend = stage === "form" && step === 2 && !usDonation ? JSON.stringify(donationIntentBody(form)) : null;
+  const giftToSendRef = useRef(giftToSend);
+  giftToSendRef.current = giftToSend;
+  const submitting = sentGift !== null && sentGift === giftToSend;
+
+  // What the El Salvador form would send as it stands, on any of its steps and on the chooser,
+  // which leads back to it.
+  const formNow = usDonation ? null : giftSentBy(form);
+  const formNowRef = useRef(formNow);
+  formNowRef.current = formNow;
+  const confirmGift = (gift?: GiftIntent) => handoffEvent({ type: "confirmed", gift, formNow: formNowRef.current });
 
   // Choose a door: record it in ?ruta (composing with — never clobbering — any
   // existing query) so a refresh keeps the door, then swap the view. null returns
@@ -557,7 +603,9 @@ export function DonarPage() {
     // ONE exception: the extranjero+país pair is cleared, because leftover
     // foreignResident+US state would re-forward an explicit SV-door choice to the
     // Stripe path forever.
-    setForm((current) => ({ ...current, foreignResident: false, pais: "" }));
+    if (next) {
+      setForm((current) => ({ ...current, foreignResident: false, pais: "" }));
+    }
     setMonthly(false);
     setStripeGiftType("TITHE");
     setUsProvider("stripe");
@@ -567,8 +615,7 @@ export function DonarPage() {
     setStep(1);
     setError("");
     setFieldErrors({});
-    setIntent(null);
-    setStage("form");
+    handoffEvent({ type: "left" });
     setDoor(next);
   };
 
@@ -615,6 +662,7 @@ export function DonarPage() {
     let cancelled = false;
     void donarApi<unknown>("/api/branding")
       .then(async (data) => {
+        if (!cancelled) setGiftLimits(giftLimitsFrom(data));
         const nextBranding = await resolveDonorBranding(data);
         if (!cancelled) setBranding(nextBranding);
       })
@@ -667,15 +715,15 @@ export function DonarPage() {
     return () => created.forEach((link) => link.remove());
   }, [door]);
 
-  // Givebutter's embed is mounted only after the donor explicitly selects it. This
-  // timer is authoritative for that mount: the render budget clears the loading
-  // placeholder whether or not the frame reported load. A cross-origin iframe fires
+  // Givebutter's embed is mounted only after the donor explicitly selects it, or when the
+  // amount is above Stripe's maximum. This timer is authoritative for that mount: the
+  // render budget clears the loading placeholder whether or not the frame reported load. A cross-origin iframe fires
   // load for the browser's own error documents too, so load is never proof that the
   // embed rendered and must not suppress the stable hosted-page escape hatch.
   // Provider switches deliberately do not restart this lifecycle; the iframe remains
   // mounted and retains both its document and any donor input.
   useLayoutEffect(() => {
-    if (!usDonation || step !== 2 || !givebutterMounted || !givebutterFrameUrl) {
+    if (!usDonation || step !== 2 || !givebutterShown || !givebutterFrameUrl) {
       return;
     }
     let cancelled = false;
@@ -690,7 +738,7 @@ export function DonarPage() {
       cancelled = true;
       window.clearTimeout(timeout);
     };
-  }, [givebutterFrameUrl, givebutterMounted, step, usDonation]);
+  }, [givebutterFrameUrl, givebutterShown, step, usDonation]);
 
   // A provider switch unmounts the button that was just activated; without this,
   // focus falls to <body> and the donor loses their place mid-donation.
@@ -705,6 +753,13 @@ export function DonarPage() {
     target?.focus();
   }, [usProvider]);
 
+  // Every route into thanks follows the server's word that the gift was received.
+  useEffect(() => {
+    for (const { amount, intentId } of confirmedGifts) {
+      void reportDonationConversion({ amount: Number.parseFloat(amount), reference: intentId });
+    }
+  }, [confirmedGifts]);
+
   // Listen for the thank-you page's postMessage (fired when it runs inside the
   // widget iframe modal) so we can swap to the thank-you state directly.
   useEffect(() => {
@@ -716,23 +771,12 @@ export function DonarPage() {
         return;
       }
       if (event.data === DONAR_COMPLETED_MESSAGE) {
-        setStage("thanks");
+        confirmGift();
       }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
-
-  // Once an intent exists, Paso 3 embeds the checkout directly (iframe below). This
-  // effect resets the stable waiting UI. The iframe's onLoad flips it to ready but
-  // cannot cancel a Wompi-close verification already in progress.
-  useEffect(() => {
-    if (stage !== "widget" || !intent) {
-      return;
-    }
-    setHandoff("loading");
-    setEmbedHeight(null);
-  }, [stage, intent]);
 
   // Wompi's checkout posts JSON messages to its parent — the same channel its own
   // modal widget consumes: { message: "sizeUpdate", height } as the content grows
@@ -758,7 +802,7 @@ export function DonarPage() {
         return;
       }
       if (payload?.message === "sizeUpdate" && typeof payload.height === "number") {
-        setEmbedHeight(clampEmbedHeight(payload.height + 35));
+        handoffEvent({ type: "wompiResized", height: clampEmbedHeight(payload.height + 35) });
         return;
       }
       if (payload?.message === "close") {
@@ -766,12 +810,11 @@ export function DonarPage() {
         // "Cerrar" button. Never infer "unpaid" from an early response or a transient
         // fetch failure: hide the checkout, retain the intent, and let the status poll
         // observe Wompi's webhook. The page's own Atrás remains the explicit way back.
-        setHandoff("verifying");
-        const statusPath = `${DONAR_INTENT_PATH}/${activeIntent.intentId}/status`;
-        void donarApi<{ status: string; paid: boolean }>(statusPath)
+        handoffEvent({ type: "wompiClosed" });
+        void readGiftStatus(activeIntent)
           .then((result) => {
-            if (result.paid || result.status === "COMPLETED") {
-              setStage("thanks");
+            if (giftReceived(result)) {
+              confirmGift(activeIntent);
             }
           })
           .catch(() => {
@@ -791,7 +834,7 @@ export function DonarPage() {
   // leaves "verifying" so a reopened checkout never inherits a stale timer.
   const [verifyingNoticeVisible, setVerifyingNoticeVisible] = useState(false);
   useEffect(() => {
-    if (handoff !== "verifying") {
+    if (wompiForm !== "verifying") {
       setVerifyingNoticeVisible(false);
       return;
     }
@@ -799,48 +842,73 @@ export function DonarPage() {
     return () => {
       window.clearTimeout(notice);
     };
-  }, [handoff]);
+  }, [wompiForm]);
 
-  // Poll the intent status while the embedded checkout is open; COMPLETED -> thank-you.
-  // Stop after ~3 minutes with a neutral closing message. Entering the post-close
-  // verification state restarts that window so a slow checkout never shortens the
-  // webhook grace period.
-  const verifyingWompiClose = handoff === "verifying";
+  // Ask about the gift on Paso 3 until it is confirmed. Its time runs out with a neutral
+  // message. Entering the post-close verification state restarts that window so a slow
+  // checkout never shortens the webhook grace period.
+  const verifyingWompiClose = wompiForm === "verifying";
   useEffect(() => {
     if (stage !== "widget" || !intent) {
       return;
     }
-    let cancelled = false;
     const deadline = Date.now() + DONAR_POLL_TIMEOUT_MS;
     const timer = window.setInterval(async () => {
-      if (cancelled) {
-        return;
-      }
       if (Date.now() >= deadline) {
-        window.clearInterval(timer);
-        if (!cancelled) {
-          setStage("closed");
-        }
+        handoffEvent({ type: "timeRanOut" });
         return;
       }
       try {
-        const result = await donarApi<{ status: string; paid: boolean }>(`${DONAR_INTENT_PATH}/${intent.intentId}/status`);
-        // The donor's "thanks" keys on PAYMENT (result.paid, stamped by Wompi's webhook)
-        // — not on MH acceptance. COMPLETED is kept as the legacy signal so an intent that
-        // was accepted before the poll observed the payment still lands on thanks.
-        if (!cancelled && (result.paid || result.status === "COMPLETED")) {
-          window.clearInterval(timer);
-          setStage("thanks");
+        if (giftReceived(await readGiftStatus(intent))) {
+          confirmGift(intent);
         }
       } catch {
-        // Transient poll errors are ignored; the deadline still ends polling.
+        // Transient poll errors are ignored until the time is up.
       }
     }, DONAR_POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
+    return () => window.clearInterval(timer);
   }, [stage, intent, verifyingWompiClose]);
+
+  // Ask about every other gift opened since the page loaded too: the donor may have completed
+  // it before leaving its Paso 3, or after, in a provider's own tab. They take turns, one each
+  // time, so opening more never makes the page ask more often. Each has its own hour from when
+  // its Paso 3 was left or closed, and one last time after that: the page may have slept
+  // through it.
+  const giftsLeft = useMemo(
+    () => awaitedGifts.filter((gift) => stage !== "widget" || gift !== intent),
+    [awaitedGifts, stage, intent]
+  );
+  const expiryRef = useRef(new Map<string, number>());
+  useEffect(() => {
+    if (giftsLeft.length === 0) {
+      return;
+    }
+    const expiry = expiryRef.current;
+    for (const { intentId } of giftsLeft) {
+      if (!expiry.has(intentId)) {
+        expiry.set(intentId, Date.now() + DONAR_LATE_POLL_TIMEOUT_MS);
+      }
+    }
+    let turn = 0;
+    const timer = window.setInterval(async () => {
+      const gift = giftsLeft[turn++ % giftsLeft.length];
+      const expired = Date.now() >= expiry.get(gift.intentId)!;
+      try {
+        if (giftReceived(await readGiftStatus(gift))) {
+          confirmGift(gift);
+        } else if (expired) {
+          handoffEvent({ type: "expired", intentId: gift.intentId });
+        }
+      } catch (err) {
+        // Once its hour is up any answer is the last one, but a page that has just woken may
+        // still be offline and asks until it gets one.
+        if (expired && err instanceof DonarApiError) {
+          handoffEvent({ type: "expired", intentId: gift.intentId });
+        }
+      }
+    }, DONAR_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [giftsLeft]);
 
   // Backing out of n1co's embedded page lands this page inside that frame: reload it
   // at the top so the donor starts over on one page, not one nested in another.
@@ -863,12 +931,15 @@ export function DonarPage() {
   // is always an explicit state choice and travels in the Stripe request.
   function continueFromMonto(event: FormEvent) {
     event.preventDefault();
-    const amountMessage = donationAmountValidationMessage(form.amount);
+    const amountMessage = donationAmountValidationMessage(
+      form.amount,
+      givebutterAvailable ? undefined : giftLimits?.stripeMaxCents
+    );
     const errors: DonationFieldErrors = usDonation
       ? amountMessage
         ? { amount: amountMessage }
         : {}
-      : donationStep1FieldErrors(form);
+      : donationStep1FieldErrors(form, giftLimits?.svMaxCents);
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       focusFirstInvalidField(errors, DONATION_STEP1_FIELD_ORDER);
@@ -876,13 +947,30 @@ export function DonarPage() {
     }
     setFieldErrors({});
     setError("");
-    if (usDonation) {
+    if (givebutterOnly) {
+      setStripeSessionAttempt(null);
+    } else if (usDonation) {
       const fingerprint = stripeFingerprint();
       if (stripeSessionAttempt?.fingerprint !== fingerprint) {
         setStripeSessionAttempt(createStripeSessionAttempt());
       }
     }
     setStep(2);
+  }
+
+  // The Worker refused an amount Paso 1 let through, because the limits were unread or
+  // had changed since: take the donor back to the field that has to change. If the donor
+  // has already changed the amount or the door, the refusal no longer applies.
+  function returnToRefusedAmount(refusedGift: string, message: string) {
+    if (shownGiftRef.current !== refusedGift) {
+      return;
+    }
+    const errors: DonationFieldErrors = { amount: message };
+    flushSync(() => {
+      editAmount();
+      setFieldErrors(errors);
+    });
+    focusFirstInvalidField(errors, DONATION_STEP1_FIELD_ORDER);
   }
 
   async function continueToPago(event: FormEvent) {
@@ -895,23 +983,27 @@ export function DonarPage() {
     }
     setFieldErrors({});
     setError("");
-    setSubmitting(true);
+    const body = donationIntentBody(form);
+    const gift = JSON.stringify(body);
+    const stillShown = () => giftToSendRef.current === gift;
+    setSentGift(gift);
     try {
-      const created = await donarApi<DonarIntent>(DONAR_INTENT_PATH, {
-        method: "POST",
-        body: donationIntentBody(form)
-      });
-      setHandoff("loading");
-      setN1coError("");
-      setN1coEmbedUrl(null);
-      setProviderTab(null);
-      setIntent(created);
-      setStage("widget");
+      const created = await donarApi<DonarIntent>(DONAR_INTENT_PATH, { method: "POST", body });
+      if (!stillShown()) {
+        return;
+      }
+      handoffEvent({ type: "opened", gift: { ...created, amount: form.amount.trim(), giftType: form.giftType, sentForm: giftSentBy(form) } });
       setStep(3);
     } catch (err) {
-      setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      if (err instanceof DonarApiError && err.code === "invalid_amount") {
+        returnToRefusedAmount(shownGift, err.message);
+        return;
+      }
+      if (stillShown()) {
+        setError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+      }
     } finally {
-      setSubmitting(false);
+      setSentGift((current) => (current === gift ? null : current));
     }
   }
 
@@ -923,33 +1015,30 @@ export function DonarPage() {
     if (!intent || n1coRedirecting) {
       return;
     }
-    setN1coError("");
-    setN1coRedirecting(true);
+    const { intentId } = intent;
+    handoffEvent({ type: "n1coAsked" });
     try {
       const { paymentLinkUrl } = await donarApi<{ paymentLinkUrl: string }>(
         `${DONAR_INTENT_PATH}/${encodeURIComponent(intent.intentId)}/n1co`,
         { method: "POST", body: {} }
       );
-      setN1coFrameLoaded(false);
-      setN1coEmbedUrl(paymentLinkUrl);
+      handoffEvent({ type: "n1coReady", intentId, url: paymentLinkUrl });
     } catch (err) {
       if (err instanceof DonarApiError && err.code === "intent_already_paid") {
-        // Wompi already received this entrega: confirm it instead of offering a second.
-        setHandoff("verifying");
+        confirmGift(intent);
         return;
       }
-      setN1coError(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setN1coRedirecting(false);
+      const message = userFacingErrorMessage(err instanceof Error ? err.message : String(err));
+      handoffEvent({ type: "n1coFailed", intentId, message });
     }
   }
 
   // Initialize Stripe's hosted embedded form. The request identifier remains
   // stable across transport retries for the same amount/frequency/gift-type fingerprint;
-  // only server-proven terminal unavailability clears it. An indeterminate
-  // Session keeps the original identity so no fresh provider request can escape.
+  // only a server-proven end clears it: the gift is no longer available, or Stripe
+  // never opened it. An indeterminate Session keeps the original identity so no fresh
+  // provider request can escape, however often it is repeated.
   function stripeFingerprint(): string {
-    const amountCents = Math.round(Number.parseFloat(form.amount.trim()) * 100);
     return `${monthly ? "monthly" : "once"}:${stripeGiftType.toLowerCase()}:${amountCents}`;
   }
 
@@ -957,7 +1046,7 @@ export function DonarPage() {
     const fingerprint = stripeFingerprint();
     let attempt = stripeAttemptRef.current;
     if (!attempt || attempt.fingerprint !== fingerprint) {
-      attempt = { fingerprint, requestId: crypto.randomUUID() };
+      attempt = { fingerprint, requestId: crypto.randomUUID(), unconfirmedAnswers: 0 };
       stripeAttemptRef.current = attempt;
     }
     const ownedAttempt = attempt;
@@ -969,16 +1058,35 @@ export function DonarPage() {
         body: stripeCheckoutBody({ requestId, amount: form.amount, monthly, giftType: stripeGiftType })
       }).catch((err: unknown) => {
         stripeRejectedSessionSequenceRef.current = sequence;
+        const refusal = err instanceof DonarApiError && err.status === 409 ? err.code : null;
+        const notOpened = refusal === "stripe_checkout_not_opened";
         if (
-          err instanceof DonarApiError
-          && err.status === 409
-          && err.code === "stripe_checkout_unavailable"
+          (notOpened || refusal === "stripe_checkout_unavailable")
           && stripeAttemptRef.current?.requestId === ownedAttempt.requestId
           && stripeAttemptRef.current.fingerprint === ownedAttempt.fingerprint
         ) {
           stripeAttemptRef.current = null;
         }
-        throw new Error(userFacingErrorMessage(err instanceof Error ? err.message : String(err)));
+        if (err instanceof DonarApiError && err.code === "invalid_amount") {
+          if (givebutterAvailable) {
+            setStripeRefusedCents((current) => Math.min(current, amountCents));
+          }
+          if (stripeAttemptRef.current === ownedAttempt) {
+            stripeAttemptRef.current = null;
+            setStripeSessionAttempt(null);
+            if (!givebutterAvailable) {
+              returnToRefusedAmount(shownGift, err.message);
+            }
+          }
+        }
+        ownedAttempt.unconfirmedAnswers = refusal === "stripe_checkout_indeterminate"
+          ? ownedAttempt.unconfirmedAnswers + 1
+          : 0;
+        if (ownedAttempt.unconfirmedAnswers >= STRIPE_UNCONFIRMED_ANSWER_LIMIT) {
+          throw new Error(STRIPE_UNCONFIRMED_MESSAGE);
+        }
+        const message = userFacingErrorMessage(err instanceof Error ? err.message : String(err));
+        throw notOpened ? new StripeGiftNotOpenedError(message) : new Error(message);
       });
     return {
       fingerprint,
@@ -998,11 +1106,7 @@ export function DonarPage() {
     // Inline errors belong to a submit attempt on the screen being left.
     setFieldErrors({});
     if (step === 3) {
-      setN1coError("");
-      setN1coEmbedUrl(null);
-      setProviderTab(null);
-      setIntent(null);
-      setStage("form");
+      handoffEvent({ type: "left" });
       setStep(2);
       return;
     }
@@ -1028,7 +1132,7 @@ export function DonarPage() {
   function editAmount() {
     setError("");
     setFieldErrors({});
-    setIntent(null);
+    handoffEvent({ type: "left" });
     if (!usDonation) {
       stripeAttemptRef.current = null;
       setStripeSessionAttempt(null);
@@ -1036,15 +1140,28 @@ export function DonarPage() {
       stripeRejectedSessionSequenceRef.current = null;
       setStripeSessionAttempt(null);
     }
-    setStage("form");
     setUsProvider("stripe");
     setGivebutterMounted(false);
     setStep(1);
   }
 
   if (stage === "thanks") {
-    return <DonarThankYou monto={form.amount.trim()} supportEmail={branding.supportEmail} />;
+    return <DonarThankYou gifts={confirmedGifts} supportEmail={branding.supportEmail} />;
   }
+
+  // Gifts confirmed away from their own Paso 3, told on every step from then on.
+  const providerStep = (step === 2 && usDonation) || (step === 3 && !usDonation);
+  // The region is there before the notice: a screen reader may skip one that arrives filled.
+  const confirmedNotice = (
+    <p className={confirmedGifts.length > 0 ? "auth-notice" : "visually-hidden"} role="status">
+      {confirmedGifts.length > 0 && (
+        <>
+          {DONAR_THANK_YOU_TITLE} {confirmedGifts.map(giftLine).join(", ")}.
+          {providerStep && stage !== "closed" && ` ${donarSeparateEntregaMessage(confirmedGifts.length)}`}
+        </>
+      )}
+    </p>
+  );
 
   // The chooser is the first sight of /donar: no door picked yet and no payment
   // handoff in progress. Once a door is chosen the matching wizard renders.
@@ -1054,6 +1171,7 @@ export function DonarPage() {
         <div className="donar-card card donar-landing">
           <DonorBrandingLogo branding={branding} />
           <h1>{DONAR_LANDING_HEADING}</h1>
+          {confirmedNotice}
           {/* Unifying line: both doors fund the same mother church in El Salvador —
               they differ by residence / payment rail / tax receipt, not beneficiary.
               The flag is an inline SVG badge (the flag emoji rendered as a blank
@@ -1094,7 +1212,6 @@ export function DonarPage() {
     </div>
   );
   const stripeIntroduction = stripeIntroSegments(branding.organizationName);
-  const providerStep = (step === 2 && usDonation) || (step === 3 && !usDonation);
 
   return (
     <div className={`donar-screen${providerStep ? " donar-screen-provider-step" : ""}`}>
@@ -1135,8 +1252,10 @@ export function DonarPage() {
           <div className="donar-provider-head">
             <p className="donar-step-label">{DONAR_STEP_TITLE_ENTREGA}</p>
             {summary}
+            {confirmedNotice}
           </div>
         )}
+        {!providerStep && confirmedNotice}
 
         {/* Paso 1 assurance: right under the heading, name the legal document this
             door produces — reassurance of the door the donor just chose. */}
@@ -1166,7 +1285,7 @@ export function DonarPage() {
                     <span>{STRIPE_GIFT_TYPE_OFFERING_LABEL}</span>
                   </label>
                 </div>
-                <div className="donar-segment" role="radiogroup" aria-label={STRIPE_MONTHLY_LABEL}>
+                <div className="donar-segment" role="radiogroup" aria-label={STRIPE_MONTHLY_LABEL} aria-describedby="donar-frequency-note">
                 <label className={monthly ? "donar-segment-option" : "donar-segment-option active"}>
                   <input type="radio" name="donar-frequency" value="once" checked={!monthly} onChange={() => setMonthly(false)} />
                   <span>{STRIPE_FREQ_ONCE_LABEL}</span>
@@ -1176,7 +1295,12 @@ export function DonarPage() {
                   <span>{STRIPE_FREQ_MONTHLY_LABEL}</span>
                 </label>
                 </div>
-                {monthly && <p className="donar-stripe-monthly-note">Su entrega se realizará cada mes hasta que usted la cancele.</p>}
+                {/* Always visible: with Única it invites the donor to Mensual, with
+                    Mensual it states the terms. It describes the group for a screen
+                    reader and is announced politely when the donor's choice changes it. */}
+                <p id="donar-frequency-note" className="donar-stripe-monthly-note" aria-live="polite">
+                  {stripeFrequencyNote({ monthly, giftType: stripeGiftType })}
+                </p>
               </>
             ) : (
               <div
@@ -1260,7 +1384,9 @@ export function DonarPage() {
               </p>
             )}
             <button className="primary" type="submit">
-              {usDonation ? stripeGiftType === "TITHE" ? "Continuar con su diezmo" : "Continuar con su ofrenda" : DONAR_CONTINUE_LABEL}
+              {usDonation
+                ? `${stripeGiftType === "TITHE" ? "Continuar con su diezmo" : "Continuar con su ofrenda"}${monthly ? " mensual" : ""}`
+                : DONAR_CONTINUE_LABEL}
             </button>
           </form>
         )}
@@ -1441,7 +1567,7 @@ export function DonarPage() {
         {/* US Stripe step — our Spanish composition stays on this page while Stripe
             owns the embedded form and dynamically renders eligible methods. */}
         {step === 2 && usDonation && (
-          <div className={`donar-stripe donar-step${givebutterAvailable ? " donar-stripe-has-provider-dock" : ""}`}>
+          <div className={`donar-stripe donar-step${givebutterAvailable ? ` donar-stripe-has-provider-dock${givebutterOnly ? " donar-dock-support-only" : ""}` : ""}`}>
             <div className="donar-handoff">
               {/* tabIndex={-1} makes this programmatically focusable without adding a
                   tab stop: it is the landing point when the donor returns to Stripe. */}
@@ -1453,27 +1579,30 @@ export function DonarPage() {
                     {/* The legal name and its qualifier move to the next line as one unit
                         instead of breaking mid-name or stranding "(501c3)". */}
                     <span className="donar-intro-legal">
-                      <a
-                        className="donar-intro-organization-link"
-                        href={GIVEBUTTER_ABOUT_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {stripeIntroduction.legalOrganizationName}
-                      </a>{" "}
+                      {GIVEBUTTER_ABOUT_URL ? (
+                        <a
+                          className="donar-intro-organization-link"
+                          href={GIVEBUTTER_ABOUT_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {stripeIntroduction.legalOrganizationName}
+                        </a>
+                      ) : stripeIntroduction.legalOrganizationName}{" "}
                       {stripeIntroduction.legalOrganizationQualifier}
                     </span>
                   </>
                 )}
+                {givebutterOnly && <><br />{GIVEBUTTER_ONLY_MESSAGE}</>}
               </p>
               {/* One persistent live region for the whole step: visibility changes are
                   silent otherwise because both loaded provider trees remain mounted. */}
               <p className="donar-provider-announcement" aria-live="polite" aria-atomic="true">
-                {usProvider === "givebutter"
+                {shownUsProvider === "givebutter"
                   ? "Formulario de Givebutter, en inglés."
                   : "Formulario de Stripe, en español."}
               </p>
-              <div className="donar-provider-panel" hidden={usProvider !== "stripe"}>
+              <div className="donar-provider-panel" hidden={shownUsProvider !== "stripe"}>
                 {stripeSessionAttempt && (
                   <StripeDonationForm
                     key={stripeSessionAttempt.sequence}
@@ -1482,8 +1611,8 @@ export function DonarPage() {
                   />
                 )}
               </div>
-              {givebutterMounted && givebutterFrameUrl && givebutterHostedPageUrl && (
-                <div className="donar-provider-panel donar-givebutter-surface" hidden={usProvider !== "givebutter"}>
+              {givebutterShown && givebutterFrameUrl && givebutterHostedPageUrl && (
+                <div className="donar-provider-panel donar-givebutter-surface" hidden={shownUsProvider !== "givebutter"}>
                   {/* The single escape hatch stays above the bounded frame: a donor staring
                       at a blank embed must not have to scroll past it to find the way out.
                       It uses the same quiet, single-line link treatment as Wompi. */}
@@ -1522,11 +1651,12 @@ export function DonarPage() {
                   </div>
                 </div>
               )}
-              {/* The active provider owns one switch control and one support line. The
+              {/* The active provider owns one support line and one switch control, unless the
+                  amount is above Stripe's maximum and there is nothing to switch to. The
                   dock follows the visible form on desktop and stays fixed on mobile. */}
               {givebutterAvailable && (
                 <div className="donar-provider-dock">
-                  {usProvider === "stripe" ? (
+                  {shownUsProvider === "stripe" ? (
                     <button
                       type="button"
                       className="donar-provider-choice"
@@ -1547,7 +1677,7 @@ export function DonarPage() {
                       </span>
                       <span className="donar-provider-choice-arrow" aria-hidden="true">→</span>
                     </button>
-                  ) : (
+                  ) : !givebutterOnly && (
                     <button
                       type="button"
                       className="donar-provider-choice donar-provider-choice-stripe"
@@ -1595,7 +1725,7 @@ export function DonarPage() {
                         the over-tope explanation says why n1co replaced Wompi. */}
                     <p className={intent.paymentProvider === "N1CO" ? "donar-intro" : "donar-intro donar-provider-intro"}>
                       {intent.paymentProvider === "N1CO"
-                        ? "Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co."
+                        ? "Por el monto de su entrega, complétela de forma segura con n1co."
                         : "Complete su entrega de forma segura con n1co. Al finalizar, verá aquí la confirmación."}
                     </p>
                     {!n1coFrameLoaded && (
@@ -1608,18 +1738,18 @@ export function DonarPage() {
                       className="donar-hosted-surface donar-embed donar-n1co-embed"
                       src={n1coEmbedUrl}
                       title="Entrega segura con n1co"
-                      onLoad={() => setN1coFrameLoaded(true)}
+                      onLoad={() => handoffEvent({ type: "n1coLoaded" })}
                     />
                     <a
                       className="link-button donar-wompi-hint"
                       href={n1coEmbedUrl} target="_blank" rel="noopener noreferrer"
-                      onClick={() => setProviderTab({ name: "n1co", url: n1coEmbedUrl })}
+                      onClick={() => handoffEvent({ type: "tabOpened", tab: { name: "n1co", url: n1coEmbedUrl } })}
                     >
                       ¿Problemas con el formulario? Continúe aquí
                     </a>
                   </>
                 ) : intent.paymentProvider === "N1CO" ? (
-                  <p className="donar-intro">Para entregas mayores a $1,000.00, complete su entrega de forma segura con n1co.</p>
+                  <p className="donar-intro">Por el monto de su entrega, complétela de forma segura con n1co.</p>
                 ) : (
                 <>
                 <p className="donar-intro donar-provider-intro">Complete su entrega de forma segura con Wompi. Al finalizar, verá aquí la confirmación.</p>
@@ -1636,7 +1766,7 @@ export function DonarPage() {
                     {DONAR_WIDGET_VERIFYING_MESSAGE}
                   </div>
                 )}
-                {handoff === "loading" && (
+                {wompiForm === "loading" && (
                   <div className="donar-widget-loading" role="status">
                     <span className="donar-spinner" aria-hidden="true" />
                     {DONAR_WIDGET_LOADING_MESSAGE}
@@ -1646,8 +1776,8 @@ export function DonarPage() {
                   className="donar-hosted-surface donar-embed"
                   src={widgetUrlFrom(intent.urlEnlaceLargo ?? "")}
                   title="Entrega segura con Wompi"
-                  style={embedHeight ? { height: embedHeight } : undefined}
-                  onLoad={() => setHandoff((current) => (current === "verifying" ? current : "ready"))}
+                  style={wompiHeight ? { height: wompiHeight } : undefined}
+                  onLoad={() => handoffEvent({ type: "wompiLoaded" })}
                 />
                 <a
                   className="link-button donar-wompi-hint"
@@ -1656,7 +1786,7 @@ export function DonarPage() {
                   rel={opensProviderTab ? "noopener noreferrer" : undefined}
                   onClick={() => {
                     if (opensProviderTab && intent.urlEnlace) {
-                      setProviderTab({ name: "Wompi", url: intent.urlEnlace });
+                      handoffEvent({ type: "tabOpened", tab: { name: "Wompi", url: intent.urlEnlace } });
                     }
                   }}
                 >
@@ -1703,7 +1833,10 @@ export function DonarPage() {
   );
 }
 
-function DonarThankYou({ monto, supportEmail }: { monto?: string; supportEmail: string }) {
+const giftLine = ({ giftType, amount }: GiftIntent) =>
+  `${giftType ? `${DONAR_GIFT_TYPE_LABEL[giftType]} · ` : ""}Monto: ${formatUsdAmount(amount)}`;
+
+function DonarThankYou({ gifts = [], supportEmail }: { gifts?: readonly GiftIntent[]; supportEmail: string }) {
   return (
     <div className="donar-screen">
       <div className="donar-card card donar-thanks">
@@ -1711,7 +1844,9 @@ function DonarThankYou({ monto, supportEmail }: { monto?: string; supportEmail: 
           <CheckCircle2 size={56} />
         </div>
         <h1>{DONAR_THANK_YOU_TITLE}</h1>
-        {monto && <p className="donar-thanks-amount">Monto: {formatUsdAmount(monto)}</p>}
+        {gifts.map((gift) => (
+          <p key={gift.intentId} className="donar-thanks-amount">{giftLine(gift)}</p>
+        ))}
         <DonarSupport supportEmail={supportEmail} />
         <p className="donar-intro">{DONAR_THANK_YOU_BODY}</p>
       </div>
@@ -1778,7 +1913,7 @@ export function DonarGraciasPage() {
           `${DONAR_INTENT_PATH}/${encodeURIComponent(intentId)}/status`
         );
         if (cancelled) return;
-        if (result.paid || result.status === "COMPLETED") {
+        if (giftReceived(result)) {
           setVerification("verified");
           return;
         }
@@ -1801,12 +1936,21 @@ export function DonarGraciasPage() {
   }, [display.identificadorEnlaceComercio]);
 
   useEffect(() => {
-    if (verification === "verified" && window.parent !== window) {
-      // Parent and child share the origin; scope the message to it so an unexpected
-      // intermediate frame never receives the completion signal.
-      window.parent.postMessage(DONAR_COMPLETED_MESSAGE, window.location.origin);
+    if (verification !== "verified") {
+      return;
     }
-  }, [verification]);
+    if (window.parent !== window) {
+      // Parent and child share the origin; scope the message to it so an unexpected
+      // intermediate frame never receives the completion signal. The parent reports
+      // the gift.
+      window.parent.postMessage(DONAR_COMPLETED_MESSAGE, window.location.origin);
+      return;
+    }
+    void reportDonationConversion({
+      amount: Number.parseFloat(display.monto),
+      reference: display.identificadorEnlaceComercio
+    });
+  }, [verification, display]);
 
   if (verification === "verified") return <DonarThankYou supportEmail={supportEmail} />;
   return <DonarGraciasNeutral checking={verification === "checking"} supportEmail={supportEmail} />;

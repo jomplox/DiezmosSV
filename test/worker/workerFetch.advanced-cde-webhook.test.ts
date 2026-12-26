@@ -1,20 +1,26 @@
-import { describe, expect, it, vi } from "vitest";
+import type { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { EnvironmentNotAllowedError } from "../../src/worker/services/environmentPolicy";
 import { IssuancePipeline } from "../../src/worker/services/pipeline";
-import type { WompiWebhook } from "../../src/worker/types";
+import type { DteDocumentRecord, WompiWebhook } from "../../src/worker/types";
 import { makeIntent } from "./fixtures";
+import { setClock } from "./support/controlSeriesFixtures";
 import { TEST_RESEND_REQUEST_ID } from "./support/documentDeliveryFixtures";
 import {
   advancedCdeDraft,
   emisorConfig,
   generatedCertificateXml
 } from "./support/dteFixtures";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertRow, nextSequence, openSession, storedRows, updateRow } from "./support/rows";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { signWompiBody } from "./support/workerFetchHelpers";
 
 installWorkerFetchGlobals();
+afterEach(() => vi.useRealTimers());
 
 const WOMPI_WEBHOOK_SECRET = "wompi-secret";
 
@@ -50,7 +56,7 @@ function collisionWebhook(overrides: Partial<WompiWebhook> = {}): WompiWebhook {
 }
 
 function seedCanonicalWompiEvent(
-  db: InMemoryD1,
+  db: DatabaseSync,
   payload: WompiWebhook,
   id = "wompi_collision_canonical",
   rawBody = JSON.stringify(payload)
@@ -91,12 +97,12 @@ function seedCanonicalWompiEvent(
     issuance_failed_at: null,
     issuance_dead_lettered_at: null
   };
-  db.wompiEvents.push(row);
+  insertRow(db, "wompi_events", row);
   return row;
 }
 
-function seedCollisionIntent(db: InMemoryD1): void {
-  db.donationIntents.push({
+function seedCollisionIntent(db: DatabaseSync): void {
+  insertRow(db, "donation_intents", makeIntent({
     id: "di_collision",
     status: "LINK_CREATED",
     amount_cents: 2500,
@@ -105,21 +111,23 @@ function seedCollisionIntent(db: InMemoryD1): void {
     donor_phone: null,
     direccion_complemento: null,
     paid_at: null
-  });
+  }));
 }
 
 async function postSignedWompi(
-  db: InMemoryD1,
+  db: DatabaseSync,
   payload: WompiWebhook,
-  send: ReturnType<typeof vi.fn>
+  send: ReturnType<typeof vi.fn>,
+  database = sqliteD1(db)
 ): Promise<Response> {
-  return postRawSignedWompi(db, JSON.stringify(payload), send);
+  return postRawSignedWompi(db, JSON.stringify(payload), send, database);
 }
 
 async function postRawSignedWompi(
-  db: InMemoryD1,
+  db: DatabaseSync,
   rawBody: string,
-  send: ReturnType<typeof vi.fn>
+  send: ReturnType<typeof vi.fn>,
+  database = sqliteD1(db)
 ): Promise<Response> {
   return worker.fetch(
     new Request("https://example.org/webhooks/wompi", {
@@ -130,7 +138,7 @@ async function postRawSignedWompi(
       },
       body: rawBody
     }),
-    env(db, {
+    env(database, {
       APP_ENV: "staging",
       WOMPI_API_SECRET: WOMPI_WEBHOOK_SECRET,
       ISSUANCE_QUEUE: { send } as unknown as Queue
@@ -138,8 +146,6 @@ async function postRawSignedWompi(
   );
 }
 
-const OWNER_SESSION = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" } as const;
-const OPERATOR_SESSION = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" } as const;
 
 function referencedQuickBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -159,14 +165,14 @@ function referencedQuickBody(overrides: Record<string, unknown> = {}): Record<st
   };
 }
 
-function postQuickDte(db: InMemoryD1, body: unknown, appEnv: string, queued: unknown[]): Promise<Response> {
+function postQuickDte(db: DatabaseSync, body: unknown, appEnv: string, queued: unknown[]): Promise<Response> {
   return worker.fetch(
     new Request("https://example.org/api/test/dte", {
       method: "POST",
       headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
       body: JSON.stringify(body)
     }),
-    env(db, {
+    env(sqliteD1(db), {
       APP_ENV: appEnv,
       EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
       ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -178,9 +184,9 @@ describe("advanced CDE generation", () => {
   it.each(["/api/test/dte/advanced-template", "/api/test/dte/advanced"])(
     "restricts caller-controlled CDE generation to owners at %s",
     async (path) => {
-      const db = new InMemoryD1();
+      const db = migratedDatabase();
       const send = vi.fn();
-      db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
+      openSession(db, "OPERATOR");
 
       const response = await worker.fetch(
         new Request(`https://example.org${path}`, {
@@ -188,7 +194,7 @@ describe("advanced CDE generation", () => {
           headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
           body: JSON.stringify({ draft: advancedCdeDraft() })
         }),
-        env(db, {
+        env(sqliteD1(db), {
           APP_ENV: "staging",
           EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
           ISSUANCE_QUEUE: { send } as unknown as Queue
@@ -196,9 +202,9 @@ describe("advanced CDE generation", () => {
       );
 
       expect(response.status).toBe(403);
-      expect(db.documents).toHaveLength(0);
+      expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
       expect(send).not.toHaveBeenCalled();
-      expect(db.audits).toHaveLength(0);
+      expect(storedRows(db, "audit_logs")).toHaveLength(0);
     }
   );
 
@@ -209,11 +215,9 @@ describe("advanced CDE generation", () => {
     ["preview", "/api/test/dte/advanced-template"],
     ["preview", "/api/test/dte/advanced"]
   ])("blocks direct generation in %s at %s before creating or queueing a DTE", async (appEnv, path) => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const send = vi.fn();
-    db.sessionUser = path.includes("advanced")
-      ? { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" }
-      : { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
+    openSession(db, path.includes("advanced") ? "OWNER" : "OPERATOR");
 
     const response = await worker.fetch(
       new Request(`https://example.org${path}`, {
@@ -221,33 +225,33 @@ describe("advanced CDE generation", () => {
         headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
         body: JSON.stringify({ resendRequestId: TEST_RESEND_REQUEST_ID })
       }),
-      env(db, { APP_ENV: appEnv, ISSUANCE_QUEUE: { send } as unknown as Queue })
+      env(sqliteD1(db), { APP_ENV: appEnv, ISSUANCE_QUEUE: { send } as unknown as Queue })
     );
 
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: "test_generation_disabled_in_production" });
-    expect(db.documents).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(send).not.toHaveBeenCalled();
-    expect(db.audits).toHaveLength(0);
+    expect(storedRows(db, "audit_logs")).toHaveLength(0);
   });
 
   it("lets a production owner issue a payment-referenced quick CDE in 01", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { ...OWNER_SESSION };
+    openSession(db, "OWNER");
 
     const response = await postQuickDte(db, referencedQuickBody(), "production", queued);
 
     expect(response.status).toBe(202);
-    expect(db.documents).toHaveLength(1);
-    const generated = JSON.parse(db.documents[0].plain_json);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(1);
+    const generated = JSON.parse(storedRows<DteDocumentRecord>(db, "dte_documents")[0].plain_json);
     expect(generated.identificacion).toMatchObject({ ambiente: "01", tipoDte: "15" });
     expect(generated.otrosDocumentos[0]).toMatchObject({ descDocumento: "Referencia n1co", detalleDocumento: "N1-40001" });
     expect(generated.resumen.pagos[0].referencia).toBe("000123");
     expect(generated.receptor.direccion).toMatchObject({ departamento: "06", municipio: "23", distrito: "14" });
-    expect(db.documents[0]).toMatchObject({ wompi_event_id: null, environment: "01", amount_cents: 300000, status: "PENDING" });
-    expect(queued).toEqual([{ advancedDocumentId: db.documents[0].id }]);
-    const audit = db.audits.find((entry) => entry.action === "QUICK_CDE_CREATED");
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")[0]).toMatchObject({ wompi_event_id: null, environment: "01", amount_cents: 300000, status: "PENDING" });
+    expect(queued).toEqual([{ advancedDocumentId: storedRows<DteDocumentRecord>(db, "dte_documents")[0].id }]);
+    const audit = storedRows(db, "audit_logs").find((entry) => entry.action === "QUICK_CDE_CREATED");
     expect(JSON.parse(String(audit?.metadata_json))).toEqual({
       source: "quick_direct_generation",
       paymentProvider: "N1CO",
@@ -257,22 +261,23 @@ describe("advanced CDE generation", () => {
   });
 
   it("restricts production quick CDEs to owners", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { ...OPERATOR_SESSION };
+    openSession(db, "OPERATOR");
 
     const response = await postQuickDte(db, referencedQuickBody(), "production", queued);
 
     expect(response.status).toBe(403);
-    expect(db.documents).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(queued).toEqual([]);
   });
 
   it("refuses a production quick CDE without a payment reference before consuming a control number", async () => {
-    const db = new InMemoryD1();
+    setClock("2026-07-09T18:00:00.000Z");
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { ...OWNER_SESSION };
-    const sequenceBefore = db.nextSequence;
+    openSession(db, "OWNER");
+    const sequenceBefore = nextSequence(db, "01");
 
     const response = await postQuickDte(
       db,
@@ -283,50 +288,51 @@ describe("advanced CDE generation", () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "missing_payment_reference" });
-    expect(db.documents).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(queued).toEqual([]);
-    expect(db.nextSequence).toBe(sequenceBefore);
+    expect(nextSequence(db, "01")).toBe(sequenceBefore);
   });
 
   it("refuses a second live CDE for the same payment reference", async () => {
-    const db = new InMemoryD1();
+    setClock("2026-07-09T18:00:00.000Z");
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { ...OWNER_SESSION };
+    openSession(db, "OWNER");
 
     const first = await postQuickDte(db, referencedQuickBody(), "production", queued);
     expect(first.status).toBe(202);
-    const sequenceAfterFirst = db.nextSequence;
+    const sequenceAfterFirst = nextSequence(db, "01");
 
     const second = await postQuickDte(db, referencedQuickBody({ amount: "2000.00" }), "production", queued);
 
     expect(second.status).toBe(409);
     await expect(second.json()).resolves.toMatchObject({
       error: "duplicate_payment_reference",
-      numeroControl: db.documents[0].numero_control
+      numeroControl: storedRows<DteDocumentRecord>(db, "dte_documents")[0].numero_control
     });
-    expect(db.documents).toHaveLength(1);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(1);
     expect(queued).toHaveLength(1);
-    expect(db.nextSequence).toBe(sequenceAfterFirst);
+    expect(nextSequence(db, "01")).toBe(sequenceAfterFirst);
   });
 
   it("re-issues a payment reference whose earlier CDE MH rejected", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { ...OWNER_SESSION };
+    openSession(db, "OWNER");
 
     expect((await postQuickDte(db, referencedQuickBody(), "production", queued)).status).toBe(202);
-    db.documents[0].status = "REJECTED";
+    updateRow(db, "dte_documents", storedRows(db, "dte_documents")[0].id, { status: "REJECTED" });
 
     const retry = await postQuickDte(db, referencedQuickBody(), "production", queued);
 
     expect(retry.status).toBe(202);
-    expect(db.documents).toHaveLength(2);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(2);
   });
 
   it("rejects an incomplete payment reference even where it is optional", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { ...OPERATOR_SESSION };
+    openSession(db, "OPERATOR");
 
     const response = await postQuickDte(
       db,
@@ -337,13 +343,13 @@ describe("advanced CDE generation", () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "incomplete_payment_reference" });
-    expect(db.documents).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(queued).toEqual([]);
   });
 
   it("locks emission settings to the deployment's allowed ambiente", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+    const db = migratedDatabase();
+    openSession(db, "OWNER");
     const request = (method: "GET" | "PUT", environment?: "00" | "01") =>
       new Request("https://example.org/api/settings/emission-environment", {
         method,
@@ -351,9 +357,9 @@ describe("advanced CDE generation", () => {
         body: environment ? JSON.stringify({ environment }) : undefined
       });
 
-    const state = await worker.fetch(request("GET"), env(db, { APP_ENV: "staging" }));
-    const stagingRejected = await worker.fetch(request("PUT", "01"), env(db, { APP_ENV: "staging" }));
-    const productionRejected = await worker.fetch(request("PUT", "00"), env(db, { APP_ENV: "production" }));
+    const state = await worker.fetch(request("GET"), env(sqliteD1(db), { APP_ENV: "staging" }));
+    const stagingRejected = await worker.fetch(request("PUT", "01"), env(sqliteD1(db), { APP_ENV: "staging" }));
+    const productionRejected = await worker.fetch(request("PUT", "00"), env(sqliteD1(db), { APP_ENV: "production" }));
 
     expect(state.status).toBe(200);
     await expect(state.json()).resolves.toEqual({
@@ -367,14 +373,14 @@ describe("advanced CDE generation", () => {
     });
     expect(stagingRejected.status).toBe(409);
     expect(productionRejected.status).toBe(409);
-    expect(db.settings.find((row) => row.key === "emission_environment")).toBeUndefined();
-    expect(db.audits.find((row) => row.action === "EMISSION_ENVIRONMENT_UPDATED")).toBeUndefined();
+    expect(storedRows(db, "app_settings").find((row) => row.key === "emission_environment")).toBeUndefined();
+    expect(storedRows(db, "audit_logs").find((row) => row.action === "EMISSION_ENVIRONMENT_UPDATED")).toBeUndefined();
   });
 
   it("creates a staging quick DTE in 00 despite a stale incompatible setting", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+    openSession(db, "OWNER");
 
     const settingsResponse = await worker.fetch(
       new Request("https://example.org/api/settings/emission-environment", {
@@ -385,11 +391,11 @@ describe("advanced CDE generation", () => {
         },
         body: JSON.stringify({ environment: "01" })
       }),
-      env(db, { APP_ENV: "staging" })
+      env(sqliteD1(db), { APP_ENV: "staging" })
     );
 
     expect(settingsResponse.status).toBe(409);
-    db.settings.push({ key: "emission_environment", value: "01", updated_by: "legacy", updated_at: "2026-07-01T00:00:00.000Z" });
+    insertRow(db, "app_settings", { key: "emission_environment", value: "01", updated_by: "legacy", updated_at: "2026-07-01T00:00:00.000Z" });
 
     const response = await worker.fetch(
       new Request("https://example.org/api/test/dte", {
@@ -406,7 +412,7 @@ describe("advanced CDE generation", () => {
           donorPhone: "70000005"
         })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "staging",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -415,30 +421,30 @@ describe("advanced CDE generation", () => {
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ ok: true, queued: true });
-    expect(db.wompiEvents).toHaveLength(0);
-    expect(db.documents).toHaveLength(1);
-    const generated = JSON.parse(db.documents[0].plain_json);
+    expect(storedRows(db, "wompi_events")).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(1);
+    const generated = JSON.parse(storedRows<DteDocumentRecord>(db, "dte_documents")[0].plain_json);
     expect(generated.identificacion).toMatchObject({ ambiente: "00", tipoDte: "15" });
     expect(generated.receptor.nombre).toBe("Example Person");
     expect(generated.otrosDocumentos[0]).toMatchObject({
       descDocumento: "Generación directa",
       detalleDocumento: "Donación offline"
     });
-    expect(db.documents[0]).toMatchObject({
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")[0]).toMatchObject({
       wompi_event_id: null,
       donor_email: "donor@example.org",
       donor_name: "Example Person",
       amount_cents: 100,
       status: "PENDING"
     });
-    expect(queued).toEqual([{ advancedDocumentId: db.documents[0].id }]);
+    expect(queued).toEqual([{ advancedDocumentId: storedRows<DteDocumentRecord>(db, "dte_documents")[0].id }]);
   });
 
   it("records smoke provenance only for a valid staging admin run ID", async () => {
     const runId = "44444444-4444-4444-8444-444444444444";
     const create = async (appEnv: string, smokeRunId: string) => {
-      const db = new InMemoryD1();
-      db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
+      const db = migratedDatabase();
+      openSession(db, "OPERATOR");
       const response = await worker.fetch(
         new Request("https://example.org/api/test/dte", {
           method: "POST",
@@ -455,7 +461,7 @@ describe("advanced CDE generation", () => {
             smokeRunId
           })
         }),
-        env(db, {
+        env(sqliteD1(db), {
           APP_ENV: appEnv,
           EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig())
         })
@@ -465,10 +471,10 @@ describe("advanced CDE generation", () => {
 
     const staging = await create("staging", runId);
     expect(staging.response.status).toBe(202);
-    expect(staging.db.audits).toContainEqual(expect.objectContaining({
+    expect(storedRows(staging.db, "audit_logs")).toContainEqual(expect.objectContaining({
       action: "STAGING_SMOKE_RUN",
       entity_type: "dte_document",
-      entity_id: staging.db.documents[0].id,
+      entity_id: storedRows<DteDocumentRecord>(staging.db, "dte_documents")[0].id,
       metadata_json: JSON.stringify({
         runId,
         path: "admin",
@@ -478,17 +484,17 @@ describe("advanced CDE generation", () => {
 
     const invalid = await create("staging", "not-a-uuid");
     expect(invalid.response.status).toBe(202);
-    expect(invalid.db.audits.some((audit) => audit.action === "STAGING_SMOKE_RUN")).toBe(false);
+    expect(storedRows(invalid.db, "audit_logs").some((audit) => audit.action === "STAGING_SMOKE_RUN")).toBe(false);
 
     const local = await create("local", runId);
     expect(local.response.status).toBe(202);
-    expect(local.db.audits.some((audit) => audit.action === "STAGING_SMOKE_RUN")).toBe(false);
+    expect(storedRows(local.db, "audit_logs").some((audit) => audit.action === "STAGING_SMOKE_RUN")).toBe(false);
   });
 
   it("accepts a quick DTE donor document type outside DUI and NIT", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
+    openSession(db, "OPERATOR");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/test/dte", {
@@ -505,7 +511,7 @@ describe("advanced CDE generation", () => {
           donorEmail: "offline@example.org"
         })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "staging",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -513,21 +519,21 @@ describe("advanced CDE generation", () => {
     );
 
     expect(response.status).toBe(202);
-    expect(db.wompiEvents).toHaveLength(0);
-    expect(db.documents).toHaveLength(1);
-    const generated = JSON.parse(db.documents[0].plain_json);
+    expect(storedRows(db, "wompi_events")).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(1);
+    const generated = JSON.parse(storedRows<DteDocumentRecord>(db, "dte_documents")[0].plain_json);
     expect(generated.receptor).toMatchObject({
       tipoDocumento: "37",
       numDocumento: "RECIBO-123",
       nombre: "Donante Offline"
     });
-    expect(queued).toEqual([{ advancedDocumentId: db.documents[0].id }]);
+    expect(queued).toEqual([{ advancedDocumentId: storedRows<DteDocumentRecord>(db, "dte_documents")[0].id }]);
   });
 
   it("rejects malformed donor email on quick DTE creation", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { id: "user_operator", email: "operator@example.org", name: "Operator", role: "OPERATOR" };
+    openSession(db, "OPERATOR");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/test/dte", {
@@ -544,7 +550,7 @@ describe("advanced CDE generation", () => {
           donorEmail: "correo-invalido"
         })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "staging",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -553,13 +559,13 @@ describe("advanced CDE generation", () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_donor_email", message: "Ingrese un correo válido" });
-    expect(db.documents).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(queued).toEqual([]);
   });
 
   it("opens the advanced template with a default amount when quick amount is blank", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+    const db = migratedDatabase();
+    openSession(db, "OWNER");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/test/dte/advanced-template", {
@@ -570,7 +576,7 @@ describe("advanced CDE generation", () => {
         },
         body: JSON.stringify({ amount: "", donorName: "Example Person", donorDocumentType: "03", donorDocument: "A1234567" })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "staging",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig())
       })
@@ -583,8 +589,8 @@ describe("advanced CDE generation", () => {
   });
 
   it("opens the advanced template with empty donor fields so the wizard can collect them", async () => {
-    const db = new InMemoryD1();
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+    const db = migratedDatabase();
+    openSession(db, "OWNER");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/test/dte/advanced-template", {
@@ -595,7 +601,7 @@ describe("advanced CDE generation", () => {
         },
         body: JSON.stringify({ amount: "", donorName: "", donorDocumentType: "13", donorDocument: "", donorEmail: "", donorPhone: "" })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "staging",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig())
       })
@@ -607,9 +613,9 @@ describe("advanced CDE generation", () => {
   });
 
   it("stores a schema-valid advanced CDE draft and queues it for transmission", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+    openSession(db, "OWNER");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/test/dte/advanced", {
@@ -620,7 +626,7 @@ describe("advanced CDE generation", () => {
         },
         body: JSON.stringify({ draft: advancedCdeDraft() })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "staging",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -629,9 +635,9 @@ describe("advanced CDE generation", () => {
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ ok: true, queued: true });
-    expect(db.wompiEvents).toHaveLength(0);
-    expect(db.documents).toHaveLength(1);
-    const generated = JSON.parse(db.documents[0].plain_json);
+    expect(storedRows(db, "wompi_events")).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(1);
+    const generated = JSON.parse(storedRows<DteDocumentRecord>(db, "dte_documents")[0].plain_json);
     expect(generated.identificacion).toMatchObject({
       version: 2,
       ambiente: "00",
@@ -643,21 +649,21 @@ describe("advanced CDE generation", () => {
     expect(generated.identificacion.codigoGeneracion).toMatch(/^[A-F0-9-]{36}$/);
     expect(generated.receptor.nombre).toBe("Example Person Advanced");
     expect(generated.cuerpoDocumento[0].descripcion).toBe("Diezmo avanzado");
-    expect(db.documents[0]).toMatchObject({
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")[0]).toMatchObject({
       wompi_event_id: null,
       donor_email: "advanced@example.org",
       donor_name: "Example Person Advanced",
       amount_cents: 12345,
       status: "PENDING"
     });
-    expect(queued).toEqual([{ advancedDocumentId: db.documents[0].id }]);
-    expect(db.audits).toContainEqual(expect.objectContaining({ action: "ADVANCED_CDE_CREATED", entity_type: "dte_document" }));
+    expect(queued).toEqual([{ advancedDocumentId: storedRows<DteDocumentRecord>(db, "dte_documents")[0].id }]);
+    expect(storedRows(db, "audit_logs")).toContainEqual(expect.objectContaining({ action: "ADVANCED_CDE_CREATED", entity_type: "dte_document" }));
   });
 
   it("rejects an advanced CDE draft that does not match the CDE schema", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+    openSession(db, "OWNER");
 
     const response = await worker.fetch(
       new Request("https://example.org/api/test/dte/advanced", {
@@ -668,7 +674,7 @@ describe("advanced CDE generation", () => {
         },
         body: JSON.stringify({ draft: { receptor: { nombre: "Sin estructura" } } })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "staging",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -677,14 +683,14 @@ describe("advanced CDE generation", () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_advanced_cde" });
-    expect(db.documents).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(queued).toHaveLength(0);
   });
 
   it("rejects final generation of a template draft whose receptor was left empty", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+    openSession(db, "OWNER");
     const baseEnv = {
       APP_ENV: "staging",
       EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
@@ -700,7 +706,7 @@ describe("advanced CDE generation", () => {
         },
         body: JSON.stringify({ amount: "", donorName: "", donorDocumentType: "13", donorDocument: "", donorEmail: "", donorPhone: "" })
       }),
-      env(db, baseEnv)
+      env(sqliteD1(db), baseEnv)
     );
     expect(templateResponse.status).toBe(200);
     const { draft: emptyReceptorDraft } = (await templateResponse.json()) as { draft: Record<string, unknown> };
@@ -714,19 +720,19 @@ describe("advanced CDE generation", () => {
         },
         body: JSON.stringify({ draft: emptyReceptorDraft })
       }),
-      env(db, baseEnv)
+      env(sqliteD1(db), baseEnv)
     );
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: "invalid_advanced_cde" });
-    expect(db.documents).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(queued).toHaveLength(0);
   });
 
   it("rejects an advanced CDE draft with an invalid DUI check digit", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
-    db.sessionUser = { id: "user_owner", email: "owner@example.org", name: "Owner", role: "OWNER" };
+    openSession(db, "OWNER");
     const draft = advancedCdeDraft();
     (draft.receptor as Record<string, unknown>).tipoDocumento = "13";
     (draft.receptor as Record<string, unknown>).numDocumento = "00000000-9";
@@ -740,7 +746,7 @@ describe("advanced CDE generation", () => {
         },
         body: JSON.stringify({ draft })
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "staging",
         EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -752,7 +758,7 @@ describe("advanced CDE generation", () => {
       error: "invalid_advanced_cde",
       message: expect.stringContaining("DUI")
     });
-    expect(db.documents).toHaveLength(0);
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
     expect(queued).toHaveLength(0);
   });
 });
@@ -791,7 +797,7 @@ describe("Wompi webhook integration", () => {
       strictBodyEdges.map((edge) => ({ replayKind, ...edge }))
     )
   )("rejects a $replayKind replay with $name", async ({ replayKind, marker, mutateIncoming }) => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedCollisionIntent(db);
     const alternate = replayKind === "alternate-ID";
     const storedPayload = collisionWebhook({
@@ -809,7 +815,7 @@ describe("Wompi webhook integration", () => {
       "wompi_lossless_canonical",
       JSON.stringify(storedRaw)
     );
-    const canonicalBefore = structuredClone(db.wompiEvents);
+    const canonicalBefore = structuredClone(storedRows(db, "wompi_events"));
     const send = vi.fn();
 
     const response = await postRawSignedWompi(db, JSON.stringify(incomingRaw), send);
@@ -818,9 +824,9 @@ describe("Wompi webhook integration", () => {
     expect(response.status).toBe(409);
     expect(responseBody).toEqual({ error: "wompi_event_conflict" });
     expect(send).not.toHaveBeenCalled();
-    expect(db.donationIntents[0].paid_at).toBeNull();
-    expect(db.wompiEvents).toEqual(canonicalBefore);
-    const audit = db.audits.find((row) => row.action === "WOMPI_EVENT_CONFLICT");
+    expect(storedRows(db, "donation_intents")[0].paid_at).toBeNull();
+    expect(storedRows(db, "wompi_events")).toEqual(canonicalBefore);
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_EVENT_CONFLICT");
     expect(audit).toMatchObject({
       entity_type: "wompi_event",
       entity_id: "wompi_lossless_canonical",
@@ -874,7 +880,7 @@ describe("Wompi webhook integration", () => {
     mutateStored,
     mutateIncoming
   }) => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedCollisionIntent(db);
     const alternate = replayKind === "alternate-ID";
     const storedPayload = collisionWebhook({
@@ -906,11 +912,11 @@ describe("Wompi webhook integration", () => {
       queued: true
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(db.donationIntents[0].paid_at).not.toBeNull();
-    expect(db.wompiEvents).toHaveLength(1);
-    expect(db.wompiEvents[0].raw_body).toBe(canonicalRawBody);
-    expect(db.audits.find((row) => row.action === "WOMPI_EVENT_CONFLICT")).toBeUndefined();
-    expect(db.audits.find((row) => row.action === "WOMPI_DUPLICATE")?.entity_id)
+    expect(storedRows(db, "donation_intents")[0].paid_at).not.toBeNull();
+    expect(storedRows(db, "wompi_events")).toHaveLength(1);
+    expect(storedRows(db, "wompi_events")[0].raw_body).toBe(canonicalRawBody);
+    expect(storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_EVENT_CONFLICT")).toBeUndefined();
+    expect(storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_DUPLICATE")?.entity_id)
       .toBe("wompi_benign_canonical");
   });
 
@@ -960,10 +966,10 @@ describe("Wompi webhook integration", () => {
     incoming,
     fields
   }) => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedCollisionIntent(db);
     seedCanonicalWompiEvent(db, stored);
-    const canonicalBefore = structuredClone(db.wompiEvents);
+    const canonicalBefore = structuredClone(storedRows(db, "wompi_events"));
     const send = vi.fn();
 
     const response = await postSignedWompi(db, incoming, send);
@@ -972,9 +978,9 @@ describe("Wompi webhook integration", () => {
     expect(response.status).toBe(409);
     expect(responseBody).toEqual({ error: "wompi_event_conflict" });
     expect(send).not.toHaveBeenCalled();
-    expect(db.donationIntents[0].paid_at).toBeNull();
-    expect(db.wompiEvents).toEqual(canonicalBefore);
-    const audit = db.audits.find((row) => row.action === "WOMPI_EVENT_CONFLICT");
+    expect(storedRows(db, "donation_intents")[0].paid_at).toBeNull();
+    expect(storedRows(db, "wompi_events")).toEqual(canonicalBefore);
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_EVENT_CONFLICT");
     expect(audit).toMatchObject({
       entity_type: "wompi_event",
       entity_id: "wompi_collision_canonical",
@@ -990,7 +996,7 @@ describe("Wompi webhook integration", () => {
   });
 
   it("rejects when transaction and payment-link lookups identify different canonical rows", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedCollisionIntent(db);
     seedCanonicalWompiEvent(
       db,
@@ -1002,7 +1008,7 @@ describe("Wompi webhook integration", () => {
       collisionWebhook({ IdTransaccion: "other-transaction" }),
       "wompi_by_payment_link"
     );
-    const canonicalBefore = structuredClone(db.wompiEvents);
+    const canonicalBefore = structuredClone(storedRows(db, "wompi_events"));
     const send = vi.fn();
 
     const response = await postSignedWompi(db, collisionWebhook(), send);
@@ -1010,9 +1016,9 @@ describe("Wompi webhook integration", () => {
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ error: "wompi_event_conflict" });
     expect(send).not.toHaveBeenCalled();
-    expect(db.donationIntents[0].paid_at).toBeNull();
-    expect(db.wompiEvents).toEqual(canonicalBefore);
-    const audit = db.audits.find((row) => row.action === "WOMPI_EVENT_CONFLICT");
+    expect(storedRows(db, "donation_intents")[0].paid_at).toBeNull();
+    expect(storedRows(db, "wompi_events")).toEqual(canonicalBefore);
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_EVENT_CONFLICT");
     expect(audit).toMatchObject({
       entity_type: "wompi_event",
       entity_id: "wompi_by_transaction",
@@ -1025,33 +1031,34 @@ describe("Wompi webhook integration", () => {
   });
 
   it("re-reads and compares a conflicting event inserted during the uniqueness race", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
+    const d1 = new SqliteD1(db);
     seedCollisionIntent(db);
     const stored = collisionWebhook({
       Cliente: { Direccion: "canonical-race-address" }
     });
-    db.beforeWompiEventInsert = () => {
+    d1.pauseBefore("INTO wompi_events", () => {
       seedCanonicalWompiEvent(db, stored, "wompi_concurrent_winner");
-    };
+    });
     const send = vi.fn();
 
-    const response = await postSignedWompi(db, collisionWebhook(), send);
+    const response = await postSignedWompi(db, collisionWebhook(), send, d1.database);
 
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ error: "wompi_event_conflict" });
     expect(send).not.toHaveBeenCalled();
-    expect(db.donationIntents[0].paid_at).toBeNull();
-    expect(db.wompiEvents).toHaveLength(1);
-    expect(db.wompiEvents[0].raw_body).toBe(JSON.stringify(stored));
-    expect(db.audits.find((row) => row.action === "WOMPI_EVENT_CONFLICT")).toBeDefined();
+    expect(storedRows(db, "donation_intents")[0].paid_at).toBeNull();
+    expect(storedRows(db, "wompi_events")).toHaveLength(1);
+    expect(storedRows(db, "wompi_events")[0].raw_body).toBe(JSON.stringify(stored));
+    expect(storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_EVENT_CONFLICT")).toBeDefined();
   });
 
   it("rejects an alternate transaction identifier when any other normalized body value changes", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedCollisionIntent(db);
     const stored = collisionWebhook({ IdTransaccion: "payment-link-display-id" });
     seedCanonicalWompiEvent(db, stored);
-    const canonicalBefore = structuredClone(db.wompiEvents);
+    const canonicalBefore = structuredClone(storedRows(db, "wompi_events"));
     const send = vi.fn();
 
     const response = await postSignedWompi(
@@ -1066,9 +1073,9 @@ describe("Wompi webhook integration", () => {
     expect(response.status).toBe(409);
     await expect(response.json()).resolves.toEqual({ error: "wompi_event_conflict" });
     expect(send).not.toHaveBeenCalled();
-    expect(db.donationIntents[0].paid_at).toBeNull();
-    expect(db.wompiEvents).toEqual(canonicalBefore);
-    const audit = db.audits.find((row) => row.action === "WOMPI_EVENT_CONFLICT");
+    expect(storedRows(db, "donation_intents")[0].paid_at).toBeNull();
+    expect(storedRows(db, "wompi_events")).toEqual(canonicalBefore);
+    const audit = storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_EVENT_CONFLICT");
     expect(JSON.parse(String(audit!.metadata_json))).toEqual({
       reason: "canonical_mismatch",
       fields: ["normalized_body"]
@@ -1077,7 +1084,7 @@ describe("Wompi webhook integration", () => {
   });
 
   it("accepts a signed official Wompi webhook and queues approved payments", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
     const secret = "wompi-secret";
     const rawBody = JSON.stringify({
@@ -1110,7 +1117,7 @@ describe("Wompi webhook integration", () => {
         },
         body: rawBody
       }),
-      env(db, {
+      env(sqliteD1(db), {
         WOMPI_API_SECRET: secret,
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
       })
@@ -1118,8 +1125,8 @@ describe("Wompi webhook integration", () => {
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ ok: true, inserted: true, queued: true });
-    expect(db.wompiEvents).toHaveLength(1);
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRows(db, "wompi_events")).toHaveLength(1);
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({
       transaction_id: "wompi_doc_tx_1",
       environment: "00",
       result: "ExitosaAprobada",
@@ -1128,13 +1135,13 @@ describe("Wompi webhook integration", () => {
       donor_name: "Example Person"
     });
     expect(queued).toEqual([{
-      wompiEventId: db.wompiEvents[0].id,
+      wompiEventId: storedRows(db, "wompi_events")[0].id,
       issuanceAttemptId: expect.any(String)
     }]);
   });
 
   it("accepts an exact replay whose JSON aliases and member order normalize identically", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     seedCollisionIntent(db);
     const send = vi.fn();
     const canonicalPayload = collisionWebhook();
@@ -1181,23 +1188,23 @@ describe("Wompi webhook integration", () => {
       queued: false
     });
     expect(send).toHaveBeenCalledTimes(1);
-    expect(db.donationIntents[0].paid_at).not.toBeNull();
-    expect(db.wompiEvents).toHaveLength(1);
-    expect(db.wompiEvents[0].raw_body).toBe(canonicalRawBody);
-    expect(db.audits.find((row) => row.action === "WOMPI_DUPLICATE")?.summary)
+    expect(storedRows(db, "donation_intents")[0].paid_at).not.toBeNull();
+    expect(storedRows(db, "wompi_events")).toHaveLength(1);
+    expect(storedRows(db, "wompi_events")[0].raw_body).toBe(canonicalRawBody);
+    expect(storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_DUPLICATE")?.summary)
       .toBe("collision-transaction ExitosaAprobada");
   });
 
   it("deduplicates one approved payment link even when Wompi uses a different transaction id later", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push({
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_link_dedupe",
       status: "LINK_CREATED",
       amount_cents: 2500,
       donor_document: "10000001-9",
       wompi_id_enlace: 555,
       paid_at: null
-    });
+    }));
     const queued: unknown[] = [];
     const secret = "wompi-secret";
     const payload = (transactionId: string) => JSON.stringify({
@@ -1229,7 +1236,7 @@ describe("Wompi webhook integration", () => {
           },
           body: rawBody
         }),
-        env(db, {
+        env(sqliteD1(db), {
           APP_ENV: "staging",
           WOMPI_API_SECRET: secret,
           ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -1244,20 +1251,20 @@ describe("Wompi webhook integration", () => {
     await expect(reconciledShape.json()).resolves.toMatchObject({ inserted: true, queued: true });
     expect(delayedWebhookShape.status).toBe(200);
     await expect(delayedWebhookShape.json()).resolves.toMatchObject({ inserted: false, queued: false });
-    expect(db.wompiEvents).toHaveLength(1);
-    expect(db.wompiEvents[0]).toMatchObject({
+    expect(storedRows(db, "wompi_events")).toHaveLength(1);
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({
       transaction_id: "display-id-from-payment-link-api",
       payment_link_id: 555
     });
     expect(queued).toHaveLength(1);
-    const duplicate = db.audits.find((row) => row.action === "WOMPI_DUPLICATE");
+    const duplicate = storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_DUPLICATE");
     expect(duplicate?.summary).toBe("display-id-from-payment-link-api ExitosaAprobada");
   });
 
   it("stores but quarantines a signed webhook whose ambiente is incompatible with the deployment", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     // Owner has the app set to PRODUCTION emission, but a TEST-mode payment arrives.
-    db.settings.push({ key: "emission_environment", value: "01" });
+    insertRow(db, "app_settings", { key: "emission_environment", value: "01" });
     const queued: unknown[] = [];
     const secret = "wompi-secret";
     const rawBody = JSON.stringify({
@@ -1275,7 +1282,7 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, {
+      env(sqliteD1(db), {
         APP_ENV: "production",
         WOMPI_API_SECRET: secret,
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
@@ -1284,17 +1291,17 @@ describe("Wompi webhook integration", () => {
 
     expect(response.status).toBe(202);
     await expect(response.clone().json()).resolves.toMatchObject({ queued: false });
-    expect(db.wompiEvents[0]).toMatchObject({ transaction_id: "wompi_env_tx_mismatch", environment: "00" });
-    const mismatch = db.audits.find((row) => row.action === "WOMPI_ENVIRONMENT_MISMATCH");
-    expect(mismatch).toMatchObject({ entity_type: "wompi_event", entity_id: db.wompiEvents[0].id });
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({ transaction_id: "wompi_env_tx_mismatch", environment: "00" });
+    const mismatch = storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_ENVIRONMENT_MISMATCH");
+    expect(mismatch).toMatchObject({ entity_type: "wompi_event", entity_id: storedRows(db, "wompi_events")[0].id });
     const metadata = JSON.parse(String(mismatch!.metadata_json)) as { payloadEnvironment: string; activeEnvironment: string };
     expect(metadata).toMatchObject({ payloadEnvironment: "00", activeEnvironment: "01" });
     expect(queued).toEqual([]);
   });
 
   it("rejects a manually injected incompatible Wompi queue event before any issuance side effect", async () => {
-    const db = new InMemoryD1();
-    db.wompiEvents.push({
+    const db = migratedDatabase();
+    insertRow(db, "wompi_events", {
       id: "wompi_injected_prod",
       transaction_id: "wompi_injected_prod_tx",
       environment: "01",
@@ -1316,19 +1323,19 @@ describe("Wompi webhook integration", () => {
       created_document_id: null
     });
 
-    const error = await new IssuancePipeline(env(db, { APP_ENV: "staging" }))
+    const error = await new IssuancePipeline(env(sqliteD1(db), { APP_ENV: "staging" }))
       .processWompiEvent("wompi_injected_prod")
       .catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(EnvironmentNotAllowedError);
-    expect(db.documents).toHaveLength(0);
-    expect(db.nextSequence).toBe(1);
-    expect(db.wompiEvents[0].processed_at).toBeNull();
+    expect(storedRows<DteDocumentRecord>(db, "dte_documents")).toHaveLength(0);
+    expect(nextSequence(db, "01")).toBe(1);
+    expect(storedRows(db, "wompi_events")[0].processed_at).toBeNull();
   });
 
   it("does not audit a mismatch when the signed payload agrees with the active emission setting", async () => {
-    const db = new InMemoryD1();
-    db.settings.push({ key: "emission_environment", value: "00" });
+    const db = migratedDatabase();
+    insertRow(db, "app_settings", { key: "emission_environment", value: "00" });
     const secret = "wompi-secret";
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
@@ -1345,17 +1352,17 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
 
     expect(response.status).toBe(202);
-    expect(db.wompiEvents[0]).toMatchObject({ environment: "00" });
-    expect(db.audits.find((row) => row.action === "WOMPI_ENVIRONMENT_MISMATCH")).toBeUndefined();
+    expect(storedRows(db, "wompi_events")[0]).toMatchObject({ environment: "00" });
+    expect(storedRows(db, "audit_logs").find((row) => row.action === "WOMPI_ENVIRONMENT_MISMATCH")).toBeUndefined();
   });
 
   it("normalizes the stored raw Wompi body before generating the queued CDE", async () => {
-    const db = new InMemoryD1();
-    db.donationIntents.push({ ...makeIntent({ id: "di_pipeline_1", amount_cents: 2500, wompi_id_enlace: 555002 }) });
+    const db = migratedDatabase();
+    insertRow(db, "donation_intents", makeIntent({ id: "di_pipeline_1", amount_cents: 2500, wompi_id_enlace: 555002 }));
     const secret = "wompi-secret";
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
@@ -1386,12 +1393,12 @@ describe("Wompi webhook integration", () => {
         },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
     const body = await response.json() as { wompiEventId: string };
     const certificateXml = await generatedCertificateXml("cert-password");
 
-    const record = await new IssuancePipeline(env(db, {
+    const record = await new IssuancePipeline(env(sqliteD1(db), {
       EMISOR_CONFIG_JSON: JSON.stringify({ ...emisorConfig(), defaultDonationType: 1 }),
       MH_CERT_XML: certificateXml,
       MH_CERT_PASSWORD: "cert-password"
@@ -1412,7 +1419,7 @@ describe("Wompi webhook integration", () => {
   });
 
   it("returns a clear 400 for signed webhook payloads Wompi cannot map to a transaction", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
     const secret = "wompi-secret";
     const rawBody = JSON.stringify({
@@ -1430,7 +1437,7 @@ describe("Wompi webhook integration", () => {
         },
         body: rawBody
       }),
-      env(db, {
+      env(sqliteD1(db), {
         WOMPI_API_SECRET: secret,
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
       })
@@ -1441,14 +1448,14 @@ describe("Wompi webhook integration", () => {
       error: "invalid_wompi_payload",
       message: expect.stringContaining("IdTransaccion")
     });
-    expect(db.wompiEvents).toHaveLength(0);
+    expect(storedRows(db, "wompi_events")).toHaveLength(0);
     expect(queued).toHaveLength(0);
   });
 
   it("does not mark paid_at from an IdExterno-only app identifier", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const secret = "wompi-secret";
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_paidmark",
       status: "LINK_CREATED",
       amount_cents: 2500,
@@ -1456,7 +1463,7 @@ describe("Wompi webhook integration", () => {
       expires_at: "2026-07-04T13:00:00.000Z",
       created_at: "2026-07-04T12:00:00.000Z",
       paid_at: null
-    });
+    }));
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
       FechaTransaccion: "2026-06-27T10:00:00-06:00",
@@ -1473,18 +1480,18 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
 
     expect(response.status).toBe(202);
-    expect(db.donationIntents.find((row) => row.id === "di_paidmark")?.paid_at ?? null).toBeNull();
-    expect(db.donationIntents.find((row) => row.id === "di_paidmark")?.status).toBe("LINK_CREATED");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_paidmark")?.paid_at ?? null).toBeNull();
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_paidmark")?.status).toBe("LINK_CREATED");
   });
 
   it("marks paid_at only from an exact canonical commerce id and numeric link id", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const secret = "wompi-secret";
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_enlacepaid",
       status: "LINK_CREATED",
       amount_cents: 2500,
@@ -1493,7 +1500,7 @@ describe("Wompi webhook integration", () => {
       expires_at: "2026-07-04T13:00:00.000Z",
       created_at: "2026-07-04T12:00:00.000Z",
       paid_at: null
-    });
+    }));
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
       FechaTransaccion: "2026-06-27T10:00:00-06:00",
@@ -1510,17 +1517,17 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
 
     expect(response.status).toBe(202);
-    expect(db.donationIntents.find((row) => row.id === "di_enlacepaid")?.paid_at).toBeTruthy();
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_enlacepaid")?.paid_at).toBeTruthy();
   });
 
   it("does not mark paid_at when the canonical commerce id lacks the numeric link id", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const secret = "wompi-secret";
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_missing_link",
       status: "LINK_CREATED",
       amount_cents: 2500,
@@ -1529,7 +1536,7 @@ describe("Wompi webhook integration", () => {
       expires_at: "2026-07-04T13:00:00.000Z",
       created_at: "2026-07-04T12:00:00.000Z",
       paid_at: null
-    });
+    }));
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
       FechaTransaccion: "2026-06-27T10:00:00-06:00",
@@ -1546,16 +1553,16 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
 
-    expect(db.donationIntents[0].paid_at ?? null).toBeNull();
+    expect(storedRows(db, "donation_intents")[0].paid_at ?? null).toBeNull();
   });
 
   it("does not change paid_at on a replayed webhook for an already-paid intent", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const secret = "wompi-secret";
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_replay",
       status: "LINK_CREATED",
       amount_cents: 2500,
@@ -1564,7 +1571,7 @@ describe("Wompi webhook integration", () => {
       expires_at: "2026-07-04T13:00:00.000Z",
       created_at: "2026-07-04T12:00:00.000Z",
       paid_at: "2026-07-04T12:30:00.000Z"
-    });
+    }));
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
       FechaTransaccion: "2026-06-27T10:00:00-06:00",
@@ -1582,11 +1589,11 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
 
     // markIntentPaid is idempotent (WHERE paid_at IS NULL): the first stamp stands.
-    expect(db.donationIntents.find((row) => row.id === "di_replay")?.paid_at).toBe("2026-07-04T12:30:00.000Z");
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_replay")?.paid_at).toBe("2026-07-04T12:30:00.000Z");
   });
 
   // /donar no longer asks for phone or address (Wompi's sheet forces both), so the
@@ -1594,9 +1601,9 @@ describe("Wompi webhook integration", () => {
   // contacts/CRM export whole — it reads donation_intents.donor_phone and
   // .direccion_complemento directly.
   it("backfills donor phone and address from the webhook onto the paid intent", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const secret = "wompi-secret";
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_backfill",
       status: "LINK_CREATED",
       amount_cents: 2500,
@@ -1606,7 +1613,7 @@ describe("Wompi webhook integration", () => {
       wompi_id_enlace: 987654,
       expires_at: "2026-07-04T13:00:00.000Z",
       created_at: "2026-07-04T12:00:00.000Z"
-    });
+    }));
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
       FechaTransaccion: "2026-06-27T10:00:00-06:00",
@@ -1625,19 +1632,19 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
 
-    expect(db.donationIntents.find((row) => row.id === "di_backfill")).toMatchObject({
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_backfill")).toMatchObject({
       donor_phone: "70009999",
       direccion_complemento: "Av. Wompi 456, San Salvador"
     });
   });
 
   it("never overwrites a donor-supplied phone or address on backfill", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const secret = "wompi-secret";
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_keep",
       status: "LINK_CREATED",
       amount_cents: 2500,
@@ -1647,7 +1654,7 @@ describe("Wompi webhook integration", () => {
       wompi_id_enlace: 987654,
       expires_at: "2026-07-04T13:00:00.000Z",
       created_at: "2026-07-04T12:00:00.000Z"
-    });
+    }));
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
       FechaTransaccion: "2026-06-27T10:00:00-06:00",
@@ -1666,17 +1673,17 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
 
-    expect(db.donationIntents.find((row) => row.id === "di_keep")).toMatchObject({
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_keep")).toMatchObject({
       donor_phone: "22221111",
       direccion_complemento: "Calle Donante 123"
     });
   });
 
   it("leaves non-intent (legacy static-link) webhooks unaffected — no intent, no error", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
     const secret = "wompi-secret";
     const rawBody = JSON.stringify({
@@ -1695,7 +1702,7 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, {
+      env(sqliteD1(db), {
         WOMPI_API_SECRET: secret,
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
       })
@@ -1704,11 +1711,11 @@ describe("Wompi webhook integration", () => {
     // Still processed and queued; nothing to mark paid, no crash.
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ inserted: true, queued: true });
-    expect(db.donationIntents).toHaveLength(0);
+    expect(storedRows(db, "donation_intents")).toHaveLength(0);
   });
 
   it("never lets a paid-marker failure (unknown di_ intent) break webhook processing", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const queued: unknown[] = [];
     const secret = "wompi-secret";
     // A di_ id that has no matching intent row — the marker must no-op, not 500.
@@ -1728,7 +1735,7 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, {
+      env(sqliteD1(db), {
         WOMPI_API_SECRET: secret,
         ISSUANCE_QUEUE: { send: async (message: unknown) => queued.push(message) } as unknown as Queue
       })
@@ -1736,13 +1743,13 @@ describe("Wompi webhook integration", () => {
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ inserted: true });
-    expect(db.wompiEvents).toHaveLength(1);
+    expect(storedRows(db, "wompi_events")).toHaveLength(1);
   });
 
   it("does not mark paid_at for a declined di_ webhook", async () => {
-    const db = new InMemoryD1();
+    const db = migratedDatabase();
     const secret = "wompi-secret";
-    db.donationIntents.push({
+    insertRow(db, "donation_intents", makeIntent({
       id: "di_declined",
       status: "LINK_CREATED",
       amount_cents: 2500,
@@ -1750,7 +1757,7 @@ describe("Wompi webhook integration", () => {
       expires_at: "2026-07-04T13:00:00.000Z",
       created_at: "2026-07-04T12:00:00.000Z",
       paid_at: null
-    });
+    }));
     const rawBody = JSON.stringify({
       IdCuenta: "acct_1",
       FechaTransaccion: "2026-06-27T10:00:00-06:00",
@@ -1767,9 +1774,9 @@ describe("Wompi webhook integration", () => {
         headers: { "Content-Type": "application/json", wompi_hash: await signWompiBody(rawBody, secret) },
         body: rawBody
       }),
-      env(db, { WOMPI_API_SECRET: secret })
+      env(sqliteD1(db), { WOMPI_API_SECRET: secret })
     );
 
-    expect(db.donationIntents.find((row) => row.id === "di_declined")?.paid_at ?? null).toBeNull();
+    expect(storedRows(db, "donation_intents").find((row) => row.id === "di_declined")?.paid_at ?? null).toBeNull();
   });
 });

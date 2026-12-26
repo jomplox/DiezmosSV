@@ -76,7 +76,7 @@ describe("HTML email rendering", () => {
     expect(html).toContain("Misión ExampleOrganization");
     expect(html).toContain("Gracias por su donación de $25.50.");
     expect(html).toContain("DTE-15-M001P004-000000000000009");
-    expect(html).toContain("6CAE5F7E-A590-4573-8EF2-FE48B14796C4");
+    expect(html).toContain("6CAE0000-0000-4000-8000-0000000000C4");
     expect(html).toContain("$25.50");
     expect(html).not.toContain("{{");
   });
@@ -297,6 +297,17 @@ describe("HTML email header logo", () => {
 
     expect(html).not.toContain("<img");
   });
+
+  // A historical contingency CDE is provisional here, though it is not deferred.
+  it.each([
+    ["a deferred CDE", { status: "SIGNED", transmission_deferred_at: "2026-07-01T15:00:00.000Z" }, true],
+    ["a contingency CDE", { status: "CONTINGENCY_PENDING" }, true],
+    ["a signed CDE", { status: "SIGNED" }, false],
+    ["a CDE accepted after being deferred", { status: "ACCEPTED", transmission_deferred_at: "2026-07-01T15:00:00.000Z" }, false]
+  ])("marks the e-mail of %s as provisional or not", (_case, state, provisional) => {
+    const html = dteEmailHtml(record(state), "Cuerpo", { organizationName: "Misión ExampleOrganization" });
+    expect(html.includes("COMPROBANTE TRANSITORIO")).toBe(provisional);
+  });
 });
 
 function record(overrides: Partial<DteDocumentRecord> = {}): DteDocumentRecord {
@@ -305,7 +316,7 @@ function record(overrides: Partial<DteDocumentRecord> = {}): DteDocumentRecord {
     wompi_event_id: "wompi_1",
     tipo_dte: "15",
     environment: "01",
-    codigo_generacion: "6CAE5F7E-A590-4573-8EF2-FE48B14796C4",
+    codigo_generacion: "6CAE0000-0000-4000-8000-0000000000C4",
     numero_control: "DTE-15-M001P004-000000000000009",
     status: "ACCEPTED",
     plain_json: "{}",

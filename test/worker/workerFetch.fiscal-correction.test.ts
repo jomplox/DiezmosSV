@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import wompiSample from "../../examples/wompi-webhook.sample.json";
 import {
@@ -19,21 +20,98 @@ import type {
   IssuanceMessage,
   WompiWebhook
 } from "../../src/worker/types";
-import { authedDb, env, InMemoryD1 } from "./support/inMemoryD1";
-import { makeDocument as testDocument } from "./fixtures";
+import { makeDocument as testDocument, makeIntent } from "./fixtures";
 import { emisorConfig, generatedCertificateXml } from "./support/dteFixtures";
+import { env } from "./support/env";
+import { migratedDatabase } from "./support/migratedDatabase";
+import { insertRow, storedRow, storedRows } from "./support/rows";
+import { seedAccount } from "./support/seed";
+import { SqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 import { sha256Hex } from "./support/workerFetchHelpers";
 import { wompiEventForReservation } from "./support/wompiEventFixtures";
 
 installWorkerFetchGlobals();
 
-describe("guarded fiscal correction API", () => {
-  const authorization = { Authorization: "Bearer test-token" };
+// The statements the races and faults below aim at.
+const RECORD_DISPATCH = "SET mh_dispatch_started_at = ?";
+const RENEW_SIGNING_LEASE = ({ sql }: { sql: string }) =>
+  sql.includes("SET processing_started_at = ?") && sql.includes("AND reserved_numero_control = ?");
+const RESTORE_REJECTED_DOCUMENT = ({ sql }: { sql: string }) =>
+  sql.includes("UPDATE dte_documents") && sql.includes("source_document_snapshot_json = ?");
+const RECORD_SIGNATURE = "SET signed_jws = ?";
+const FINALIZE_CORRECTION = "SET status = ?,\n              failure_code = ?";
+const CLAIM_POST_ACCEPT = "SET post_accept_finalization_claim_id = ?";
 
-  function correctionDb(role: "VIEWER" | "OPERATOR" | "ADMIN" | "OWNER" | null = "OPERATOR"): InMemoryD1 {
-    const db = new InMemoryD1();
-    return role ? authedDb(role, db) : db;
+describe("guarded fiscal correction API", () => {
+  interface CorrectionDb {
+    sqlite: DatabaseSync;
+    d1: SqliteD1;
+    /** Signs a request in as the account the database was made with. */
+    headers: Record<string, string>;
+  }
+
+  async function correctionDb(
+    role: "VIEWER" | "OPERATOR" | "ADMIN" | "OWNER" | null = "OPERATOR"
+  ): Promise<CorrectionDb> {
+    const sqlite = migratedDatabase();
+    const d1 = new SqliteD1(sqlite);
+    const headers = role
+      ? (await seedAccount(d1.database, { role, email: "staff@example.org" })).headers
+      : {};
+    return { sqlite, d1, headers };
+  }
+
+  const storedCorrection = (db: CorrectionDb, id: string) =>
+    storedRow<FiscalCorrectionRecord>(db.sqlite, "fiscal_corrections", id);
+  const storedEvent = (db: CorrectionDb, id: unknown) =>
+    storedRow(db.sqlite, "wompi_events", String(id));
+  const storedDocument = (db: CorrectionDb, id: string) =>
+    storedRow<DteDocumentRecord>(db.sqlite, "dte_documents", id);
+
+  function onlyDocument(db: CorrectionDb): DteDocumentRecord {
+    const documents = storedRows<DteDocumentRecord>(db.sqlite, "dte_documents");
+    expect(documents).toHaveLength(1);
+    return documents[0];
+  }
+
+  function onlyCorrection(db: CorrectionDb): FiscalCorrectionRecord {
+    const corrections = storedRows<FiscalCorrectionRecord>(db.sqlite, "fiscal_corrections");
+    expect(corrections).toHaveLength(1);
+    return corrections[0];
+  }
+
+  function setNextSequence(db: CorrectionDb, value: number, environment = "00"): void {
+    insertRow(db.sqlite, "document_sequences", {
+      environment,
+      control_prefix: "M001P004",
+      next_value: value
+    });
+  }
+
+  function nextSequence(db: CorrectionDb, environment = "00"): number {
+    const sequence = storedRows(db.sqlite, "document_sequences").find(
+      (row) => row.environment === environment && row.control_prefix === "M001P004"
+    );
+    return sequence?.next_value ?? 1;
+  }
+
+  /** What the event of a CDE holds: the identifiers it reserved for that document. */
+  function reservationOf(document: { codigo_generacion: string; numero_control: string }) {
+    return {
+      control_prefix: document.numero_control.split("-")[2],
+      control_sequence: Number(document.numero_control.split("-")[3]),
+      reserved_codigo_generacion: document.codigo_generacion,
+      reserved_numero_control: document.numero_control
+    };
+  }
+
+  function captureQueue(): { sent: IssuanceMessage[]; queue: Queue<IssuanceMessage> } {
+    const sent: IssuanceMessage[] = [];
+    return {
+      sent,
+      queue: { send: async (message: IssuanceMessage) => sent.push(message) } as unknown as Queue<IssuanceMessage>
+    };
   }
 
   function correctionWebhook(overrides: Record<string, unknown> = {}): WompiWebhook {
@@ -90,6 +168,7 @@ describe("guarded fiscal correction API", () => {
   }
 
   function correctionRequest(
+    db: CorrectionDb,
     path: string,
     body: Record<string, unknown>,
     method = "POST"
@@ -97,7 +176,7 @@ describe("guarded fiscal correction API", () => {
     return new Request(`https://example.org${path}`, {
       method,
       headers: {
-        ...authorization,
+        ...db.headers,
         "Content-Type": "application/json"
       },
       ...(method === "GET" ? {} : { body: JSON.stringify(body) })
@@ -138,482 +217,6 @@ describe("guarded fiscal correction API", () => {
       updated_at: "2026-07-18T12:00:00.000Z",
       ...overrides
     };
-  }
-
-  function stubQueuedCorrectionLifecycle(
-    correction: FiscalCorrectionRecord,
-    event: Record<string, unknown>,
-    db: InMemoryD1
-  ): void {
-    stubCorrectionAuditReconciliation(correction, db);
-    const ownedDocument = () => {
-      const currentEvent = db.wompiEvents.find(
-        (candidate) => candidate.id === correction.wompi_event_id
-      );
-      return db.documents.find(
-        (document) =>
-          document.id === currentEvent?.created_document_id
-          && document.wompi_event_id === correction.wompi_event_id
-      );
-    };
-    vi.spyOn(Repository.prototype, "getFiscalCorrection").mockImplementation(async (id) =>
-      id === correction.id ? correction : null
-    );
-    vi.spyOn(Repository.prototype, "claimFiscalCorrectionProcessing").mockImplementation(async (input) => {
-      if (["ACCEPTED", "REJECTED", "FAILED", "REVIEW_REQUIRED"].includes(correction.status)) {
-        return "terminal";
-      }
-      if (
-        input.id !== correction.id
-        || input.processingClaimId !== correction.processing_claim_id
-        || input.issuanceAttemptId !== correction.issuance_attempt_id
-        || input.fiscalClaimId !== undefined
-        || event.issuance_attempt_id !== correction.issuance_attempt_id
-        || event.issuance_status !== "RETRY_QUEUED"
-        || correction.status !== "QUEUED"
-      ) {
-        return "busy";
-      }
-      correction.status = "PROCESSING";
-      correction.processing_started_at = new Date().toISOString();
-      return "claimed";
-    });
-    vi.spyOn(Repository.prototype, "markFiscalCorrectionMhDispatchStarted")
-      .mockImplementation(async (input) => {
-        const document = ownedDocument();
-        if (
-          !document
-          || input.correctionId !== correction.id
-          || input.processingClaimId !== correction.processing_claim_id
-          || input.documentId !== document.id
-          || input.documentClaimId !== `fiscal_correction_${correction.id}`
-          || input.signedJws !== document.signed_jws
-          || correction.status !== "PROCESSING"
-          || correction.mh_dispatch_started_at !== null
-          || document.status !== "SIGNED"
-          || document.fiscal_operation_claim_id !== input.documentClaimId
-          || document.fiscal_operation_kind !== "TRANSMISSION"
-        ) {
-          return false;
-        }
-        correction.mh_dispatch_started_at = new Date().toISOString();
-        return true;
-      });
-    vi.spyOn(Repository.prototype, "clearFiscalCorrectionMhDispatchStarted")
-      .mockImplementation(async (id, processingClaimId) => {
-        if (
-          id !== correction.id
-          || processingClaimId !== correction.processing_claim_id
-          || correction.status !== "PROCESSING"
-          || correction.mh_dispatch_started_at === null
-        ) {
-          return false;
-        }
-        correction.mh_dispatch_started_at = null;
-        return true;
-      });
-    vi.spyOn(Repository.prototype, "claimWompiFiscalCorrectionDocument")
-      .mockImplementation(async (input) => {
-        const document = ownedDocument();
-        const quarantineClaimId = `fiscal_correction_${correction.id}`;
-        if (
-          input.correctionId !== correction.id
-          || input.processingClaimId !== correction.processing_claim_id
-          || input.issuanceAttemptId !== correction.issuance_attempt_id
-          || input.documentId !== document?.id
-          || correction.status !== "PROCESSING"
-          || correction.mh_dispatch_started_at !== null
-          || event.created_document_id !== document?.id
-          || event.issuance_status !== "DOCUMENT_CREATED"
-          || event.issuance_attempt_id !== correction.issuance_attempt_id
-          || !document
-          || !["PENDING", "SIGNED", "FAILED", "CONTINGENCY_PENDING"].includes(document.status)
-          || document.transmission_claim_id !== null
-          || (
-            document.fiscal_operation_claim_id !== null
-            && (
-              document.fiscal_operation_claim_id !== quarantineClaimId
-              || document.fiscal_operation_kind !== "TRANSMISSION"
-              || document.fiscal_operation_event_id != null
-            )
-          )
-        ) {
-          return false;
-        }
-        document.fiscal_operation_claim_id = quarantineClaimId;
-        document.fiscal_operation_claimed_at = new Date().toISOString();
-        document.fiscal_operation_kind = "TRANSMISSION";
-        document.fiscal_operation_event_id = null;
-        return true;
-      });
-    vi.spyOn(Repository.prototype, "updateClaimedDocumentSigned")
-      .mockImplementation(async (id, signedJws, expectedStatus, claimId) => {
-        const document = ownedDocument();
-        if (
-          id !== document?.id
-          || expectedStatus !== document.status
-          || document.fiscal_operation_claim_id !== claimId
-          || document.fiscal_operation_kind !== "TRANSMISSION"
-          || document.fiscal_operation_event_id != null
-        ) {
-          return false;
-        }
-        document.signed_jws = signedJws;
-        document.status = "SIGNED";
-        return true;
-      });
-    vi.spyOn(Repository.prototype, "finalizeWompiFiscalCorrectionFailure")
-      .mockImplementation(async (id, processingClaimId, outcome) => {
-        if (
-          id !== correction.id
-          || processingClaimId !== correction.processing_claim_id
-          || correction.status !== "PROCESSING"
-          || correction.mh_dispatch_started_at !== null
-          || event.created_document_id != null
-          || !["RETRY_QUEUED", "PROCESSING"].includes(String(event.issuance_status))
-          || event.issuance_attempt_id !== correction.issuance_attempt_id
-        ) {
-          return false;
-        }
-        const completedAt = new Date().toISOString();
-        event.issuance_status = "FAILED";
-        event.issuance_error_code = outcome.failureCode ?? "FISCAL_CORRECTION_FAILED";
-        event.issuance_error_message = outcome.failureMessage ?? "La corrección fiscal falló.";
-        event.issuance_last_attempt_at = completedAt;
-        event.issuance_failed_at = completedAt;
-        event.processed_at = completedAt;
-        event.issuance_attempt_id = null;
-        event.issuance_claim_id = null;
-        event.issuance_claimed_at = null;
-        correction.status = "FAILED";
-        correction.failure_code = outcome.failureCode ?? null;
-        correction.failure_message = outcome.failureMessage ?? null;
-        correction.completed_at = completedAt;
-        return true;
-      });
-    vi.spyOn(Repository.prototype, "finalizeFiscalCorrection")
-      .mockImplementation(async (id, processingClaimId, outcome) => {
-        const dispatchStateMatches = outcome.status === "FAILED"
-          ? correction.mh_dispatch_started_at === null
-          : correction.mh_dispatch_started_at !== null;
-        const document = ownedDocument();
-        const evidenceMatches = outcome.status === "FAILED" || Boolean(
-          document
-          && outcome.document?.documentId === document.id
-          && outcome.document.documentClaimId === `fiscal_correction_${correction.id}`
-          && outcome.document.signedJws === document.signed_jws
-          && (
-            outcome.status === "REVIEW_REQUIRED"
-              ? document.status === "SIGNED"
-                && document.fiscal_operation_claim_id === outcome.document.documentClaimId
-                && document.fiscal_operation_kind === "TRANSMISSION"
-              : document.status === outcome.status
-                && document.fiscal_operation_claim_id === null
-                && document.fiscal_operation_kind === null
-          )
-        );
-        if (
-          id !== correction.id
-          || processingClaimId !== correction.processing_claim_id
-          || correction.status !== "PROCESSING"
-          || !dispatchStateMatches
-          || !evidenceMatches
-        ) {
-          return false;
-        }
-        correction.status = outcome.status;
-        correction.failure_code = outcome.failureCode ?? null;
-        correction.failure_message = outcome.failureMessage ?? null;
-        correction.completed_at = new Date().toISOString();
-        return true;
-      });
-  }
-
-  function stubDocumentCorrectionLifecycle(
-    correction: FiscalCorrectionRecord,
-    db: InMemoryD1
-  ): void {
-    stubCorrectionAuditReconciliation(correction, db);
-    const ownedDocument = () => db.documents.find(
-      (document) => document.id === correction.document_id
-    );
-    vi.spyOn(Repository.prototype, "getFiscalCorrection").mockImplementation(async (id) =>
-      id === correction.id ? correction : null
-    );
-    vi.spyOn(Repository.prototype, "claimFiscalCorrectionProcessing")
-      .mockImplementation(async (input) => {
-        const document = ownedDocument();
-        if (["ACCEPTED", "REJECTED", "FAILED", "REVIEW_REQUIRED"].includes(correction.status)) {
-          return "terminal";
-        }
-        if (
-          input.id !== correction.id
-          || input.processingClaimId !== correction.processing_claim_id
-          || input.issuanceAttemptId !== undefined
-          || input.fiscalClaimId !== correction.fiscal_claim_id
-          || correction.status !== "QUEUED"
-          || !document
-          || document.status !== "REJECTED"
-          || document.fiscal_operation_claim_id !== correction.fiscal_claim_id
-        ) {
-          return "busy";
-        }
-        correction.status = "PROCESSING";
-        correction.processing_started_at = new Date().toISOString();
-        return "claimed";
-      });
-    vi.spyOn(Repository.prototype, "reserveFiscalCorrectionDocumentIdentifiers")
-      .mockImplementation(async (input) => {
-        const document = ownedDocument();
-        if (
-          input.correctionId !== correction.id
-          || input.documentId !== correction.document_id
-          || input.processingClaimId !== correction.processing_claim_id
-          || input.fiscalClaimId !== correction.fiscal_claim_id
-          || correction.status !== "PROCESSING"
-          || !document
-          || !["REJECTED", "SIGNED"].includes(document.status)
-          || document.fiscal_operation_claim_id !== correction.fiscal_claim_id
-        ) {
-          return null;
-        }
-        if (
-          correction.reserved_control_sequence !== null
-          && correction.reserved_codigo_generacion
-          && correction.reserved_numero_control
-        ) {
-          correction.processing_started_at = new Date().toISOString();
-          return {
-            sequence: correction.reserved_control_sequence,
-            codigoGeneracion: correction.reserved_codigo_generacion,
-            numeroControl: correction.reserved_numero_control
-          };
-        }
-        const sequence = db.nextSequence++;
-        correction.reserved_control_prefix = input.controlPrefix;
-        correction.reserved_control_sequence = sequence;
-        correction.reserved_codigo_generacion = input.codigoGeneracion;
-        correction.reserved_numero_control =
-          `DTE-15-${input.controlPrefix}-${String(sequence).padStart(15, "0")}`;
-        correction.processing_started_at = new Date().toISOString();
-        return {
-          sequence,
-          codigoGeneracion: correction.reserved_codigo_generacion,
-          numeroControl: correction.reserved_numero_control
-        };
-      });
-    vi.spyOn(Repository.prototype, "renewFiscalCorrectionDocumentSigningLease")
-      .mockImplementation(async (input) => {
-        const document = ownedDocument();
-        if (
-          input.correctionId !== correction.id
-          || input.documentId !== correction.document_id
-          || input.processingClaimId !== correction.processing_claim_id
-          || input.fiscalClaimId !== correction.fiscal_claim_id
-          || input.codigoGeneracion !== correction.reserved_codigo_generacion
-          || input.numeroControl !== correction.reserved_numero_control
-          || correction.status !== "PROCESSING"
-          || !document
-          || document.status !== "REJECTED"
-          || document.fiscal_operation_claim_id !== correction.fiscal_claim_id
-        ) {
-          return false;
-        }
-        correction.processing_started_at = new Date().toISOString();
-        return true;
-      });
-    vi.spyOn(Repository.prototype, "prepareClaimedFiscalCorrectionDocument")
-      .mockImplementation(async (input) => {
-        const document = ownedDocument();
-        if (
-          input.correctionId !== correction.id
-          || input.documentId !== correction.document_id
-          || input.processingClaimId !== correction.processing_claim_id
-          || input.claimId !== correction.fiscal_claim_id
-          || input.codigoGeneracion !== correction.reserved_codigo_generacion
-          || input.numeroControl !== correction.reserved_numero_control
-          || correction.status !== "PROCESSING"
-          || !document
-          || document.status !== "REJECTED"
-          || document.fiscal_operation_claim_id !== correction.fiscal_claim_id
-        ) {
-          return false;
-        }
-        document.codigo_generacion = input.codigoGeneracion;
-        document.numero_control = input.numeroControl;
-        document.plain_json = JSON.stringify(input.plainJson);
-        document.signed_jws = input.signedJws;
-        document.donor_name = input.donorName;
-        document.donor_email = input.donorEmail;
-        document.status = "SIGNED";
-        document.sello_recibido = null;
-        document.mh_estado = null;
-        document.mh_observaciones_json = "[]";
-        document.accepted_at = null;
-        document.transmission_deferred_at = null;
-        document.post_accept_finalized_at = null;
-        document.updated_at = new Date().toISOString();
-        return true;
-    });
-    vi.spyOn(Repository.prototype, "markFiscalCorrectionMhDispatchStarted")
-      .mockImplementation(async (input) => {
-        const document = ownedDocument();
-        if (
-          input.correctionId !== correction.id
-          || input.processingClaimId !== correction.processing_claim_id
-          || input.documentId !== correction.document_id
-          || input.documentClaimId !== correction.fiscal_claim_id
-          || input.signedJws !== document?.signed_jws
-          || correction.status !== "PROCESSING"
-          || correction.mh_dispatch_started_at !== null
-          || !document
-          || document.status !== "SIGNED"
-          || document.fiscal_operation_claim_id !== input.documentClaimId
-          || document.fiscal_operation_kind !== "TRANSMISSION"
-        ) {
-          return false;
-        }
-        correction.mh_dispatch_started_at = new Date().toISOString();
-        return true;
-      });
-    vi.spyOn(Repository.prototype, "clearFiscalCorrectionMhDispatchStarted")
-      .mockImplementation(async (id, processingClaimId) => {
-        if (
-          id !== correction.id
-          || processingClaimId !== correction.processing_claim_id
-          || correction.status !== "PROCESSING"
-          || correction.mh_dispatch_started_at === null
-        ) {
-          return false;
-        }
-        correction.mh_dispatch_started_at = null;
-        return true;
-      });
-    vi.spyOn(
-      Repository.prototype,
-      "finalizeDirectFiscalCorrectionGenerationDisabled"
-    ).mockImplementation(async (id, processingClaimId) => {
-      const document = ownedDocument();
-      if (
-        id !== correction.id
-        || processingClaimId !== correction.processing_claim_id
-        || correction.target_kind !== "DTE_DOCUMENT"
-        || correction.wompi_event_id !== null
-        || correction.issuance_attempt_id !== null
-        || correction.status !== "PROCESSING"
-        || correction.mh_dispatch_started_at !== null
-        || !correction.fiscal_claim_id
-        || !document
-        || document.wompi_event_id !== null
-        || !["REJECTED", "SIGNED"].includes(document.status)
-        || document.fiscal_operation_claim_id !== correction.fiscal_claim_id
-        || document.fiscal_operation_kind !== "TRANSMISSION"
-        || document.fiscal_operation_event_id != null
-        || document.transmission_claim_id !== null
-        || (
-          document.status === "SIGNED"
-          && (
-            document.codigo_generacion !== correction.reserved_codigo_generacion
-            || document.numero_control !== correction.reserved_numero_control
-          )
-        )
-      ) {
-        return false;
-      }
-      let snapshot: DteDocumentRecord;
-      try {
-        snapshot = JSON.parse(
-          correction.source_document_snapshot_json ?? ""
-        ) as DteDocumentRecord;
-      } catch {
-        return false;
-      }
-      if (
-        snapshot.id !== document.id
-        || snapshot.wompi_event_id !== null
-        || snapshot.environment !== document.environment
-        || snapshot.status !== "REJECTED"
-      ) {
-        return false;
-      }
-      Object.assign(document, {
-        codigo_generacion: snapshot.codigo_generacion,
-        numero_control: snapshot.numero_control,
-        status: "REJECTED",
-        plain_json: snapshot.plain_json,
-        signed_jws: snapshot.signed_jws,
-        sello_recibido: snapshot.sello_recibido,
-        mh_estado: snapshot.mh_estado,
-        mh_observaciones_json: snapshot.mh_observaciones_json,
-        donor_email: snapshot.donor_email,
-        donor_name: snapshot.donor_name,
-        amount_cents: snapshot.amount_cents,
-        issued_at: snapshot.issued_at,
-        accepted_at: snapshot.accepted_at,
-        contingency_period_id: snapshot.contingency_period_id,
-        transmission_deferred_at: snapshot.transmission_deferred_at,
-        fiscal_operation_claim_id: null,
-        fiscal_operation_claimed_at: null,
-        fiscal_operation_kind: null,
-        fiscal_operation_event_id: null,
-        transmission_claim_id: null,
-        post_accept_finalized_at: null,
-        post_accept_finalization_claim_id: null,
-        post_accept_finalization_claimed_at: null,
-        post_accept_email_dispatch_started_at: null
-      });
-      correction.status = "FAILED";
-      correction.failure_code = "FISCAL_CORRECTION_DIRECT_GENERATION_DISABLED";
-      correction.failure_message =
-        "La corrección de CDE directos está deshabilitada en este despliegue.";
-      correction.completed_at = new Date().toISOString();
-      return true;
-    });
-    vi.spyOn(Repository.prototype, "finalizeFiscalCorrection")
-      .mockImplementation(async (id, processingClaimId, outcome) => {
-        const dispatchStateMatches = outcome.status === "FAILED"
-          ? correction.mh_dispatch_started_at === null
-          : correction.mh_dispatch_started_at !== null;
-        const document = ownedDocument();
-        const evidenceMatches = outcome.status === "FAILED" || Boolean(
-          document
-          && outcome.document?.documentId === document.id
-          && outcome.document.documentClaimId === correction.fiscal_claim_id
-          && outcome.document.signedJws === document.signed_jws
-          && (
-            outcome.status === "REVIEW_REQUIRED"
-              ? document.status === "SIGNED"
-                && document.fiscal_operation_claim_id === outcome.document.documentClaimId
-                && document.fiscal_operation_kind === "TRANSMISSION"
-              : document.status === outcome.status
-                && document.fiscal_operation_claim_id === null
-                && document.fiscal_operation_kind === null
-          )
-        );
-        if (
-          id !== correction.id
-          || processingClaimId !== correction.processing_claim_id
-          || correction.status !== "PROCESSING"
-          || !dispatchStateMatches
-          || !evidenceMatches
-        ) {
-          return false;
-        }
-        correction.status = outcome.status;
-        correction.failure_code = outcome.failureCode ?? null;
-        correction.failure_message = outcome.failureMessage ?? null;
-        correction.completed_at = new Date().toISOString();
-        if (outcome.status !== "REVIEW_REQUIRED") {
-          const document = ownedDocument();
-          if (document?.fiscal_operation_claim_id === correction.fiscal_claim_id) {
-            document.fiscal_operation_claim_id = null;
-            document.fiscal_operation_claimed_at = null;
-            document.fiscal_operation_kind = null;
-            document.fiscal_operation_event_id = null;
-          }
-        }
-        return true;
-      });
   }
 
   async function consumeCorrectionMessage(
@@ -722,55 +325,47 @@ describe("guarded fiscal correction API", () => {
     }
 
     it("re-issues a config-rejected document without requiring any data change", async () => {
-      const db = correctionDb();
-      const document = configRejectedDocument();
-      vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-      vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection").mockResolvedValue({
-        kind: "claimed",
-        correction: correctionRecord({
-          id: "fiscal_correction_reissue",
-          target_kind: "DTE_DOCUMENT",
-          wompi_event_id: null,
-          document_id: document.id,
-          issuance_attempt_id: null,
-          fiscal_claim_id: "fiscal_claim_reissue"
-        })
-      });
-      const queued: IssuanceMessage[] = [];
-      const runtime = correctionRuntime(db, {
-        send: async (message: IssuanceMessage) => { queued.push(message); }
-      } as unknown as Queue<IssuanceMessage>);
+      const db = await correctionDb();
+      const document = insertRow(db.sqlite, "dte_documents", configRejectedDocument());
+      const { sent, queue } = captureQueue();
 
       const response = await worker.fetch(
-        correctionRequest(`/api/documents/${document.id}/reissue`, {
+        correctionRequest(db, `/api/documents/${document.id}/reissue`, {
           correctionRequestId: "11111111-1111-4111-8111-111111111111"
         }),
-        runtime
+        correctionRuntime(db, queue)
       );
 
       expect(response.status).toBe(202);
       await expect(response.json()).resolves.toMatchObject({ ok: true, queued: true });
       // Goes through the SAME pipeline as a correction, so it inherits the fresh
       // codigoGeneracion/numeroControl allocation and the re-sign.
-      expect(queued).toHaveLength(1);
-      expect(queued[0]).toMatchObject({ advancedDocumentId: document.id });
-      expect(queued[0].fiscalCorrectionId).toEqual(expect.any(String));
+      const correction = onlyCorrection(db);
+      expect(correction).toMatchObject({ status: "QUEUED", document_id: document.id });
+      expect(JSON.parse(correction.corrected_receptor_json)).toEqual(
+        JSON.parse(correction.before_receptor_json)
+      );
+      expect(sent).toEqual([{
+        advancedDocumentId: document.id,
+        fiscalCorrectionId: correction.id,
+        fiscalCorrectionProcessingClaimId: correction.processing_claim_id,
+        fiscalClaimId: correction.fiscal_claim_id
+      }]);
     });
 
     // The two paths are mutually exclusive on purpose: if the donor's data really
     // was at fault, reissuing it unchanged would just be rejected again, and would
     // quietly consume another control number doing so.
     it("refuses a receptor-correctable rejection and points at correct-and-retry", async () => {
-      const db = correctionDb();
-      const document = configRejectedDocument({
+      const db = await correctionDb();
+      const document = insertRow(db.sqlite, "dte_documents", configRejectedDocument({
         mh_observaciones_json: JSON.stringify([
           "Campo #/receptor/direccion contiene un valor inválido"
         ])
-      });
-      vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
+      }));
 
       const response = await worker.fetch(
-        correctionRequest(`/api/documents/${document.id}/reissue`, {
+        correctionRequest(db, `/api/documents/${document.id}/reissue`, {
           correctionRequestId: "70000003-2222-4222-8222-700000032222"
         }),
         correctionRuntime(db)
@@ -778,27 +373,32 @@ describe("guarded fiscal correction API", () => {
 
       expect(response.status).toBe(409);
       await expect(response.json()).resolves.toMatchObject({ error: "reissue_not_applicable" });
+      expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
     });
 
     it("refuses to reissue a document that is not REJECTED", async () => {
-      const db = correctionDb();
-      const document = configRejectedDocument({ status: "ACCEPTED", sello_recibido: "SELLO" });
-      vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
+      const db = await correctionDb();
+      const document = insertRow(
+        db.sqlite,
+        "dte_documents",
+        configRejectedDocument({ status: "ACCEPTED", sello_recibido: "SELLO" })
+      );
 
       const response = await worker.fetch(
-        correctionRequest(`/api/documents/${document.id}/reissue`, {
+        correctionRequest(db, `/api/documents/${document.id}/reissue`, {
           correctionRequestId: "33333333-3333-4333-8333-333333333333"
         }),
         correctionRuntime(db)
       );
 
       expect(response.status).toBe(409);
+      expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
     });
 
     it("requires OPERATOR", async () => {
-      const db = correctionDb("VIEWER");
+      const db = await correctionDb("VIEWER");
       const response = await worker.fetch(
-        correctionRequest("/api/documents/doc_rejected_correction/reissue", {
+        correctionRequest(db, "/api/documents/doc_rejected_correction/reissue", {
           correctionRequestId: "44444444-4444-4444-8444-444444444444"
         }),
         correctionRuntime(db)
@@ -808,35 +408,38 @@ describe("guarded fiscal correction API", () => {
   });
 
   function correctionRuntime(
-    db: InMemoryD1,
+    db: CorrectionDb,
     queue?: Queue<IssuanceMessage>
   ): Env {
-    return env(db, {
+    return env(db.d1.database, {
       EMISOR_CONFIG_JSON: JSON.stringify(emisorConfig()),
       ...(queue ? { ISSUANCE_QUEUE: queue } : {})
     });
   }
 
   function expectCorrectionAudits(
-    db: InMemoryD1,
-    correction: FiscalCorrectionRecord,
+    db: CorrectionDb,
+    correctionId: string,
     terminalStatus: "ACCEPTED" | "REJECTED" | "FAILED" | "REVIEW_REQUIRED",
-    changedFields = ["numDocumento"],
-    includeQueued = true
+    changedFields = ["numDocumento"]
   ): void {
-    const audits = db.audits.filter(
+    const correction = storedCorrection(db, correctionId);
+    expect(correction.status).toBe(terminalStatus);
+    const audits = storedRows(db.sqlite, "audit_logs").filter(
       (audit) =>
         audit.entity_type === "fiscal_correction"
         && audit.entity_id === correction.id
     );
     expect(audits.map((audit) => audit.action)).toEqual([
-      ...(includeQueued ? ["FISCAL_CORRECTION_QUEUED"] : []),
+      "FISCAL_CORRECTION_QUEUED",
       "FISCAL_CORRECTION_STARTED",
       `FISCAL_CORRECTION_${terminalStatus}`
     ]);
     for (const audit of audits) {
       const action = String(audit.action).replace("FISCAL_CORRECTION_", "");
-      expect(JSON.parse(String(audit.metadata_json))).toEqual({
+      // The Worker sets auditRecovered on every terminal audit, so it tells no path from another.
+      const { auditRecovered: _, ...metadata } = JSON.parse(String(audit.metadata_json));
+      expect(metadata).toEqual({
         correctionId: correction.id,
         target: {
           kind: correction.target_kind,
@@ -863,183 +466,106 @@ describe("guarded fiscal correction API", () => {
     }
   }
 
-  function stubCorrectionAuditReconciliation(
-    correction: FiscalCorrectionRecord,
-    db: InMemoryD1
-  ): void {
-    vi.spyOn(Repository.prototype, "reconcileFiscalCorrectionAudits")
-      .mockImplementation(async (candidate) => {
-        if (candidate.id !== correction.id) return;
-        const transitions = ["QUEUED"];
-        if (candidate.processing_started_at || candidate.status !== "QUEUED") {
-          transitions.push("STARTED");
-        }
-        if (["ACCEPTED", "REJECTED", "FAILED", "REVIEW_REQUIRED"].includes(
-          candidate.status
-        )) {
-          transitions.push(candidate.status);
-        }
-        const requestIdHash = await sha256Hex(utf8Bytes(candidate.request_id));
-        const changedFields = [
-          ...new Set(
-            (JSON.parse(candidate.changed_fields_json) as unknown[])
-              .filter((field): field is string =>
-                typeof field === "string"
-                && [
-                  "tipoDocumento", "numDocumento", "nrc", "nombre",
-                  "codActividad", "descActividad", "correo", "telefono",
-                  "codDomiciliado", "codPais", "departamento", "municipio",
-                  "distrito", "complemento"
-                ].includes(field)
-              )
-          )
-        ];
-        for (const transition of transitions) {
-          const action = `FISCAL_CORRECTION_${transition}`;
-          if (db.audits.some(
-            (audit) =>
-              audit.action === action
-              && audit.entity_type === "fiscal_correction"
-              && audit.entity_id === candidate.id
-          )) {
-            continue;
-          }
-          db.audits.push({
-            id: `fiscal_correction_audit:${candidate.id}:${transition}`,
-            actor_type: transition === "QUEUED" ? "USER" : "SYSTEM",
-            actor_id: transition === "QUEUED" ? candidate.created_by : null,
-            action,
-            entity_type: "fiscal_correction",
-            entity_id: candidate.id,
-            summary: action,
-            metadata_json: JSON.stringify({
-              correctionId: candidate.id,
-              target: {
-                kind: candidate.target_kind,
-                id: candidate.target_kind === "WOMPI_EVENT"
-                  ? candidate.wompi_event_id
-                  : candidate.document_id
-              },
-              requestIdHash,
-              attemptNumber: candidate.attempt_number,
-              changedFields,
-              outcomeCode: transition === "STARTED"
-                ? "PROCESSING"
-                : transition === candidate.status && candidate.failure_code
-                  ? candidate.failure_code
-                  : transition
-            }),
-            actor_ip: null,
-            actor_context: null,
-            created_at: "2026-07-18T12:00:00.000Z"
-          });
-        }
-      });
-  }
-
   it("requeues only stale queued and proven pre-dispatch fiscal corrections with fresh ownership", async () => {
-    const staleQueued = correctionRecord({
-      id: "fiscal_correction_stale_queued",
-      status: "QUEUED",
-      processing_claim_id: "processing_stale_queued",
-      issuance_attempt_id: "issuance_stale_queued"
-    });
-    const safeProcessing = correctionRecord({
+    const db = await correctionDb();
+    const stale = "2000-01-01T00:00:00.000Z";
+    // One Wompi event per correction, each in the state that correction leaves it in.
+    function wompiCorrection(
+      name: string,
+      event: Record<string, unknown>,
+      correction: Partial<FiscalCorrectionRecord>
+    ): FiscalCorrectionRecord {
+      insertRow(db.sqlite, "wompi_events", correctionEvent({
+        id: `wompi_${name}`,
+        transaction_id: `transaction_${name}`,
+        issuance_attempt_id: `issuance_${name}`,
+        ...event
+      }));
+      return insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
+        id: `fiscal_correction_${name}`,
+        request_id: `request_${name}`,
+        wompi_event_id: `wompi_${name}`,
+        issuance_attempt_id: `issuance_${name}`,
+        processing_claim_id: `processing_${name}`,
+        updated_at: stale,
+        ...correction
+      }));
+    }
+    const waiting = { processed_at: null, issuance_status: "RETRY_QUEUED" };
+    const staleQueued = wompiCorrection("stale_queued", waiting, { status: "QUEUED" });
+    const now = new Date().toISOString();
+    const untouched = [
+      wompiCorrection("fresh_queued", waiting, { status: "QUEUED", updated_at: now }),
+      wompiCorrection("fresh_processing", { processed_at: null, issuance_status: "PROCESSING" }, {
+        status: "PROCESSING",
+        processing_started_at: now
+      }),
+      wompiCorrection("dispatched", { issuance_status: "DOCUMENT_CREATED" }, {
+        status: "PROCESSING",
+        processing_started_at: stale,
+        mh_dispatch_started_at: "2000-01-01T00:01:00.000Z"
+      }),
+      ...(["REVIEW_REQUIRED", "ACCEPTED", "REJECTED", "FAILED"] as const).map((status) =>
+        wompiCorrection(status.toLowerCase(), {}, { status, processing_started_at: stale })
+      )
+    ];
+    const document = insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument({
+      id: "doc_safe_processing",
+      fiscal_operation_claim_id: "fiscal_safe_processing",
+      fiscal_operation_claimed_at: stale,
+      fiscal_operation_kind: "TRANSMISSION"
+    }));
+    const safeProcessing = insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
       id: "fiscal_correction_safe_processing",
+      request_id: "request_safe_processing",
       target_kind: "DTE_DOCUMENT",
       wompi_event_id: null,
-      document_id: "doc_safe_processing",
+      document_id: document.id,
       status: "PROCESSING",
       processing_claim_id: "processing_safe_old",
-      processing_started_at: "2000-01-01T00:00:00.000Z",
+      processing_started_at: stale,
       issuance_attempt_id: null,
-      fiscal_claim_id: "fiscal_safe_processing"
-    });
-    const dispatched = correctionRecord({
-      id: "fiscal_correction_dispatched",
-      status: "PROCESSING",
-      processing_started_at: "2000-01-01T00:00:00.000Z",
-      mh_dispatch_started_at: "2000-01-01T00:01:00.000Z"
-    });
-    const review = correctionRecord({
-      id: "fiscal_correction_review",
-      status: "REVIEW_REQUIRED"
-    });
-    const accepted = correctionRecord({
-      id: "fiscal_correction_accepted",
-      status: "ACCEPTED"
-    });
-    const rejected = correctionRecord({
-      id: "fiscal_correction_rejected",
-      status: "REJECTED"
-    });
-    const candidates = [
-      staleQueued,
-      safeProcessing,
-      dispatched,
-      review,
-      accepted,
-      rejected
-    ];
-    vi.spyOn(Repository.prototype, "listRecoverableFiscalCorrections")
-      .mockResolvedValue(candidates);
-    const recovered = vi.spyOn(
-      Repository.prototype,
-      "recoverFiscalCorrectionProcessingClaim"
-    ).mockImplementation(async (input) => {
-      const candidate = candidates.find((row) =>
-        row.id === input.id
-        && row.processing_claim_id === input.currentProcessingClaimId
-      );
-      if (!candidate) return null;
-      candidate.status = "PROCESSING";
-      candidate.processing_claim_id = input.nextProcessingClaimId;
-      candidate.processing_started_at = new Date().toISOString();
-      return candidate;
-    });
-    const auditReconciliation = vi.spyOn(
-      Repository.prototype,
-      "reconcileFiscalCorrectionAudits"
-    ).mockResolvedValue();
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(correctionDb(), {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+      fiscal_claim_id: "fiscal_safe_processing",
+      source_document_snapshot_json: JSON.stringify(document)
+    }));
+    const { sent, queue } = captureQueue();
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
 
-    await new IssuancePipeline(runtime).recoverStalledFiscalCorrections();
+    await new IssuancePipeline(correctionRuntime(db, queue)).recoverStalledFiscalCorrections();
 
-    expect(recovered).toHaveBeenCalledTimes(2);
-    expect(recovered.mock.calls.map(([input]) => input.id)).toEqual([
-      staleQueued.id,
-      safeProcessing.id
-    ]);
-    expect(auditReconciliation).toHaveBeenCalledTimes(2);
-    expect(queued).toEqual([
+    const recovered = [staleQueued, safeProcessing].map(({ id, processing_claim_id: previousClaim }) => {
+      const correction = storedCorrection(db, id);
+      expect(correction.status).toBe("PROCESSING");
+      expect(correction.processing_claim_id).not.toBe(previousClaim);
+      return correction;
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent).toEqual(expect.arrayContaining([
       {
         wompiEventId: staleQueued.wompi_event_id,
         issuanceAttemptId: staleQueued.issuance_attempt_id,
         fiscalCorrectionId: staleQueued.id,
-        fiscalCorrectionProcessingClaimId: expect.any(String)
+        fiscalCorrectionProcessingClaimId: recovered[0].processing_claim_id
       },
       {
         advancedDocumentId: safeProcessing.document_id,
         fiscalClaimId: safeProcessing.fiscal_claim_id,
         fiscalCorrectionId: safeProcessing.id,
-        fiscalCorrectionProcessingClaimId: expect.any(String)
+        fiscalCorrectionProcessingClaimId: recovered[1].processing_claim_id
       }
-    ]);
-    expect(queued[0].fiscalCorrectionProcessingClaimId).not.toBe(
-      "processing_stale_queued"
-    );
-    expect(queued[1].fiscalCorrectionProcessingClaimId).not.toBe(
-      "processing_safe_old"
-    );
+    ]));
+    for (const correction of untouched) {
+      expect(storedCorrection(db, correction.id)).toEqual(correction);
+    }
+    const audited = storedRows(db.sqlite, "audit_logs")
+      .filter((audit) => audit.entity_type === "fiscal_correction")
+      .map((audit) => audit.entity_id);
+    expect(new Set(audited)).toEqual(new Set([staleQueued.id, safeProcessing.id]));
     expect(transmit).not.toHaveBeenCalled();
   });
 
   it("keeps an owned pre-dispatch correction recoverable when its queue message reaches the DLQ", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const event = correctionEvent({
       issuance_status: "PROCESSING",
       issuance_attempt_id: "issuance_dlq_predispatch",
@@ -1052,8 +578,8 @@ describe("guarded fiscal correction API", () => {
       processing_claim_id: "processing_dlq_predispatch",
       issuance_attempt_id: "issuance_dlq_predispatch"
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const deadLetter = vi.spyOn(
       Repository.prototype,
       "markWompiIssuanceDeadLettered"
@@ -1073,12 +599,12 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
     expect(disposition.retryAll).not.toHaveBeenCalled();
-    expect(correction.status).toBe("PROCESSING");
-    expect(correction.mh_dispatch_started_at).toBeNull();
-    expect(event.issuance_status).toBe("PROCESSING");
+    expect(storedCorrection(db, correction.id).status).toBe("PROCESSING");
+    expect(storedCorrection(db, correction.id).mh_dispatch_started_at).toBeNull();
+    expect(storedEvent(db, event.id).issuance_status).toBe("PROCESSING");
     expect(deadLetter).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
-    expect(db.audits).toEqual(expect.arrayContaining([
+    expect(storedRows(db.sqlite, "audit_logs")).toEqual(expect.arrayContaining([
       expect.objectContaining({
         action: "FISCAL_CORRECTION_STARTED",
         entity_id: correction.id
@@ -1087,7 +613,7 @@ describe("guarded fiscal correction API", () => {
   });
 
   it("moves an owned dispatch-started correction from the DLQ to review without retransmitting", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const documentId = "doc_dlq_dispatched";
     const event = correctionEvent({
       issuance_status: "DOCUMENT_CREATED",
@@ -1114,9 +640,9 @@ describe("guarded fiscal correction API", () => {
       fiscal_operation_kind: "TRANSMISSION",
       fiscal_operation_event_id: null
     });
-    db.wompiEvents.push(event);
-    db.documents.push(document);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "dte_documents", document);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const deadLetter = vi.spyOn(
       Repository.prototype,
       "markWompiIssuanceDeadLettered"
@@ -1136,14 +662,14 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
     expect(disposition.retryAll).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "REVIEW_REQUIRED",
       failure_code: "MH_DISPATCH_UNCERTAIN"
     });
-    expect(event.issuance_status).toBe("DOCUMENT_CREATED");
+    expect(storedEvent(db, event.id).issuance_status).toBe("DOCUMENT_CREATED");
     expect(deadLetter).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
-    expect(db.audits).toEqual(expect.arrayContaining([
+    expect(storedRows(db.sqlite, "audit_logs")).toEqual(expect.arrayContaining([
       expect.objectContaining({
         action: "FISCAL_CORRECTION_REVIEW_REQUIRED",
         entity_id: correction.id
@@ -1152,7 +678,7 @@ describe("guarded fiscal correction API", () => {
   });
 
   it("does not mutate a correction target for a DLQ message with stale ownership", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const event = correctionEvent({
       issuance_status: "PROCESSING",
       issuance_attempt_id: "issuance_dlq_stale",
@@ -1164,11 +690,8 @@ describe("guarded fiscal correction API", () => {
       processing_claim_id: "processing_dlq_current",
       issuance_attempt_id: "issuance_dlq_stale"
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
-    const auditReconciliation = vi.mocked(
-      Repository.prototype.reconcileFiscalCorrectionAudits
-    );
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const deadLetter = vi.spyOn(
       Repository.prototype,
       "markWompiIssuanceDeadLettered"
@@ -1186,30 +709,26 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retryAll).not.toHaveBeenCalled();
-    expect(correction.status).toBe("PROCESSING");
-    expect(event.issuance_status).toBe("PROCESSING");
-    expect(auditReconciliation).not.toHaveBeenCalled();
+    expect(storedCorrection(db, correction.id).status).toBe("PROCESSING");
+    expect(storedEvent(db, event.id).issuance_status).toBe("PROCESSING");
+    expect(storedRows(db.sqlite, "audit_logs").map((audit) => audit.entity_type))
+      .not.toContain("fiscal_correction");
     expect(deadLetter).not.toHaveBeenCalled();
   });
 
   it("reconciles terminal correction audits when an owned duplicate reaches the DLQ", async () => {
-    const db = correctionDb();
-    const correction = correctionRecord({
+    const db = await correctionDb();
+    const event = insertRow(db.sqlite, "wompi_events", correctionEvent({
+      issuance_status: "DOCUMENT_CREATED",
+      issuance_attempt_id: "issuance_attempt_1"
+    }));
+    const correction = insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
       id: "fiscal_correction_dlq_terminal",
       status: "ACCEPTED",
       processing_claim_id: "processing_dlq_terminal",
       completed_at: "2000-01-01T00:02:00.000Z"
-    });
-    vi.spyOn(Repository.prototype, "getFiscalCorrection")
-      .mockResolvedValue(correction);
-    const auditReconciliation = vi.spyOn(
-      Repository.prototype,
-      "reconcileFiscalCorrectionAudits"
-    ).mockResolvedValue();
-    const deadLetter = vi.spyOn(
-      Repository.prototype,
-      "markWompiIssuanceDeadLettered"
-    );
+    }));
+    const eventBefore = storedEvent(db, event.id);
 
     const disposition = await consumeCorrectionDeadLetter(
       correctionRuntime(db),
@@ -1223,14 +742,14 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retryAll).not.toHaveBeenCalled();
-    expect(auditReconciliation).toHaveBeenCalledWith(correction);
-    expect(deadLetter).not.toHaveBeenCalled();
+    expectCorrectionAudits(db, correction.id, "ACCEPTED");
+    expect(storedEvent(db, event.id)).toEqual(eventBefore);
   });
 
   it.each(["ACCEPTED", "REJECTED"] as const)(
     "reconciles a stale dispatch-started %s correction without rotating ownership or requeueing",
     async (terminalStatus) => {
-      const db = correctionDb();
+      const db = await correctionDb();
       const documentId = `doc_stale_terminal_${terminalStatus.toLowerCase()}`;
       const correction = correctionRecord({
         id: `fiscal_correction_stale_terminal_${terminalStatus.toLowerCase()}`,
@@ -1240,13 +759,6 @@ describe("guarded fiscal correction API", () => {
         status: "PROCESSING",
         processing_started_at: "2000-01-01T00:00:00.000Z",
         mh_dispatch_started_at: "2000-01-01T00:01:00.000Z"
-      });
-      const event = correctionEvent({
-        id: correction.wompi_event_id,
-        created_document_id: documentId,
-        issuance_attempt_id: correction.issuance_attempt_id,
-        issuance_status: "DOCUMENT_CREATED",
-        processed_at: "2000-01-01T00:00:30.000Z"
       });
       const document = testDocument({
         id: documentId,
@@ -1259,15 +771,17 @@ describe("guarded fiscal correction API", () => {
         post_accept_finalized_at:
           terminalStatus === "ACCEPTED" ? "2000-01-01T00:02:00.000Z" : null
       });
-      db.wompiEvents.push(event);
-      db.documents.push(document);
-      stubQueuedCorrectionLifecycle(correction, event, db);
-      vi.spyOn(Repository.prototype, "listRecoverableFiscalCorrections")
-        .mockResolvedValue([correction]);
-      const recovered = vi.spyOn(
-        Repository.prototype,
-        "recoverFiscalCorrectionProcessingClaim"
-      );
+      const event = correctionEvent({
+        id: correction.wompi_event_id,
+        created_document_id: documentId,
+        issuance_attempt_id: correction.issuance_attempt_id,
+        issuance_status: "DOCUMENT_CREATED",
+        processed_at: "2000-01-01T00:00:30.000Z",
+        ...reservationOf(document)
+      });
+      insertRow(db.sqlite, "wompi_events", event);
+      insertRow(db.sqlite, "dte_documents", document);
+      insertRow(db.sqlite, "fiscal_corrections", correction);
       const queued: IssuanceMessage[] = [];
       const runtime = correctionRuntime(db, {
         send: async (message: IssuanceMessage) => queued.push(message)
@@ -1277,17 +791,16 @@ describe("guarded fiscal correction API", () => {
 
       await new IssuancePipeline(runtime).recoverStalledFiscalCorrections();
 
-      expect(correction.status).toBe(terminalStatus);
-      expect(correction.processing_claim_id).toBe(originalProcessingClaimId);
-      expect(recovered).not.toHaveBeenCalled();
+      expect(storedCorrection(db, correction.id).status).toBe(terminalStatus);
+      expect(storedCorrection(db, correction.id).processing_claim_id).toBe(originalProcessingClaimId);
       expect(queued).toEqual([]);
       expect(transmit).not.toHaveBeenCalled();
-      expectCorrectionAudits(db, correction, terminalStatus);
+      expectCorrectionAudits(db, correction.id, terminalStatus);
     }
   );
 
   it("resumes a recovered signed document without rebuilding or allocating again", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const fiscalClaimId = "fiscal_claim_recovered_signed";
     const rejectedSnapshot = rejectedCorrectionDocument({
       id: "doc_recovered_signed",
@@ -1312,11 +825,15 @@ describe("guarded fiscal correction API", () => {
       fiscal_claim_id: fiscalClaimId,
       processing_claim_id: "correction_processing_recovered_signed",
       processing_started_at: new Date().toISOString(),
+      reserved_control_prefix: "M001P004",
+      reserved_control_sequence: Number(signedDocument.numero_control.split("-")[3]),
+      reserved_codigo_generacion: signedDocument.codigo_generacion,
+      reserved_numero_control: signedDocument.numero_control,
       source_document_snapshot_json: JSON.stringify(rejectedSnapshot)
     });
-    db.documents.push(signedDocument);
-    stubDocumentCorrectionLifecycle(correction, db);
-    const sequenceBefore = db.nextSequence;
+    insertRow(db.sqlite, "dte_documents", signedDocument);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
+    const sequenceBefore = nextSequence(db);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockResolvedValue({
       accepted: true,
       estado: "PROCESADO",
@@ -1338,9 +855,9 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
     expect(transmit).toHaveBeenCalledTimes(1);
-    expect(db.nextSequence).toBe(sequenceBefore);
-    expect(correction.status).toBe("ACCEPTED");
-    expect(db.documents[0]).toMatchObject({
+    expect(nextSequence(db)).toBe(sequenceBefore);
+    expect(storedCorrection(db, correction.id).status).toBe("ACCEPTED");
+    expect(onlyDocument(db)).toMatchObject({
       status: "ACCEPTED",
       signed_jws: "recovered-corrected-signed-jws",
       sello_recibido: "SELLO-RECOVERED-SIGNED"
@@ -1348,40 +865,38 @@ describe("guarded fiscal correction API", () => {
   });
 
   it("requires OPERATOR before reading either correction target", async () => {
-    const unauthenticated = correctionDb(null);
-    const viewer = correctionDb("VIEWER");
-    const eventLookup = vi.spyOn(Repository.prototype, "getWompiEventById");
-    const documentLookup = vi.spyOn(Repository.prototype, "getDteDocument");
+    const unauthenticated = await correctionDb(null);
+    const viewer = await correctionDb("VIEWER");
+    const setUp = viewer.d1.statements.length;
 
     const responses = await Promise.all([
       worker.fetch(new Request("https://example.org/api/wompi-events/wompi_bad_dui/correction-data"), correctionRuntime(unauthenticated)),
-      worker.fetch(correctionRequest("/api/documents/doc_rejected_correction/correct-and-retry", {
+      worker.fetch(correctionRequest(viewer, "/api/documents/doc_rejected_correction/correct-and-retry", {
         correctionRequestId: crypto.randomUUID(),
         receptor: correctionReceptor()
       }), correctionRuntime(viewer))
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([401, 403]);
-    expect(eventLookup).not.toHaveBeenCalled();
-    expect(documentLookup).not.toHaveBeenCalled();
+    const sent = [...unauthenticated.d1.statements, ...viewer.d1.statements.slice(setUp)];
+    expect(sent.filter(({ sql }) => /wompi_events|dte_documents|donation_intents/.test(sql))).toEqual([]);
   });
 
   it("returns only editable correction data and active status to an OPERATOR", async () => {
-    const db = correctionDb();
-    const event = correctionEvent();
-    const document = rejectedCorrectionDocument();
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(event as any);
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    vi.spyOn(Repository.prototype, "getActiveFiscalCorrectionForTarget")
-      .mockResolvedValue({ id: "fiscal_correction_active", status: "REVIEW_REQUIRED" });
+    const db = await correctionDb();
+    insertRow(db.sqlite, "wompi_events", correctionEvent());
+    insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
+      id: "fiscal_correction_active",
+      status: "REVIEW_REQUIRED"
+    }));
+    insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument());
 
     const wompi = await worker.fetch(
-      correctionRequest("/api/wompi-events/wompi_bad_dui/correction-data", {}, "GET"),
+      correctionRequest(db, "/api/wompi-events/wompi_bad_dui/correction-data", {}, "GET"),
       correctionRuntime(db)
     );
     const direct = await worker.fetch(
-      correctionRequest("/api/documents/doc_rejected_correction/correction-data", {}, "GET"),
+      correctionRequest(db, "/api/documents/doc_rejected_correction/correction-data", {}, "GET"),
       correctionRuntime(db)
     );
 
@@ -1411,43 +926,45 @@ describe("guarded fiscal correction API", () => {
   });
 
   it("returns 404 for missing targets and 409 for ineligible fiscal states", async () => {
-    const db = correctionDb();
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    const getEvent = vi.spyOn(Repository.prototype, "getWompiEventById");
-    const getDocument = vi.spyOn(Repository.prototype, "getDteDocument");
-
-    getEvent.mockResolvedValueOnce(null).mockResolvedValueOnce(
-      correctionEvent({
-        result: "Denegada",
-        raw_body: JSON.stringify(correctionWebhook({ ResultadoTransaccion: "Denegada" }))
-      }) as any
+    const db = await correctionDb();
+    insertRow(db.sqlite, "wompi_events", correctionEvent({
+      result: "Denegada",
+      raw_body: JSON.stringify(correctionWebhook({ ResultadoTransaccion: "Denegada" }))
+    }));
+    const documents = ([
+      { status: "ACCEPTED" },
+      { status: "INVALIDATED" },
+      { fiscal_operation_claim_id: "pending-claim" }
+    ] satisfies Array<Partial<DteDocumentRecord>>).map((state, index) =>
+      insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument({
+        id: `doc_ineligible_${index}`,
+        codigo_generacion: `00000000-0000-4000-8000-00000000000${index}`,
+        numero_control: `DTE-15-M001P004-00000000000001${index}`,
+        ...state
+      }))
     );
-    getDocument
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(rejectedCorrectionDocument({ status: "ACCEPTED" }))
-      .mockResolvedValueOnce(rejectedCorrectionDocument({ status: "INVALIDATED" }))
-      .mockResolvedValueOnce(rejectedCorrectionDocument({ fiscal_operation_claim_id: "pending-claim" }));
 
-    const requestBody = {
+    const requestBody = () => ({
       correctionRequestId: crypto.randomUUID(),
       receptor: correctionReceptor({ nombre: "Nombre cambiado" })
-    };
+    });
     const responses = [];
-    responses.push(await worker.fetch(correctionRequest("/api/wompi-events/missing/correction-data", {}, "GET"), correctionRuntime(db)));
-    responses.push(await worker.fetch(correctionRequest("/api/documents/missing/correction-data", {}, "GET"), correctionRuntime(db)));
-    responses.push(await worker.fetch(correctionRequest("/api/wompi-events/wompi_bad_dui/correct-and-retry", requestBody), correctionRuntime(db)));
-    for (let index = 0; index < 3; index += 1) {
-      responses.push(await worker.fetch(correctionRequest("/api/documents/doc_rejected_correction/correct-and-retry", {
-        ...requestBody,
-        correctionRequestId: crypto.randomUUID()
-      }), correctionRuntime(db)));
+    responses.push(await worker.fetch(correctionRequest(db, "/api/wompi-events/missing/correction-data", {}, "GET"), correctionRuntime(db)));
+    responses.push(await worker.fetch(correctionRequest(db, "/api/documents/missing/correction-data", {}, "GET"), correctionRuntime(db)));
+    responses.push(await worker.fetch(correctionRequest(db, "/api/wompi-events/wompi_bad_dui/correct-and-retry", requestBody()), correctionRuntime(db)));
+    for (const { id } of documents) {
+      responses.push(await worker.fetch(
+        correctionRequest(db, `/api/documents/${id}/correct-and-retry`, requestBody()),
+        correctionRuntime(db)
+      ));
     }
 
     expect(responses.map((response) => response.status)).toEqual([404, 404, 409, 409, 409, 409]);
+    expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
   });
 
   it("rejects protected keys and unchanged corrections before claiming", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const payload = correctionWebhook({
       Cliente: {
         ...(correctionWebhook().Cliente ?? {}),
@@ -1460,13 +977,10 @@ describe("guarded fiscal correction API", () => {
         Direccion: "Direccion demo"
       }
     });
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(
-      correctionEvent({ raw_body: JSON.stringify(payload) }) as any
-    );
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    const claim = vi.spyOn(Repository.prototype, "claimWompiFiscalCorrection");
+    insertRow(db.sqlite, "wompi_events", correctionEvent({ raw_body: JSON.stringify(payload) }));
 
     const topLevelProtected = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
         correctionRequestId: crypto.randomUUID(),
@@ -1475,6 +989,7 @@ describe("guarded fiscal correction API", () => {
       }
     ), correctionRuntime(db));
     const receptorProtected = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
         correctionRequestId: crypto.randomUUID(),
@@ -1482,6 +997,7 @@ describe("guarded fiscal correction API", () => {
       }
     ), correctionRuntime(db));
     const unchanged = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
         correctionRequestId: crypto.randomUUID(),
@@ -1497,37 +1013,18 @@ describe("guarded fiscal correction API", () => {
     ), correctionRuntime(db));
 
     expect([topLevelProtected.status, receptorProtected.status, unchanged.status]).toEqual([400, 400, 400]);
-    expect(claim).not.toHaveBeenCalled();
+    expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
   });
 
   it("queues claimed Wompi and document corrections with every ownership token", async () => {
-    const db = correctionDb();
-    const event = correctionEvent();
-    const document = rejectedCorrectionDocument();
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(event as any);
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    vi.spyOn(Repository.prototype, "claimWompiFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord()
-    });
-    vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord({
-        id: "fiscal_correction_document",
-        target_kind: "DTE_DOCUMENT",
-        wompi_event_id: null,
-        document_id: document.id,
-        issuance_attempt_id: null,
-        fiscal_claim_id: "fiscal_claim_document"
-      })
-    });
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    const db = await correctionDb();
+    const event = insertRow(db.sqlite, "wompi_events", correctionEvent());
+    const document = insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument());
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
 
     const wompi = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
         correctionRequestId: "11111111-1111-4111-8111-111111111111",
@@ -1535,6 +1032,7 @@ describe("guarded fiscal correction API", () => {
       }
     ), runtime);
     const direct = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "70000003-2222-4222-8222-700000032222",
@@ -1543,30 +1041,43 @@ describe("guarded fiscal correction API", () => {
     ), runtime);
 
     expect([wompi.status, direct.status]).toEqual([202, 202]);
+    const [eventCorrection, documentCorrection] =
+      storedRows<FiscalCorrectionRecord>(db.sqlite, "fiscal_corrections");
     await expect(wompi.json()).resolves.toEqual({
       ok: true,
       queued: true,
-      correctionId: "fiscal_correction_1",
+      correctionId: eventCorrection.id,
       status: "QUEUED"
     });
-    expect(queued).toEqual([
+    expect(sent).toEqual([
       {
         wompiEventId: "wompi_bad_dui",
-        fiscalCorrectionId: "fiscal_correction_1",
-        fiscalCorrectionProcessingClaimId: "correction_processing_1",
-        issuanceAttemptId: "issuance_attempt_1"
+        fiscalCorrectionId: eventCorrection.id,
+        fiscalCorrectionProcessingClaimId: eventCorrection.processing_claim_id,
+        issuanceAttemptId: eventCorrection.issuance_attempt_id
       },
       {
         advancedDocumentId: "doc_rejected_correction",
-        fiscalCorrectionId: "fiscal_correction_document",
-        fiscalCorrectionProcessingClaimId: "correction_processing_1",
-        fiscalClaimId: "fiscal_claim_document"
+        fiscalCorrectionId: documentCorrection.id,
+        fiscalCorrectionProcessingClaimId: documentCorrection.processing_claim_id,
+        fiscalClaimId: documentCorrection.fiscal_claim_id
       }
     ]);
+    expect(eventCorrection).toMatchObject({ status: "QUEUED", wompi_event_id: event.id });
+    expect(storedEvent(db, event.id)).toMatchObject({
+      issuance_status: "RETRY_QUEUED",
+      issuance_attempt_id: eventCorrection.issuance_attempt_id
+    });
+    expect(documentCorrection).toMatchObject({ status: "QUEUED", document_id: document.id });
+    expect(storedDocument(db, document.id)).toMatchObject({
+      status: "REJECTED",
+      fiscal_operation_claim_id: documentCorrection.fiscal_claim_id,
+      fiscal_operation_kind: "TRANSMISSION"
+    });
   });
 
   it("rejects a guarded Wompi correction when its app intent binding is unresolved", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const payload = correctionWebhook({
       IdExterno: "di_missing_correction",
       EnlacePago: {
@@ -1574,27 +1085,23 @@ describe("guarded fiscal correction API", () => {
         IdentificadorEnlaceComercio: "di_missing_correction"
       }
     });
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(
-      correctionEvent({ raw_body: JSON.stringify(payload) }) as any
-    );
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    const claim = vi.spyOn(Repository.prototype, "claimWompiFiscalCorrection");
-    const queued: IssuanceMessage[] = [];
+    insertRow(db.sqlite, "wompi_events", correctionEvent({ raw_body: JSON.stringify(payload) }));
+    const { sent, queue } = captureQueue();
 
     const dataResponse = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correction-data",
       {},
       "GET"
     ), correctionRuntime(db));
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
         correctionRequestId: "03030303-0303-4303-8303-030303030303",
         receptor: correctionReceptor({ nombre: "Nombre corregido" })
       }
-    ), correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>));
+    ), correctionRuntime(db, queue));
 
     expect(dataResponse.status).toBe(200);
     await expect(dataResponse.json()).resolves.toMatchObject({
@@ -1606,12 +1113,12 @@ describe("guarded fiscal correction API", () => {
       error: "wompi_intent_binding_unresolved",
       message: "La intención de donación no coincide con este evento Wompi."
     });
-    expect(claim).not.toHaveBeenCalled();
-    expect(queued).toHaveLength(0);
+    expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
+    expect(sent).toHaveLength(0);
   });
 
   it("keeps guarded Wompi correction available for a bound app intent", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const payload = correctionWebhook({
       IdExterno: "di_bound_correction",
       EnlacePago: {
@@ -1619,72 +1126,63 @@ describe("guarded fiscal correction API", () => {
         IdentificadorEnlaceComercio: "di_bound_correction"
       }
     });
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(
-      correctionEvent({ raw_body: JSON.stringify(payload) }) as any
-    );
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue({
+    insertRow(db.sqlite, "wompi_events", correctionEvent({ raw_body: JSON.stringify(payload) }));
+    insertRow(db.sqlite, "donation_intents", makeIntent({
       id: "di_bound_correction",
-      status: "LINK_CREATED",
       wompi_id_enlace: 987654,
       gift_type: "DIEZMO"
-    } as any);
-    vi.spyOn(Repository.prototype, "claimWompiFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord()
-    });
-    const queued: IssuanceMessage[] = [];
+    }));
+    const { sent, queue } = captureQueue();
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
         correctionRequestId: "04040404-0404-4404-8404-040404040404",
         receptor: correctionReceptor({ nombre: "Nombre corregido" })
       }
-    ), correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>));
+    ), correctionRuntime(db, queue));
 
     expect(response.status).toBe(202);
-    expect(queued).toHaveLength(1);
+    expect(sent).toHaveLength(1);
   });
 
   it("accepts a guarded correction for a legacy terminal event stuck in PROCESSING", async () => {
-    const db = correctionDb();
-    const event = correctionEvent({
+    const db = await correctionDb();
+    insertRow(db.sqlite, "wompi_events", correctionEvent({
       issuance_status: "PROCESSING",
       processed_at: "2026-07-17T17:00:00.000Z",
       issuance_attempt_id: "legacy-stuck-attempt"
-    });
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(event as any);
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    vi.spyOn(Repository.prototype, "claimWompiFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord()
-    });
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    }));
+    const { sent, queue } = captureQueue();
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
         correctionRequestId: "05050505-0505-4505-8505-050505050505",
         receptor: correctionReceptor({ nombre: "Nombre corregido" })
       }
-    ), runtime);
+    ), correctionRuntime(db, queue));
 
     expect(response.status).toBe(202);
-    expect(queued).toEqual([{
+    const correction = onlyCorrection(db);
+    expect(correction.issuance_attempt_id).not.toBe("legacy-stuck-attempt");
+    expect(storedEvent(db, "wompi_bad_dui")).toMatchObject({
+      issuance_status: "RETRY_QUEUED",
+      processed_at: null,
+      issuance_attempt_id: correction.issuance_attempt_id
+    });
+    expect(sent).toEqual([{
       wompiEventId: "wompi_bad_dui",
-      fiscalCorrectionId: "fiscal_correction_1",
-      fiscalCorrectionProcessingClaimId: "correction_processing_1",
-      issuanceAttemptId: "issuance_attempt_1"
+      fiscalCorrectionId: correction.id,
+      fiscalCorrectionProcessingClaimId: correction.processing_claim_id,
+      issuanceAttemptId: correction.issuance_attempt_id
     }]);
   });
 
   it("stops a claimed Wompi correction when its bound intent becomes unresolved before queue processing", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const payload = correctionWebhook({
       IdExterno: "di_raced_correction",
       EnlacePago: {
@@ -1692,54 +1190,41 @@ describe("guarded fiscal correction API", () => {
         IdentificadorEnlaceComercio: "di_raced_correction"
       }
     });
-    const event = correctionEvent({
-      raw_body: JSON.stringify(payload),
-      processed_at: null,
-      issuance_status: "RETRY_QUEUED",
-      issuance_attempt_id: "issuance_attempt_raced"
-    });
-    const correction = correctionRecord({
-      issuance_attempt_id: "issuance_attempt_raced"
-    });
-    db.wompiEvents.push(event);
-    const intent = {
+    insertRow(db.sqlite, "wompi_events", correctionEvent({ raw_body: JSON.stringify(payload) }));
+    insertRow(db.sqlite, "donation_intents", makeIntent({
       id: "di_raced_correction",
-      status: "LINK_CREATED",
       wompi_id_enlace: 987654
-    };
-    db.donationIntents.push(intent);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    }));
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
+    const response = await worker.fetch(correctionRequest(
+      db,
+      "/api/wompi-events/wompi_bad_dui/correct-and-retry",
+      { correctionRequestId: crypto.randomUUID(), receptor: correctionReceptor() }
+    ), runtime);
+    expect(response.status).toBe(202);
     // The HTTP request claimed the correction while the intent was bound. Before the
     // queued worker starts, another lifecycle write makes that binding ineligible.
-    intent.status = "COMPLETED";
-    const sequenceBefore = db.nextSequence;
+    db.sqlite.prepare("UPDATE donation_intents SET status = 'COMPLETED' WHERE id = ?").run("di_raced_correction");
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
 
-    const disposition = await consumeCorrectionMessage(
-      correctionRuntime(db),
-      {
-        wompiEventId: String(event.id),
-        fiscalCorrectionId: correction.id,
-        fiscalCorrectionProcessingClaimId: correction.processing_claim_id,
-        issuanceAttemptId: "issuance_attempt_raced"
-      }
-    );
+    const disposition = await consumeCorrectionMessage(runtime, sent[0]);
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(onlyCorrection(db)).toMatchObject({
       status: "FAILED",
       failure_code: "WOMPI_INTENT_QUARANTINED"
     });
-    expect(db.documents).toHaveLength(0);
-    expect(db.nextSequence).toBe(sequenceBefore);
+    expect(storedRows(db.sqlite, "dte_documents")).toEqual([]);
+    expect(storedRows(db.sqlite, "document_sequences")).toEqual([]);
     expect(transmit).not.toHaveBeenCalled();
   });
 
   it.each(["PENDING", "SIGNED", "FAILED", "CONTINGENCY_PENDING"] as const)(
     "quarantines a pre-fix unbound Wompi correction before resuming its existing %s document",
     async (documentStatus) => {
-      const db = correctionDb();
+      const db = await correctionDb();
       const payload = correctionWebhook({
         IdExterno: "di_missing_existing_correction",
         EnlacePago: {
@@ -1795,15 +1280,14 @@ describe("guarded fiscal correction API", () => {
         reserved_codigo_generacion: document.codigo_generacion,
         reserved_numero_control: document.numero_control
       });
-      db.wompiEvents.push(event);
-      db.documents.push(document);
-      stubQueuedCorrectionLifecycle(correction, event, db);
-      vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
+      insertRow(db.sqlite, "wompi_events", event);
+      insertRow(db.sqlite, "dte_documents", document);
+      insertRow(db.sqlite, "fiscal_corrections", correction);
       const sign = vi.spyOn(crypto.subtle, "sign");
       const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
-      const eventBefore = JSON.stringify(event);
+      const eventBefore = storedEvent(db, event.id);
       const documentBefore = { ...document };
-      const sequenceBefore = db.nextSequence;
+      const sequenceBefore = nextSequence(db);
       const runtime = correctionRuntime(db);
 
       const disposition = await consumeCorrectionMessage(
@@ -1818,24 +1302,25 @@ describe("guarded fiscal correction API", () => {
 
       expect(disposition.ack).toHaveBeenCalledTimes(1);
       expect(disposition.retry).not.toHaveBeenCalled();
-      expect(correction).toMatchObject({
+      expect(storedCorrection(db, correction.id)).toMatchObject({
         status: "FAILED",
         failure_code: "WOMPI_INTENT_QUARANTINED",
         issuance_attempt_id: `issuance_attempt_existing_${documentStatus.toLowerCase()}`,
         processing_claim_id: `correction_processing_existing_${documentStatus.toLowerCase()}`
       });
-      expect(JSON.stringify(event)).toBe(eventBefore);
-      expect(document).toMatchObject({
+      expect(storedEvent(db, event.id)).toEqual(eventBefore);
+      expect(storedDocument(db, document.id)).toMatchObject({
         ...documentBefore,
+        updated_at: expect.any(String),
         fiscal_operation_claim_id: `fiscal_correction_${correction.id}`,
         fiscal_operation_claimed_at: expect.any(String),
         fiscal_operation_kind: "TRANSMISSION",
         fiscal_operation_event_id: null
       });
-      expect(db.nextSequence).toBe(sequenceBefore);
+      expect(nextSequence(db)).toBe(sequenceBefore);
       expect(sign).not.toHaveBeenCalled();
       expect(transmit).not.toHaveBeenCalled();
-      expectCorrectionAudits(db, correction, "FAILED");
+      expectCorrectionAudits(db, correction.id, "FAILED");
 
       await new IssuancePipeline(runtime).processDteDocument(document.id);
 
@@ -1844,7 +1329,7 @@ describe("guarded fiscal correction API", () => {
   );
 
   it("preclaims, signs, and transmits a bound legacy PENDING Wompi correction exactly once", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const payload = correctionWebhook({
       IdExterno: "di_bound_existing_pending",
       EnlacePago: {
@@ -1865,15 +1350,14 @@ describe("guarded fiscal correction API", () => {
       processing_started_at: "2026-07-18T12:01:00.000Z",
       mh_dispatch_started_at: null
     });
-    const intent = {
+    const intent = makeIntent({
       id: "di_bound_existing_pending",
-      status: "LINK_CREATED",
       wompi_id_enlace: 987654,
       gift_type: "DIEZMO"
-    };
+    });
     const plainDocument = buildCorrectedWompiCandidate({
       payload,
-      intent: intent as any,
+      intent,
       correction: correctionReceptor(),
       config: emisorConfig(),
       sequence: 84,
@@ -1909,16 +1393,14 @@ describe("guarded fiscal correction API", () => {
       reserved_codigo_generacion: document.codigo_generacion,
       reserved_numero_control: document.numero_control
     });
-    db.donationIntents.push(intent);
-    db.wompiEvents.push(event);
-    db.documents.push(document);
-    stubQueuedCorrectionLifecycle(correction, event, db);
-    const claimDocument = vi.mocked(
-      Repository.prototype.claimWompiFiscalCorrectionDocument
-    );
-    const signClaimedDocument = vi.mocked(
-      Repository.prototype.updateClaimedDocumentSigned
-    );
+    insertRow(db.sqlite, "donation_intents", intent);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "dte_documents", document);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
+    const claimedForSigning: unknown[] = [];
+    db.d1.pauseBefore(RECORD_SIGNATURE, () => {
+      claimedForSigning.push(storedDocument(db, document.id).fiscal_operation_claim_id);
+    });
     const runtime = correctionRuntime(db);
     runtime.MH_CERT_XML = await generatedCertificateXml("cert-password");
     runtime.MH_CERT_PASSWORD = "cert-password";
@@ -1938,35 +1420,18 @@ describe("guarded fiscal correction API", () => {
       issuanceAttemptId: correction.issuance_attempt_id!
     });
 
-    const documentClaimId = `fiscal_correction_${correction.id}`;
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(claimDocument).toHaveBeenCalledTimes(1);
-    expect(claimDocument).toHaveBeenCalledWith({
-      correctionId: correction.id,
-      processingClaimId: correction.processing_claim_id,
-      issuanceAttemptId: correction.issuance_attempt_id,
-      documentId: document.id
-    });
-    expect(signClaimedDocument).toHaveBeenCalledTimes(1);
-    expect(signClaimedDocument).toHaveBeenCalledWith(
-      document.id,
-      expect.any(String),
-      "PENDING",
-      documentClaimId
-    );
-    expect(claimDocument.mock.invocationCallOrder[0]).toBeLessThan(
-      signClaimedDocument.mock.invocationCallOrder[0]
-    );
+    expect(claimedForSigning).toEqual([`fiscal_correction_${correction.id}`]);
     expect(sign).toHaveBeenCalledTimes(1);
     expect(transmit).toHaveBeenCalledTimes(1);
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "ACCEPTED",
       failure_code: null,
       failure_message: null,
       completed_at: expect.any(String)
     });
-    expect(document).toMatchObject({
+    expect(storedDocument(db, document.id)).toMatchObject({
       status: "ACCEPTED",
       signed_jws: expect.any(String),
       sello_recibido: "SELLO-BOUND-EXISTING-PENDING",
@@ -1975,7 +1440,7 @@ describe("guarded fiscal correction API", () => {
       fiscal_operation_kind: null,
       fiscal_operation_event_id: null
     });
-    expectCorrectionAudits(db, correction, "ACCEPTED");
+    expectCorrectionAudits(db, correction.id, "ACCEPTED");
   });
 
   it.each([
@@ -1996,7 +1461,7 @@ describe("guarded fiscal correction API", () => {
     async ({ label, persistedCorrection, persistedGiftType, currentGiftType }) => {
       const suffix = label.replaceAll(" ", "_");
       const intentId = `di_mismatched_${suffix}`;
-      const db = correctionDb();
+      const db = await correctionDb();
       const payload = correctionWebhook({
         IdExterno: intentId,
         EnlacePago: {
@@ -2017,18 +1482,17 @@ describe("guarded fiscal correction API", () => {
         processing_started_at: "2026-07-18T12:01:00.000Z",
         mh_dispatch_started_at: null
       });
-      const currentIntent = {
+      const currentIntent = makeIntent({
         id: intentId,
-        status: "LINK_CREATED",
         wompi_id_enlace: 987654,
         gift_type: currentGiftType
-      };
+      });
       const persistedDocument = buildCorrectedWompiCandidate({
         payload,
         intent: {
           ...currentIntent,
           gift_type: persistedGiftType
-        } as any,
+        },
         correction: persistedCorrection,
         config: emisorConfig(),
         sequence: 85,
@@ -2064,10 +1528,10 @@ describe("guarded fiscal correction API", () => {
         reserved_codigo_generacion: document.codigo_generacion,
         reserved_numero_control: document.numero_control
       });
-      db.donationIntents.push(currentIntent);
-      db.wompiEvents.push(event);
-      db.documents.push(document);
-      stubQueuedCorrectionLifecycle(correction, event, db);
+      insertRow(db.sqlite, "donation_intents", currentIntent);
+      insertRow(db.sqlite, "wompi_events", event);
+      insertRow(db.sqlite, "dte_documents", document);
+      insertRow(db.sqlite, "fiscal_corrections", correction);
       const runtime = correctionRuntime(db);
       runtime.MH_CERT_XML = await generatedCertificateXml("cert-password");
       runtime.MH_CERT_PASSWORD = "cert-password";
@@ -2089,12 +1553,12 @@ describe("guarded fiscal correction API", () => {
 
       expect(disposition.ack).toHaveBeenCalledTimes(1);
       expect(disposition.retry).not.toHaveBeenCalled();
-      expect(correction).toMatchObject({
+      expect(storedCorrection(db, correction.id)).toMatchObject({
         status: "FAILED",
         failure_code: "FISCAL_CORRECTION_EXISTING_DOCUMENT_MISMATCH",
         completed_at: expect.any(String)
       });
-      expect(document).toMatchObject({
+      expect(storedDocument(db, document.id)).toMatchObject({
         status: "PENDING",
         signed_jws: null,
         sello_recibido: null,
@@ -2105,108 +1569,20 @@ describe("guarded fiscal correction API", () => {
       });
       expect(sign).not.toHaveBeenCalled();
       expect(transmit).not.toHaveBeenCalled();
-      expectCorrectionAudits(db, correction, "FAILED");
+      expectCorrectionAudits(db, correction.id, "FAILED");
     }
   );
 
   it("issues a corrected pre-CDE Wompi failure with its existing reservation", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
+    setNextSequence(db, 42);
     const codigoGeneracion = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
     const numeroControl = "DTE-15-M001P004-000000000000041";
-    const event = correctionEvent({
-      control_prefix: "M001P004",
-      control_sequence: 41,
-      reserved_numero_control: numeroControl,
-      reserved_codigo_generacion: codigoGeneracion
-    });
-    db.wompiEvents.push(event);
-    db.nextSequence = 42;
-    const rawBodyBefore = String(event.raw_body);
-    const intentsBefore = JSON.stringify(db.donationIntents);
-    const sequenceBefore = db.nextSequence;
-    const correction = correctionRecord({
-      wompi_event_id: String(event.id),
-      issuance_attempt_id: "issuance_attempt_corrected_1",
-      processing_claim_id: "correction_processing_corrected_1",
-      changed_fields_json: JSON.stringify([
-        "numDocumento",
-        "raw_body",
-        "numDocumento",
-        42
-      ])
-    });
-    stubCorrectionAuditReconciliation(correction, db);
-    const queued: IssuanceMessage[] = [];
-    vi.spyOn(Repository.prototype, "claimWompiFiscalCorrection").mockImplementation(async () => {
-      event.processed_at = null;
-      event.issuance_status = "RETRY_QUEUED";
-      event.issuance_attempt_id = correction.issuance_attempt_id;
-      return { kind: "claimed", correction };
-    });
-    vi.spyOn(Repository.prototype, "getFiscalCorrection").mockImplementation(async (id) =>
-      id === correction.id ? correction : null
-    );
-    vi.spyOn(Repository.prototype, "claimFiscalCorrectionProcessing").mockImplementation(async (input) => {
-      if (
-        input.id !== correction.id
-        || input.processingClaimId !== correction.processing_claim_id
-        || input.issuanceAttemptId !== correction.issuance_attempt_id
-        || correction.status !== "QUEUED"
-      ) {
-        return "busy";
-      }
-      correction.status = "PROCESSING";
-      correction.processing_started_at = new Date().toISOString();
-      return "claimed";
-    });
-    vi.spyOn(Repository.prototype, "markFiscalCorrectionMhDispatchStarted")
-      .mockImplementation(async (input) => {
-        const currentEvent = db.wompiEvents.find((candidate) =>
-          candidate.id === correction.wompi_event_id
-        );
-        const document = db.documents.find((candidate) =>
-          candidate.id === currentEvent?.created_document_id
-        );
-        if (
-          input.correctionId !== correction.id
-          || input.processingClaimId !== correction.processing_claim_id
-          || input.documentId !== document?.id
-          || input.documentClaimId !== `fiscal_correction_${correction.id}`
-          || input.signedJws !== document?.signed_jws
-        ) {
-          return false;
-        }
-        correction.mh_dispatch_started_at = new Date().toISOString();
-        return true;
-      });
-    vi.spyOn(Repository.prototype, "finalizeFiscalCorrection")
-      .mockImplementation(async (id, processingClaimId, outcome) => {
-        const currentEvent = db.wompiEvents.find((candidate) =>
-          candidate.id === correction.wompi_event_id
-        );
-        const document = db.documents.find((candidate) =>
-          candidate.id === currentEvent?.created_document_id
-        );
-        if (
-          id !== correction.id
-          || processingClaimId !== correction.processing_claim_id
-          || !document
-          || outcome.document?.documentId !== document.id
-          || outcome.document.documentClaimId !== `fiscal_correction_${correction.id}`
-          || outcome.document.signedJws !== document.signed_jws
-          || document.status !== outcome.status
-        ) {
-          return false;
-        }
-        correction.status = outcome.status;
-        correction.failure_code = outcome.failureCode ?? null;
-        correction.failure_message = outcome.failureMessage ?? null;
-        correction.completed_at = new Date().toISOString();
-        return true;
-      });
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    const event = insertRow(db.sqlite, "wompi_events", correctionEvent(
+      reservationOf({ codigo_generacion: codigoGeneracion, numero_control: numeroControl })
+    ));
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
     runtime.EMISOR_CONFIG_JSON = JSON.stringify({
       ...emisorConfig(),
       controlPrefix: "M009P009"
@@ -2215,55 +1591,41 @@ describe("guarded fiscal correction API", () => {
     runtime.MH_CERT_PASSWORD = "cert-password";
 
     const response = await worker.fetch(correctionRequest(
+      db,
       `/api/wompi-events/${String(event.id)}/correct-and-retry`,
       {
-        correctionRequestId: correction.request_id,
+        correctionRequestId: "11111111-1111-4111-8111-111111111111",
         receptor: correctionReceptor()
       }
     ), runtime);
-
     expect(response.status).toBe(202);
-    expect(queued).toEqual([expect.objectContaining({
-      fiscalCorrectionId: expect.any(String),
-      fiscalCorrectionProcessingClaimId: expect.any(String),
-      issuanceAttemptId: expect.any(String)
-    })]);
-    const ack = vi.fn();
-    const retry = vi.fn();
-    await worker.queue({
-      queue: "diezmossv-staging-example-issuance",
-      messages: [{
-        id: "msg_corrected_wompi_1",
-        timestamp: new Date(),
-        body: queued[0],
-        attempts: 1,
-        ack,
-        retry
-      }],
-      ackAll: vi.fn(),
-      retryAll: vi.fn()
-    } as unknown as MessageBatch<IssuanceMessage>, runtime);
+    expect(sent).toHaveLength(1);
+    const disposition = await consumeCorrectionMessage(runtime, sent[0]);
 
+    expect(disposition.ack).toHaveBeenCalledTimes(1);
+    expect(disposition.retry).not.toHaveBeenCalled();
+    const correction = onlyCorrection(db);
     expect(correction).toMatchObject({
       status: "ACCEPTED",
       failure_code: null,
       failure_message: null
     });
-    expect(ack).toHaveBeenCalledTimes(1);
-    expect(retry).not.toHaveBeenCalled();
-    const created = db.documents[0];
+    const created = onlyDocument(db);
     expect(created.numero_control).toBe(numeroControl);
     expect(created.codigo_generacion).toBe(codigoGeneracion);
     expect(JSON.parse(created.plain_json).receptor.numDocumento).toBe("100000027");
-    expect(db.nextSequence).toBe(sequenceBefore);
-    expect(event.raw_body).toBe(rawBodyBefore);
-    expect(JSON.stringify(db.donationIntents)).toBe(intentsBefore);
-    expectCorrectionAudits(db, correction, "ACCEPTED", ["numDocumento"], true);
+    expect(storedRows(db.sqlite, "document_sequences")).toEqual([
+      { environment: "00", control_prefix: "M001P004", next_value: 42 }
+    ]);
+    expect(storedEvent(db, event.id).raw_body).toBe(event.raw_body);
+    const changedFields = JSON.parse(correction.changed_fields_json) as string[];
+    expect(changedFields).toContain("numDocumento");
+    expectCorrectionAudits(db, correction.id, "ACCEPTED", changedFields);
   });
 
   it("validates before allocating one reservation for a corrected event without identifiers", async () => {
-    const db = correctionDb();
-    db.nextSequence = 51;
+    const db = await correctionDb();
+    setNextSequence(db, 51);
     const correction = correctionRecord({
       id: "fiscal_correction_unreserved",
       wompi_event_id: "wompi_correction_unreserved",
@@ -2280,13 +1642,13 @@ describe("guarded fiscal correction API", () => {
       reserved_numero_control: null,
       reserved_codigo_generacion: null
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     const runtime = correctionRuntime(db);
     runtime.MH_CERT_XML = await generatedCertificateXml("cert-password");
     runtime.MH_CERT_PASSWORD = "cert-password";
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db);
 
     const disposition = await consumeCorrectionMessage(runtime, {
       wompiEventId: String(event.id),
@@ -2297,18 +1659,18 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction.status).toBe("ACCEPTED");
-    expect(db.nextSequence).toBe(sequenceBefore + 1);
-    expect(db.documents).toHaveLength(1);
-    expect(db.documents[0].numero_control).toBe(
+    expect(storedCorrection(db, correction.id).status).toBe("ACCEPTED");
+    expect(nextSequence(db)).toBe(sequenceBefore + 1);
+    expect(storedRows(db.sqlite, "dte_documents")).toHaveLength(1);
+    expect(onlyDocument(db).numero_control).toBe(
       `DTE-15-M001P004-${String(sequenceBefore).padStart(15, "0")}`
     );
     expect(transmit).toHaveBeenCalledTimes(1);
   });
 
   it("does not allocate when the durable corrected candidate fails validation", async () => {
-    const db = correctionDb();
-    db.nextSequence = 56;
+    const db = await correctionDb();
+    setNextSequence(db, 56);
     const correction = correctionRecord({
       id: "fiscal_correction_invalid_candidate",
       wompi_event_id: "wompi_correction_invalid_candidate",
@@ -2330,15 +1692,15 @@ describe("guarded fiscal correction API", () => {
       reserved_numero_control: null,
       reserved_codigo_generacion: null
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const queued: IssuanceMessage[] = [];
     const sign = vi.spyOn(crypto.subtle, "sign");
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     const runtime = correctionRuntime(db, {
       send: async (message: IssuanceMessage) => queued.push(message)
     } as unknown as Queue<IssuanceMessage>);
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db);
 
     const disposition = await consumeCorrectionMessage(runtime, {
       wompiEventId: String(event.id),
@@ -2349,21 +1711,21 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "FAILED",
       failure_code: "FISCAL_CORRECTION_INVALID_CANDIDATE",
       mh_dispatch_started_at: null
     });
-    expect(event.issuance_claim_id ?? null).toBeNull();
-    expect(db.nextSequence).toBe(sequenceBefore);
-    expect(db.documents).toHaveLength(0);
+    expect(storedEvent(db, event.id).issuance_claim_id ?? null).toBeNull();
+    expect(nextSequence(db)).toBe(sequenceBefore);
+    expect(storedRows(db.sqlite, "dte_documents")).toHaveLength(0);
     expect(sign).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
 
     await new IssuancePipeline(runtime).sweepStalledWompiEvents();
 
     expect(queued).toHaveLength(0);
-    expect(event).toMatchObject({
+    expect(storedEvent(db, event.id)).toMatchObject({
       issuance_status: "FAILED",
       processed_at: expect.any(String),
       issuance_attempt_id: null,
@@ -2372,8 +1734,8 @@ describe("guarded fiscal correction API", () => {
   });
 
   it("acks a duplicate correction delivery without allocating or transmitting twice", async () => {
-    const db = correctionDb();
-    db.nextSequence = 61;
+    const db = await correctionDb();
+    setNextSequence(db, 61);
     const correction = correctionRecord({
       id: "fiscal_correction_duplicate",
       wompi_event_id: "wompi_correction_duplicate",
@@ -2390,8 +1752,8 @@ describe("guarded fiscal correction API", () => {
       reserved_numero_control: null,
       reserved_codigo_generacion: null
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     const runtime = correctionRuntime(db);
     runtime.MH_CERT_XML = await generatedCertificateXml("cert-password");
@@ -2402,7 +1764,7 @@ describe("guarded fiscal correction API", () => {
       fiscalCorrectionProcessingClaimId: correction.processing_claim_id,
       issuanceAttemptId: correction.issuance_attempt_id!
     };
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db);
 
     const first = await consumeCorrectionMessage(runtime, body, "msg_correction_duplicate_1");
     const second = await consumeCorrectionMessage(runtime, body, "msg_correction_duplicate_2");
@@ -2411,14 +1773,14 @@ describe("guarded fiscal correction API", () => {
     expect(second.ack).toHaveBeenCalledTimes(1);
     expect(first.retry).not.toHaveBeenCalled();
     expect(second.retry).not.toHaveBeenCalled();
-    expect(correction.status).toBe("ACCEPTED");
-    expect(db.nextSequence).toBe(sequenceBefore + 1);
-    expect(db.documents).toHaveLength(1);
+    expect(storedCorrection(db, correction.id).status).toBe("ACCEPTED");
+    expect(nextSequence(db)).toBe(sequenceBefore + 1);
+    expect(storedRows(db.sqlite, "dte_documents")).toHaveLength(1);
     expect(transmit).toHaveBeenCalledTimes(1);
   });
 
   it("allows only the correction CAS winner to transmit under concurrent delivery", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const correction = correctionRecord({
       id: "fiscal_correction_concurrent_dispatch",
       wompi_event_id: "wompi_correction_concurrent_dispatch",
@@ -2439,74 +1801,57 @@ describe("guarded fiscal correction API", () => {
         DocumentoIdentidad: "10000002-7"
       }
     });
-    const intent = {
+    const intent = insertRow(db.sqlite, "donation_intents", makeIntent({
       id: "di_concurrent_correction",
-      status: "LINK_CREATED",
       wompi_id_enlace: 987655,
       gift_type: "DIEZMO"
-    };
-    const document = buildCorrectedWompiCandidate({
+    }));
+    const plainDocument = buildCorrectedWompiCandidate({
       payload,
-      intent: intent as any,
+      intent,
       correction: correctionReceptor(),
       config: emisorConfig(),
       sequence: 62,
       environment: "00"
     });
-    const identifiers = (document.identificacion ?? {}) as Record<string, unknown>;
-    const documentId = "dte_correction_concurrent_dispatch";
-    const event = correctionEvent({
-      id: correction.wompi_event_id,
-      transaction_id: payload.IdTransaccion,
-      raw_body: JSON.stringify(payload),
-      processed_at: "2026-07-18T12:02:00.000Z",
-      created_document_id: documentId,
-      issuance_status: "DOCUMENT_CREATED",
-      issuance_attempt_id: correction.issuance_attempt_id,
-      control_prefix: "M001P004",
-      control_sequence: 62,
-      reserved_codigo_generacion: String(identifiers.codigoGeneracion),
-      reserved_numero_control: String(identifiers.numeroControl)
-    });
-    db.donationIntents.push(intent);
-    db.wompiEvents.push(event);
-    db.documents.push(testDocument({
-      id: documentId,
-      wompi_event_id: String(event.id),
+    const identifiers = (plainDocument.identificacion ?? {}) as Record<string, unknown>;
+    const document = testDocument({
+      id: "dte_correction_concurrent_dispatch",
+      wompi_event_id: correction.wompi_event_id,
       status: "SIGNED",
-      plain_json: JSON.stringify(document),
+      plain_json: JSON.stringify(plainDocument),
       signed_jws: "signed-corrected-document",
       sello_recibido: null,
       mh_estado: null,
       accepted_at: null,
+      post_accept_finalized_at: null,
       codigo_generacion: String(identifiers.codigoGeneracion),
       numero_control: String(identifiers.numeroControl),
       fiscal_operation_claim_id: `fiscal_correction_${correction.id}`,
       fiscal_operation_claimed_at: "2026-07-18T12:02:01.000Z",
       fiscal_operation_kind: "TRANSMISSION"
-    }));
-    stubQueuedCorrectionLifecycle(correction, event, db);
-    let arrivals = 0;
-    let releaseArrivals!: () => void;
-    const bothArrived = new Promise<void>((resolve) => {
-      releaseArrivals = resolve;
     });
-    vi.spyOn(Repository.prototype, "markFiscalCorrectionMhDispatchStarted")
-      .mockImplementation(async (input) => {
-        expect(input).toEqual({
-          correctionId: correction.id,
-          processingClaimId: correction.processing_claim_id,
-          documentId,
-          documentClaimId: `fiscal_correction_${correction.id}`,
-          signedJws: "signed-corrected-document"
-        });
-        arrivals += 1;
-        if (arrivals === 2) releaseArrivals();
-        await bothArrived;
-        if (correction.mh_dispatch_started_at) return false;
-        correction.mh_dispatch_started_at = "2026-07-18T12:03:00.000Z";
-        return true;
-      });
+    const event = insertRow(db.sqlite, "wompi_events", correctionEvent({
+      id: correction.wompi_event_id,
+      transaction_id: payload.IdTransaccion,
+      raw_body: JSON.stringify(payload),
+      processed_at: "2026-07-18T12:02:00.000Z",
+      created_document_id: document.id,
+      issuance_status: "DOCUMENT_CREATED",
+      issuance_attempt_id: correction.issuance_attempt_id,
+      ...reservationOf(document)
+    }));
+    insertRow(db.sqlite, "dte_documents", document);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
+    // Neither delivery may record its dispatch until both are about to.
+    let release!: () => void;
+    const bothArrived = new Promise<void>((resolve) => { release = resolve; });
+    let arrivals = 0;
+    db.d1.pauseBefore(RECORD_DISPATCH, () => {
+      arrivals += 1;
+      if (arrivals === 2) release();
+      return bothArrived;
+    }, { times: 2 });
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockResolvedValue({
       accepted: true,
       estado: "PROCESADO",
@@ -2531,18 +1876,18 @@ describe("guarded fiscal correction API", () => {
     expect(transmit).toHaveBeenCalledTimes(1);
     expect(first.ack.mock.calls.length + second.ack.mock.calls.length).toBe(1);
     expect(first.retry.mock.calls.length + second.retry.mock.calls.length).toBe(1);
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "ACCEPTED",
-      mh_dispatch_started_at: "2026-07-18T12:03:00.000Z"
+      mh_dispatch_started_at: expect.any(String)
     });
-    expect(db.documents[0]).toMatchObject({
+    expect(onlyDocument(db)).toMatchObject({
       status: "ACCEPTED",
       sello_recibido: "SELLO-CONCURRENT-CORRECTION"
     });
   });
 
   it("keeps a durable MH acceptance when post-accept bookkeeping throws", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const correction = correctionRecord({
       id: "fiscal_correction_post_accept_failure",
       wompi_event_id: "wompi_correction_post_accept_failure",
@@ -2555,10 +1900,9 @@ describe("guarded fiscal correction API", () => {
       issuance_status: "RETRY_QUEUED",
       issuance_attempt_id: correction.issuance_attempt_id
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
-    vi.spyOn(Repository.prototype, "claimDocumentPostAcceptFinalization")
-      .mockRejectedValueOnce(new Error("injected post-accept bookkeeping failure"));
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
+    db.d1.failOn(CLAIM_POST_ACCEPT);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     const runtime = correctionRuntime(db);
     runtime.MH_CERT_XML = await generatedCertificateXml("cert-password");
@@ -2574,17 +1918,17 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
     expect(transmit).toHaveBeenCalledTimes(1);
-    expect(db.documents[0]).toMatchObject({
+    expect(onlyDocument(db)).toMatchObject({
       status: "ACCEPTED",
       post_accept_finalized_at: null
     });
-    expect(correction.status).toBe("ACCEPTED");
-    expectCorrectionAudits(db, correction, "ACCEPTED");
+    expect(storedCorrection(db, correction.id).status).toBe("ACCEPTED");
+    expectCorrectionAudits(db, correction.id, "ACCEPTED");
   });
 
   it("acks missing or stale correction ownership without allocating, signing, or transmitting", async () => {
-    const db = correctionDb();
-    db.nextSequence = 71;
+    const db = await correctionDb();
+    setNextSequence(db, 71);
     const correction = correctionRecord({
       id: "fiscal_correction_stale_ownership",
       wompi_event_id: "wompi_correction_stale_ownership",
@@ -2601,13 +1945,13 @@ describe("guarded fiscal correction API", () => {
       reserved_numero_control: null,
       reserved_codigo_generacion: null
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const sign = vi.spyOn(crypto.subtle, "sign");
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const runtime = correctionRuntime(db);
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db);
     const messages: IssuanceMessage[] = [
       {
         wompiEventId: String(event.id),
@@ -2648,16 +1992,16 @@ describe("guarded fiscal correction API", () => {
       expect(disposition.ack).toHaveBeenCalledTimes(1);
       expect(disposition.retry).not.toHaveBeenCalled();
     }
-    expect(correction.status).toBe("QUEUED");
-    expect(event.issuance_claim_id ?? null).toBeNull();
-    expect(db.nextSequence).toBe(sequenceBefore);
-    expect(db.documents).toHaveLength(0);
+    expect(storedCorrection(db, correction.id).status).toBe("QUEUED");
+    expect(storedEvent(db, event.id).issuance_claim_id ?? null).toBeNull();
+    expect(nextSequence(db)).toBe(sequenceBefore);
+    expect(storedRows(db.sqlite, "dte_documents")).toHaveLength(0);
     expect(sign).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
   });
 
   it("finalizes a corrected CDE rejected by MH as REJECTED", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const correction = correctionRecord({
       id: "fiscal_correction_rejected",
       wompi_event_id: "wompi_correction_rejected",
@@ -2670,10 +2014,10 @@ describe("guarded fiscal correction API", () => {
       issuance_status: "RETRY_QUEUED",
       issuance_attempt_id: correction.issuance_attempt_id
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockImplementation(async () => {
-      expect(correction.mh_dispatch_started_at).toBeTruthy();
+      expect(storedCorrection(db, correction.id).mh_dispatch_started_at).toBeTruthy();
       return {
         accepted: false,
         estado: "RECHAZADO",
@@ -2696,19 +2040,19 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
     expect(transmit).toHaveBeenCalledTimes(1);
-    expect(correction.status).toBe("REJECTED");
-    expect(correction.mh_dispatch_started_at).toBeTruthy();
-    expect(db.documents[0]).toMatchObject({
+    expect(storedCorrection(db, correction.id).status).toBe("REJECTED");
+    expect(storedCorrection(db, correction.id).mh_dispatch_started_at).toBeTruthy();
+    expect(onlyDocument(db)).toMatchObject({
       status: "REJECTED",
       fiscal_operation_claim_id: null
     });
-    expectCorrectionAudits(db, correction, "REJECTED");
+    expectCorrectionAudits(db, correction.id, "REJECTED");
   });
 
   it.each(["ACCEPTED", "REJECTED"] as const)(
     "recovers a known %s correction when terminal DTE persistence is followed by a finalization crash",
     async (terminalStatus) => {
-      const db = correctionDb();
+      const db = await correctionDb();
       const suffix = terminalStatus.toLowerCase();
       const correction = correctionRecord({
         id: `fiscal_correction_terminal_crash_${suffix}`,
@@ -2722,18 +2066,9 @@ describe("guarded fiscal correction API", () => {
         issuance_status: "RETRY_QUEUED",
         issuance_attempt_id: correction.issuance_attempt_id
       });
-      db.wompiEvents.push(event);
-      stubQueuedCorrectionLifecycle(correction, event, db);
-      const finalize = vi.mocked(
-        Repository.prototype.finalizeFiscalCorrection
-      );
-      const finalizeImplementation = finalize.getMockImplementation();
-      if (!finalizeImplementation) {
-        throw new Error("expected fiscal correction finalization stub");
-      }
-      finalize
-        .mockRejectedValueOnce(new Error("injected post-MH finalization crash"))
-        .mockImplementation(finalizeImplementation);
+      insertRow(db.sqlite, "wompi_events", event);
+      insertRow(db.sqlite, "fiscal_corrections", correction);
+      db.d1.failOn(FINALIZE_CORRECTION);
       const transmit = vi.spyOn(MhClient.prototype, "transmitDte")
         .mockResolvedValue({
           accepted: terminalStatus === "ACCEPTED",
@@ -2758,17 +2093,17 @@ describe("guarded fiscal correction API", () => {
       expect(disposition.ack).toHaveBeenCalledTimes(1);
       expect(disposition.retry).not.toHaveBeenCalled();
       expect(transmit).toHaveBeenCalledTimes(1);
-      expect(correction.status).toBe(terminalStatus);
-      expect(db.documents[0]).toMatchObject({
+      expect(storedCorrection(db, correction.id).status).toBe(terminalStatus);
+      expect(onlyDocument(db)).toMatchObject({
         status: terminalStatus,
         fiscal_operation_claim_id: null
       });
-      expectCorrectionAudits(db, correction, terminalStatus);
+      expectCorrectionAudits(db, correction.id, terminalStatus);
     }
   );
 
-  it("marks a proven MH pre-dispatch correction failure FAILED and clears claims", async () => {
-    const db = correctionDb();
+  it("marks a proven MH pre-dispatch correction failure FAILED and defers its CDE", async () => {
+    const db = await correctionDb();
     const correction = correctionRecord({
       id: "fiscal_correction_pre_dispatch",
       wompi_event_id: "wompi_correction_pre_dispatch",
@@ -2781,8 +2116,8 @@ describe("guarded fiscal correction API", () => {
       issuance_status: "RETRY_QUEUED",
       issuance_attempt_id: correction.issuance_attempt_id
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockRejectedValue(
       new MhPreDispatchError("MH auth unavailable", new Error("auth unavailable"))
     );
@@ -2800,20 +2135,21 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
     expect(transmit).toHaveBeenCalledTimes(1);
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "FAILED",
       mh_dispatch_started_at: null,
       failure_code: "MH_PRE_DISPATCH_ERROR"
     });
-    expect(db.documents[0]).toMatchObject({
-      status: "FAILED",
+    expect(onlyDocument(db)).toMatchObject({
+      status: "SIGNED",
+      transmission_deferred_at: expect.any(String),
       fiscal_operation_claim_id: null
     });
-    expectCorrectionAudits(db, correction, "FAILED");
+    expectCorrectionAudits(db, correction.id, "FAILED");
   });
 
   it("keeps an ambiguous corrected MH dispatch claimed and REVIEW_REQUIRED", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const correction = correctionRecord({
       id: "fiscal_correction_uncertain",
       wompi_event_id: "wompi_correction_uncertain",
@@ -2826,10 +2162,10 @@ describe("guarded fiscal correction API", () => {
       issuance_status: "RETRY_QUEUED",
       issuance_attempt_id: correction.issuance_attempt_id
     });
-    db.wompiEvents.push(event);
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockImplementation(async () => {
-      expect(correction.mh_dispatch_started_at).toBeTruthy();
+      expect(storedCorrection(db, correction.id).mh_dispatch_started_at).toBeTruthy();
       throw new Error("connection reset after request write");
     });
     const runtime = correctionRuntime(db);
@@ -2846,21 +2182,21 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
     expect(transmit).toHaveBeenCalledTimes(1);
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "REVIEW_REQUIRED",
       mh_dispatch_started_at: expect.any(String),
       failure_code: "MH_DISPATCH_UNCERTAIN"
     });
-    expect(db.documents[0]).toMatchObject({
+    expect(onlyDocument(db)).toMatchObject({
       status: "SIGNED",
       fiscal_operation_claim_id: `fiscal_correction_${correction.id}`,
       fiscal_operation_kind: "TRANSMISSION"
     });
-    expectCorrectionAudits(db, correction, "REVIEW_REQUIRED");
+    expectCorrectionAudits(db, correction.id, "REVIEW_REQUIRED");
   });
 
   it("turns a redelivered post-boundary PROCESSING correction into REVIEW_REQUIRED", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const documentId = "dte_correction_post_boundary_redelivery";
     const correction = correctionRecord({
       id: "fiscal_correction_post_boundary_redelivery",
@@ -2878,8 +2214,8 @@ describe("guarded fiscal correction API", () => {
       issuance_status: "DOCUMENT_CREATED",
       issuance_attempt_id: correction.issuance_attempt_id
     });
-    db.wompiEvents.push(event);
-    db.documents.push(testDocument({
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "dte_documents", testDocument({
       id: documentId,
       wompi_event_id: String(correction.wompi_event_id),
       status: "SIGNED",
@@ -2888,7 +2224,7 @@ describe("guarded fiscal correction API", () => {
       fiscal_operation_claimed_at: "2026-07-18T12:01:59.000Z",
       fiscal_operation_kind: "TRANSMISSION"
     }));
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     const runtime = correctionRuntime(db);
 
@@ -2902,7 +2238,7 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "REVIEW_REQUIRED",
       mh_dispatch_started_at: "2026-07-18T12:02:00.000Z",
       failure_code: "MH_DISPATCH_UNCERTAIN"
@@ -2912,7 +2248,7 @@ describe("guarded fiscal correction API", () => {
   it.each(["ACCEPTED", "REJECTED"] as const)(
     "finalizes a redelivered post-boundary correction from its durable %s DTE without redispatching",
     async (terminalStatus) => {
-      const db = correctionDb();
+      const db = await correctionDb();
       const suffix = terminalStatus.toLowerCase();
       const documentId = `dte_correction_terminal_redelivery_${suffix}`;
       const correction = correctionRecord({
@@ -2924,15 +2260,7 @@ describe("guarded fiscal correction API", () => {
         processing_started_at: "2026-07-18T12:01:00.000Z",
         mh_dispatch_started_at: "2026-07-18T12:02:00.000Z"
       });
-      const event = correctionEvent({
-        id: correction.wompi_event_id,
-        processed_at: "2026-07-18T12:01:30.000Z",
-        created_document_id: documentId,
-        issuance_status: "DOCUMENT_CREATED",
-        issuance_attempt_id: correction.issuance_attempt_id
-      });
-      db.wompiEvents.push(event);
-      db.documents.push(testDocument({
+      const document = testDocument({
         id: documentId,
         wompi_event_id: String(correction.wompi_event_id),
         status: terminalStatus,
@@ -2942,8 +2270,18 @@ describe("guarded fiscal correction API", () => {
         fiscal_operation_kind: null,
         post_accept_finalized_at:
           terminalStatus === "ACCEPTED" ? "2026-07-18T12:03:00.000Z" : null
-      }));
-      stubQueuedCorrectionLifecycle(correction, event, db);
+      });
+      const event = correctionEvent({
+        id: correction.wompi_event_id,
+        processed_at: "2026-07-18T12:01:30.000Z",
+        created_document_id: documentId,
+        issuance_status: "DOCUMENT_CREATED",
+        issuance_attempt_id: correction.issuance_attempt_id,
+        ...reservationOf(document)
+      });
+      insertRow(db.sqlite, "wompi_events", event);
+      insertRow(db.sqlite, "dte_documents", document);
+      insertRow(db.sqlite, "fiscal_corrections", correction);
       const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
       const runtime = correctionRuntime(db);
 
@@ -2957,17 +2295,17 @@ describe("guarded fiscal correction API", () => {
       expect(disposition.ack).toHaveBeenCalledTimes(1);
       expect(disposition.retry).not.toHaveBeenCalled();
       expect(transmit).not.toHaveBeenCalled();
-      expect(correction).toMatchObject({
+      expect(storedCorrection(db, correction.id)).toMatchObject({
         status: terminalStatus,
         mh_dispatch_started_at: "2026-07-18T12:02:00.000Z",
         failure_code: null
       });
-      expectCorrectionAudits(db, correction, terminalStatus);
+      expectCorrectionAudits(db, correction.id, terminalStatus);
     }
   );
 
   it("retries token-owned safe pre-dispatch work while its CDE claim is busy", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const correction = correctionRecord({
       id: "fiscal_correction_safe_busy",
       wompi_event_id: "wompi_correction_safe_busy",
@@ -2998,8 +2336,8 @@ describe("guarded fiscal correction API", () => {
       issuance_status: "DOCUMENT_CREATED",
       issuance_attempt_id: correction.issuance_attempt_id
     });
-    db.wompiEvents.push(event);
-    db.documents.push(testDocument({
+    insertRow(db.sqlite, "wompi_events", event);
+    insertRow(db.sqlite, "dte_documents", testDocument({
       id: "dte_correction_safe_busy",
       wompi_event_id: String(event.id),
       status: "SIGNED",
@@ -3014,7 +2352,7 @@ describe("guarded fiscal correction API", () => {
       fiscal_operation_claimed_at: "2026-07-18T12:02:01.000Z",
       fiscal_operation_kind: "TRANSMISSION"
     }));
-    stubQueuedCorrectionLifecycle(correction, event, db);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const runtime = correctionRuntime(db);
@@ -3029,23 +2367,23 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).not.toHaveBeenCalled();
     expect(disposition.retry).toHaveBeenCalledTimes(1);
     expect(transmit).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "PROCESSING",
       mh_dispatch_started_at: null
     });
-    expect(db.documents[0].fiscal_operation_claim_id).toBe("foreign-safe-predispatch-claim");
+    expect(onlyDocument(db).fiscal_operation_claim_id).toBe("foreign-safe-predispatch-claim");
   });
 
   it("fences a reserved direct correction before signing after recovery rotates ownership", async () => {
-    const db = correctionDb();
-    db.nextSequence = 89;
-    const source = rejectedCorrectionDocument({
+    const db = await correctionDb();
+    setNextSequence(db, 89);
+    const source = insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument({
       id: "doc_correction_signing_fence",
       fiscal_operation_claim_id: "fiscal_claim_signing_fence",
       fiscal_operation_claimed_at: "2026-07-18T12:00:00.000Z",
       fiscal_operation_kind: "TRANSMISSION"
-    });
-    const correction = correctionRecord({
+    }));
+    const correction = insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
       id: "fiscal_correction_signing_fence",
       target_kind: "DTE_DOCUMENT",
       wompi_event_id: null,
@@ -3054,52 +2392,11 @@ describe("guarded fiscal correction API", () => {
       fiscal_claim_id: "fiscal_claim_signing_fence",
       processing_claim_id: "correction_processing_signing_old",
       source_document_snapshot_json: JSON.stringify(source)
-    });
-    db.documents.push(source);
-    stubDocumentCorrectionLifecycle(correction, db);
-
-    const reserve = vi.mocked(
-      Repository.prototype.reserveFiscalCorrectionDocumentIdentifiers
-    );
-    const reserveImplementation = reserve.getMockImplementation();
-    if (!reserveImplementation) throw new Error("expected reservation fixture");
-    let reservationCall = 0;
-    let releaseOldReservation!: () => void;
-    let markOldReserved!: () => void;
-    const oldReserved = new Promise<void>((resolve) => {
-      markOldReserved = resolve;
-    });
-    const reservationGate = new Promise<void>((resolve) => {
-      releaseOldReservation = resolve;
-    });
-    reserve.mockImplementation(async (input) => {
-      const result = await reserveImplementation(input);
-      reservationCall += 1;
-      if (reservationCall === 1) {
-        markOldReserved();
-        await reservationGate;
-      }
-      return result;
-    });
-    vi.spyOn(Repository.prototype, "recoverFiscalCorrectionProcessingClaim")
-      .mockImplementation(async (input) => {
-        if (
-          input.id !== correction.id
-          || input.currentProcessingClaimId !== correction.processing_claim_id
-        ) {
-          return null;
-        }
-        correction.processing_claim_id = input.nextProcessingClaimId;
-        correction.processing_started_at = new Date().toISOString();
-        return correction;
-      });
+    }));
     const runtime = correctionRuntime(db);
     runtime.MH_CERT_XML = await generatedCertificateXml("cert-password");
     runtime.MH_CERT_PASSWORD = "cert-password";
     const sign = vi.spyOn(crypto.subtle, "sign");
-    const prepare = vi.mocked(
-      Repository.prototype.prepareClaimedFiscalCorrectionDocument
-    );
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockResolvedValue({
       accepted: true,
       estado: "PROCESADO",
@@ -3107,36 +2404,35 @@ describe("guarded fiscal correction API", () => {
       observaciones: [],
       raw: { estado: "PROCESADO" }
     });
-    const oldMessage = consumeCorrectionMessage(runtime, {
+    // The old delivery holds its reservation. Recovery hands the correction to a new
+    // owner before that delivery renews its lease to sign.
+    db.d1.pauseBefore(RENEW_SIGNING_LEASE, async () => {
+      const recovered = await new Repository(runtime.DB).recoverFiscalCorrectionProcessingClaim({
+        id: correction.id,
+        currentProcessingClaimId: "correction_processing_signing_old",
+        nextProcessingClaimId: "correction_processing_signing_new",
+        staleBefore: "2099-01-01T00:00:00.000Z"
+      });
+      expect(recovered).toMatchObject({
+        processing_claim_id: "correction_processing_signing_new",
+        reserved_control_sequence: 89,
+        reserved_numero_control: "DTE-15-M001P004-000000000000089"
+      });
+    });
+
+    const oldDisposition = await consumeCorrectionMessage(runtime, {
       advancedDocumentId: source.id,
       fiscalCorrectionId: correction.id,
       fiscalCorrectionProcessingClaimId: "correction_processing_signing_old",
       fiscalClaimId: correction.fiscal_claim_id!
     });
-    await oldReserved;
-
-    const recovered = await new Repository(runtime.DB)
-      .recoverFiscalCorrectionProcessingClaim({
-        id: correction.id,
-        currentProcessingClaimId: "correction_processing_signing_old",
-        nextProcessingClaimId: "correction_processing_signing_new",
-        staleBefore: "2030-01-01T00:00:00.000Z"
-      });
-    expect(recovered).toMatchObject({
-      processing_claim_id: "correction_processing_signing_new",
-      reserved_control_sequence: 89,
-      reserved_numero_control: "DTE-15-M001P004-000000000000089"
-    });
-    releaseOldReservation();
-    const oldDisposition = await oldMessage;
 
     expect(oldDisposition.ack).toHaveBeenCalledTimes(1);
     expect(oldDisposition.retry).not.toHaveBeenCalled();
     expect(sign).not.toHaveBeenCalled();
-    expect(prepare).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
-    expect(db.nextSequence).toBe(90);
-    expect(source.status).toBe("REJECTED");
+    expect(nextSequence(db)).toBe(90);
+    expect(storedDocument(db, source.id).status).toBe("REJECTED");
 
     const newDisposition = await consumeCorrectionMessage(runtime, {
       advancedDocumentId: source.id,
@@ -3147,21 +2443,21 @@ describe("guarded fiscal correction API", () => {
     expect(newDisposition.ack).toHaveBeenCalledTimes(1);
     expect(newDisposition.retry).not.toHaveBeenCalled();
     expect(sign).toHaveBeenCalledTimes(1);
-    expect(prepare).toHaveBeenCalledTimes(1);
     expect(transmit).toHaveBeenCalledTimes(1);
-    expect(db.nextSequence).toBe(90);
-    expect(correction.status).toBe("ACCEPTED");
+    expect(nextSequence(db)).toBe(90);
+    expect(storedDocument(db, source.id).numero_control).toBe("DTE-15-M001P004-000000000000089");
+    expect(storedCorrection(db, correction.id).status).toBe("ACCEPTED");
   });
 
   it("does not dispatch when a corrected document loses its exact claim before the marker", async () => {
-    const db = correctionDb();
-    const source = rejectedCorrectionDocument({
+    const db = await correctionDb();
+    const source = insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument({
       id: "doc_correction_dispatch_owner_lost",
       fiscal_operation_claim_id: "fiscal_claim_dispatch_owner_lost",
       fiscal_operation_claimed_at: "2026-07-18T12:00:00.000Z",
       fiscal_operation_kind: "TRANSMISSION"
-    });
-    const correction = correctionRecord({
+    }));
+    const correction = insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
       id: "fiscal_correction_dispatch_owner_lost",
       target_kind: "DTE_DOCUMENT",
       wompi_event_id: null,
@@ -3170,16 +2466,12 @@ describe("guarded fiscal correction API", () => {
       fiscal_claim_id: "fiscal_claim_dispatch_owner_lost",
       processing_claim_id: "correction_processing_dispatch_owner_lost",
       source_document_snapshot_json: JSON.stringify(source)
+    }));
+    db.d1.pauseBefore(RECORD_DISPATCH, () => {
+      db.sqlite
+        .prepare("UPDATE dte_documents SET fiscal_operation_claim_id = ? WHERE id = ?")
+        .run("foreign-claim-before-marker", source.id);
     });
-    db.documents.push(source);
-    stubDocumentCorrectionLifecycle(correction, db);
-    let markerInput: unknown;
-    vi.spyOn(Repository.prototype, "markFiscalCorrectionMhDispatchStarted")
-      .mockImplementation(async (input: any) => {
-        markerInput = input;
-        source.fiscal_operation_claim_id = "foreign-claim-before-marker";
-        return false;
-      });
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const runtime = correctionRuntime(db);
@@ -3196,26 +2488,18 @@ describe("guarded fiscal correction API", () => {
     expect(disposition.ack).not.toHaveBeenCalled();
     expect(disposition.retry).toHaveBeenCalledTimes(1);
     expect(transmit).not.toHaveBeenCalled();
-    expect(markerInput).toEqual({
-      correctionId: correction.id,
-      processingClaimId: correction.processing_claim_id,
-      documentId: source.id,
-      documentClaimId: correction.fiscal_claim_id,
-      signedJws: expect.any(String)
-    });
-    expect((markerInput as { signedJws: string }).signedJws).not.toBe(
-      "original.signed.jws"
-    );
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "PROCESSING",
       mh_dispatch_started_at: null
     });
-    expect(source.fiscal_operation_claim_id).toBe("foreign-claim-before-marker");
+    const corrected = storedDocument(db, source.id);
+    expect(corrected.signed_jws).not.toBe("original.signed.jws");
+    expect(corrected.fiscal_operation_claim_id).toBe("foreign-claim-before-marker");
   });
 
   it("rebuilds a claimed direct rejected document from its immutable snapshot", async () => {
-    const db = correctionDb();
-    db.nextSequence = 91;
+    const db = await correctionDb();
+    setNextSequence(db, 91);
     const source = rejectedCorrectionDocument({
       id: "doc_rejected_direct_correction",
       fiscal_operation_claim_id: "fiscal_claim_direct_correction",
@@ -3236,8 +2520,8 @@ describe("guarded fiscal correction API", () => {
       })),
       source_document_snapshot_json: JSON.stringify(source)
     });
-    db.documents.push(source);
-    stubDocumentCorrectionLifecycle(correction, db);
+    insertRow(db.sqlite, "dte_documents", source);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockResolvedValue({
       accepted: true,
       estado: "PROCESADO",
@@ -3253,7 +2537,7 @@ describe("guarded fiscal correction API", () => {
       codigoGeneracion: source.codigo_generacion,
       numeroControl: source.numero_control
     };
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db);
 
     const disposition = await consumeCorrectionMessage(runtime, {
       advancedDocumentId: correction.document_id!,
@@ -3264,10 +2548,10 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction.status).toBe("ACCEPTED");
-    expect(db.nextSequence).toBe(sequenceBefore + 1);
-    expect(db.documents).toHaveLength(1);
-    const updated = db.documents[0];
+    expect(storedCorrection(db, correction.id).status).toBe("ACCEPTED");
+    expect(nextSequence(db)).toBe(sequenceBefore + 1);
+    expect(storedRows(db.sqlite, "dte_documents")).toHaveLength(1);
+    const updated = onlyDocument(db);
     const corrected = JSON.parse(updated.plain_json) as Record<string, any>;
     expect(updated.id).toBe(source.id);
     expect(updated.wompi_event_id).toBeNull();
@@ -3289,8 +2573,8 @@ describe("guarded fiscal correction API", () => {
   });
 
   it("fails a queued production direct correction before reservation, signing, or transmission", async () => {
-    const db = correctionDb();
-    db.nextSequence = 95;
+    const db = await correctionDb();
+    setNextSequence(db, 95, "01");
     const source = rejectedProductionCorrectionDocument({
       id: "doc_production_direct_correction",
       fiscal_operation_claim_id: "fiscal_claim_production_direct",
@@ -3311,16 +2595,13 @@ describe("guarded fiscal correction API", () => {
       })),
       source_document_snapshot_json: JSON.stringify(source)
     });
-    db.documents.push(source);
-    stubDocumentCorrectionLifecycle(correction, db);
-    const reserve = vi.mocked(
-      Repository.prototype.reserveFiscalCorrectionDocumentIdentifiers
-    );
+    insertRow(db.sqlite, "dte_documents", source);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const sign = vi.spyOn(crypto.subtle, "sign");
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     const runtime = correctionRuntime(db);
     runtime.APP_ENV = "production";
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db, "01");
 
     const disposition = await consumeCorrectionMessage(runtime, {
       advancedDocumentId: source.id,
@@ -3331,26 +2612,26 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "FAILED",
-      failure_code: "FISCAL_CORRECTION_DIRECT_GENERATION_DISABLED"
+      failure_code: "FISCAL_CORRECTION_DIRECT_GENERATION_DISABLED",
+      reserved_numero_control: null
     });
-    expect(source).toMatchObject({
+    expect(storedDocument(db, source.id)).toMatchObject({
       status: "REJECTED",
       fiscal_operation_claim_id: null,
       fiscal_operation_claimed_at: null,
       fiscal_operation_kind: null
     });
-    expect(db.nextSequence).toBe(sequenceBefore);
-    expect(reserve).not.toHaveBeenCalled();
+    expect(nextSequence(db, "01")).toBe(sequenceBefore);
     expect(sign).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
-    expectCorrectionAudits(db, correction, "FAILED");
+    expectCorrectionAudits(db, correction.id, "FAILED");
   });
 
   it("restores and retires a pre-fix signed production direct correction without transmitting", async () => {
-    const db = correctionDb();
-    db.nextSequence = 96;
+    const db = await correctionDb();
+    setNextSequence(db, 96, "01");
     const fiscalClaimId = "fiscal_claim_production_signed";
     const rejectedSnapshot = rejectedProductionCorrectionDocument({
       id: "doc_production_signed_correction",
@@ -3394,11 +2675,8 @@ describe("guarded fiscal correction API", () => {
       })),
       source_document_snapshot_json: JSON.stringify(rejectedSnapshot)
     });
-    db.documents.push(signed);
-    stubDocumentCorrectionLifecycle(correction, db);
-    const reserve = vi.mocked(
-      Repository.prototype.reserveFiscalCorrectionDocumentIdentifiers
-    );
+    insertRow(db.sqlite, "dte_documents", signed);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const sign = vi.spyOn(crypto.subtle, "sign");
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockResolvedValue({
       accepted: true,
@@ -3409,7 +2687,7 @@ describe("guarded fiscal correction API", () => {
     });
     const runtime = correctionRuntime(db);
     runtime.APP_ENV = "production";
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db, "01");
 
     const disposition = await consumeCorrectionMessage(runtime, {
       advancedDocumentId: signed.id,
@@ -3420,11 +2698,12 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "FAILED",
-      failure_code: "FISCAL_CORRECTION_DIRECT_GENERATION_DISABLED"
+      failure_code: "FISCAL_CORRECTION_DIRECT_GENERATION_DISABLED",
+      reserved_numero_control: signed.numero_control
     });
-    expect(signed).toMatchObject({
+    expect(storedDocument(db, signed.id)).toMatchObject({
       codigo_generacion: rejectedSnapshot.codigo_generacion,
       numero_control: rejectedSnapshot.numero_control,
       status: "REJECTED",
@@ -3436,15 +2715,14 @@ describe("guarded fiscal correction API", () => {
       fiscal_operation_claimed_at: null,
       fiscal_operation_kind: null
     });
-    expect(db.nextSequence).toBe(sequenceBefore);
-    expect(reserve).not.toHaveBeenCalled();
+    expect(nextSequence(db, "01")).toBe(sequenceBefore);
     expect(sign).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
-    expectCorrectionAudits(db, correction, "FAILED");
+    expectCorrectionAudits(db, correction.id, "FAILED");
   });
 
   it("keeps a pre-fix signed production direct correction claimed when guarded restore loses ownership", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const fiscalClaimId = "fiscal_claim_production_signed_restore_race";
     const rejectedSnapshot = rejectedProductionCorrectionDocument({
       id: "doc_production_signed_restore_race",
@@ -3452,7 +2730,7 @@ describe("guarded fiscal correction API", () => {
       fiscal_operation_claimed_at: null,
       fiscal_operation_kind: null
     });
-    const signed = {
+    const signed = insertRow(db.sqlite, "dte_documents", {
       ...rejectedSnapshot,
       codigo_generacion: "97979797-9797-4797-8797-979797979797",
       numero_control: "DTE-15-M001P004-000000000000097",
@@ -3461,8 +2739,8 @@ describe("guarded fiscal correction API", () => {
       fiscal_operation_claim_id: fiscalClaimId,
       fiscal_operation_claimed_at: "2026-07-18T12:00:00.000Z",
       fiscal_operation_kind: "TRANSMISSION"
-    } as DteDocumentRecord;
-    const correction = correctionRecord({
+    } as DteDocumentRecord);
+    const correction = insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
       id: "fiscal_correction_production_signed_restore_race",
       target_kind: "DTE_DOCUMENT",
       wompi_event_id: null,
@@ -3478,17 +2756,15 @@ describe("guarded fiscal correction API", () => {
       reserved_codigo_generacion: signed.codigo_generacion,
       reserved_numero_control: signed.numero_control,
       source_document_snapshot_json: JSON.stringify(rejectedSnapshot)
+    }));
+    // A transmission takes the document between the check and the restore.
+    db.d1.pauseBefore(RESTORE_REJECTED_DOCUMENT, () => {
+      db.sqlite
+        .prepare("UPDATE dte_documents SET transmission_claim_id = ? WHERE id = ?")
+        .run("transmission_in_progress", signed.id);
     });
-    db.documents.push(signed);
-    stubDocumentCorrectionLifecycle(correction, db);
-    vi.mocked(
-      Repository.prototype.finalizeDirectFiscalCorrectionGenerationDisabled
-    ).mockResolvedValueOnce(false);
-    const ordinaryFinalize = vi.mocked(
-      Repository.prototype.finalizeFiscalCorrection
-    );
-    ordinaryFinalize.mockClear();
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const runtime = correctionRuntime(db);
     runtime.APP_ENV = "production";
 
@@ -3501,22 +2777,22 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).not.toHaveBeenCalled();
     expect(disposition.retry).toHaveBeenCalledTimes(1);
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "PROCESSING",
       mh_dispatch_started_at: null
     });
-    expect(signed).toMatchObject({
+    expect(storedDocument(db, signed.id)).toMatchObject({
       status: "SIGNED",
+      signed_jws: "pre-fix-restore-race.signed.jws",
       fiscal_operation_claim_id: fiscalClaimId,
       fiscal_operation_kind: "TRANSMISSION"
     });
-    expect(ordinaryFinalize).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
   });
 
   it("rejects a queue-time signed/archive mismatch before reserving identifiers", async () => {
-    const db = correctionDb();
-    db.nextSequence = 96;
+    const db = await correctionDb();
+    setNextSequence(db, 96);
     const password = "cert-password";
     const certXml = await generatedCertificateXml(password);
     const source = rejectedCorrectionDocument({
@@ -3551,14 +2827,14 @@ describe("guarded fiscal correction API", () => {
       })),
       source_document_snapshot_json: JSON.stringify(source)
     });
-    db.documents.push(source);
-    stubDocumentCorrectionLifecycle(correction, db);
+    insertRow(db.sqlite, "dte_documents", source);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const sign = vi.spyOn(crypto.subtle, "sign");
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte");
     const runtime = correctionRuntime(db);
     runtime.MH_CERT_XML = certXml;
     runtime.MH_CERT_PASSWORD = password;
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db);
 
     const disposition = await consumeCorrectionMessage(runtime, {
       advancedDocumentId: source.id,
@@ -3569,18 +2845,18 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "FAILED",
       failure_code: "FISCAL_CORRECTION_INVALID_SOURCE"
     });
-    expect(db.nextSequence).toBe(sequenceBefore);
+    expect(nextSequence(db)).toBe(sequenceBefore);
     expect(sign).not.toHaveBeenCalled();
     expect(transmit).not.toHaveBeenCalled();
   });
 
   it("preserves Wompi evidence and runs normal accepted finalization in production on the same row", async () => {
-    const db = correctionDb();
-    db.nextSequence = 101;
+    const db = await correctionDb();
+    setNextSequence(db, 101, "01");
     const payload = correctionWebhook({
       IdTransaccion: "wompi_rejected_correction_tx",
       Monto: "25.00",
@@ -3655,8 +2931,7 @@ describe("guarded fiscal correction API", () => {
       changed_fields_json: JSON.stringify(["nombre", "correo"]),
       source_document_snapshot_json: JSON.stringify(source)
     });
-    db.documents.push(source);
-    db.wompiEvents.push(correctionEvent({
+    insertRow(db.sqlite, "wompi_events", correctionEvent({
       id: source.wompi_event_id,
       transaction_id: payload.IdTransaccion,
       raw_body: JSON.stringify(payload),
@@ -3665,7 +2940,8 @@ describe("guarded fiscal correction API", () => {
       processed_at: "2026-07-18T12:00:00.000Z",
       issuance_status: "DOCUMENT_CREATED"
     }));
-    db.donationIntents.push({
+    insertRow(db.sqlite, "dte_documents", source);
+    insertRow(db.sqlite, "donation_intents", {
       id: "di_document_correction",
       status: "LINK_CREATED",
       amount_cents: 2500,
@@ -3691,7 +2967,7 @@ describe("guarded fiscal correction API", () => {
       updated_at: "2026-07-18T11:00:00.000Z",
       expires_at: "2099-07-18T12:00:00.000Z"
     });
-    stubDocumentCorrectionLifecycle(correction, db);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     const transmit = vi.spyOn(MhClient.prototype, "transmitDte").mockResolvedValue({
       accepted: true,
       estado: "PROCESADO",
@@ -3708,7 +2984,7 @@ describe("guarded fiscal correction API", () => {
     } as SendEmail;
     runtime.MH_CERT_XML = await generatedCertificateXml("cert-password");
     runtime.MH_CERT_PASSWORD = "cert-password";
-    const sequenceBefore = db.nextSequence;
+    const sequenceBefore = nextSequence(db, "01");
 
     const disposition = await consumeCorrectionMessage(runtime, {
       advancedDocumentId: source.id,
@@ -3719,10 +2995,10 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction.status).toBe("ACCEPTED");
-    expect(db.nextSequence).toBe(sequenceBefore + 1);
-    expect(db.documents).toHaveLength(1);
-    const updated = db.documents[0];
+    expect(storedCorrection(db, correction.id).status).toBe("ACCEPTED");
+    expect(nextSequence(db, "01")).toBe(sequenceBefore + 1);
+    expect(storedRows(db.sqlite, "dte_documents")).toHaveLength(1);
+    const updated = onlyDocument(db);
     const corrected = JSON.parse(updated.plain_json) as Record<string, any>;
     const snapshot = JSON.parse(correction.source_document_snapshot_json!) as DteDocumentRecord;
     const original = JSON.parse(snapshot.plain_json) as Record<string, any>;
@@ -3742,20 +3018,20 @@ describe("guarded fiscal correction API", () => {
     expect(transmit).toHaveBeenCalledWith(expect.objectContaining({
       signedJws: expect.not.stringMatching(/^original-wompi\.signed\.jws$/)
     }));
-    expect(db.donationIntents[0]).toMatchObject({
+    expect(storedRow(db.sqlite, "donation_intents", "di_document_correction")).toMatchObject({
       status: "COMPLETED",
       document_id: source.id
     });
-    expect(db.emailDeliveries).toContainEqual(expect.objectContaining({
+    expect(storedRows(db.sqlite, "email_deliveries")).toContainEqual(expect.objectContaining({
       document_id: source.id,
       email_type: "dteReceipt",
       status: "SENT"
     }));
-    expectCorrectionAudits(db, correction, "ACCEPTED", ["nombre", "correo"]);
+    expectCorrectionAudits(db, correction.id, "ACCEPTED", ["nombre", "correo"]);
   });
 
   it("leaves a durable corrected SIGNED row on the safe retry path after proven pre-dispatch failure", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const source = rejectedCorrectionDocument({
       id: "doc_rejected_predispatch_correction",
       fiscal_operation_claim_id: "fiscal_claim_predispatch_correction",
@@ -3773,8 +3049,8 @@ describe("guarded fiscal correction API", () => {
       corrected_receptor_json: JSON.stringify(correctionReceptor({ correo: null })),
       source_document_snapshot_json: JSON.stringify(source)
     });
-    db.documents.push(source);
-    stubDocumentCorrectionLifecycle(correction, db);
+    insertRow(db.sqlite, "dte_documents", source);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     vi.spyOn(MhClient.prototype, "transmitDte").mockRejectedValue(
       new MhPreDispatchError("MH auth unavailable", new Error("auth unavailable"))
     );
@@ -3791,12 +3067,12 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "FAILED",
       mh_dispatch_started_at: null,
       failure_code: "MH_PRE_DISPATCH_ERROR"
     });
-    expect(db.documents[0]).toMatchObject({
+    expect(onlyDocument(db)).toMatchObject({
       status: "SIGNED",
       fiscal_operation_claim_id: null,
       fiscal_operation_kind: null
@@ -3804,7 +3080,7 @@ describe("guarded fiscal correction API", () => {
   });
 
   it("keeps an ambiguous corrected document dispatch claimed and REVIEW_REQUIRED", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const source = rejectedCorrectionDocument({
       id: "doc_rejected_ambiguous_correction",
       fiscal_operation_claim_id: "fiscal_claim_ambiguous_correction",
@@ -3822,8 +3098,8 @@ describe("guarded fiscal correction API", () => {
       corrected_receptor_json: JSON.stringify(correctionReceptor({ correo: null })),
       source_document_snapshot_json: JSON.stringify(source)
     });
-    db.documents.push(source);
-    stubDocumentCorrectionLifecycle(correction, db);
+    insertRow(db.sqlite, "dte_documents", source);
+    insertRow(db.sqlite, "fiscal_corrections", correction);
     vi.spyOn(MhClient.prototype, "transmitDte").mockRejectedValue(
       new Error("connection reset after request write")
     );
@@ -3840,34 +3116,28 @@ describe("guarded fiscal correction API", () => {
 
     expect(disposition.ack).toHaveBeenCalledTimes(1);
     expect(disposition.retry).not.toHaveBeenCalled();
-    expect(correction).toMatchObject({
+    expect(storedCorrection(db, correction.id)).toMatchObject({
       status: "REVIEW_REQUIRED",
       mh_dispatch_started_at: expect.any(String),
       failure_code: "MH_DISPATCH_UNCERTAIN"
     });
-    expect(db.documents[0]).toMatchObject({
+    expect(onlyDocument(db)).toMatchObject({
       status: "SIGNED",
       fiscal_operation_claim_id: correction.fiscal_claim_id,
       fiscal_operation_kind: "TRANSMISSION"
     });
-    expectCorrectionAudits(db, correction, "REVIEW_REQUIRED");
+    expectCorrectionAudits(db, correction.id, "REVIEW_REQUIRED");
   });
 
   it("blocks a new production direct correction before durable claim or queue submission", async () => {
-    const db = correctionDb();
-    const document = rejectedProductionCorrectionDocument();
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    const claim = vi.spyOn(
-      Repository.prototype,
-      "claimDocumentFiscalCorrection"
-    );
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    const db = await correctionDb();
+    insertRow(db.sqlite, "dte_documents", rejectedProductionCorrectionDocument());
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
     runtime.APP_ENV = "production";
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "70000003-2222-4222-8222-700000032222",
@@ -3879,41 +3149,26 @@ describe("guarded fiscal correction API", () => {
     await expect(response.json()).resolves.toEqual({
       error: "document_correction_direct_generation_disabled"
     });
-    expect(claim).not.toHaveBeenCalled();
-    expect(queued).toEqual([]);
+    expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
+    expect(sent).toEqual([]);
   });
 
   it("preflights a Wompi-backed rejected document from its durable source", async () => {
-    const db = correctionDb();
-    const document = rejectedProductionCorrectionDocument({
-      wompi_event_id: "wompi_rejected_source"
-    });
-    const event = correctionEvent({
+    const db = await correctionDb();
+    insertRow(db.sqlite, "wompi_events", correctionEvent({
       id: "wompi_rejected_source",
       environment: "01",
       raw_body: JSON.stringify(correctionWebhook({ Monto: "not-a-number" }))
-    });
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(event as any);
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord({
-        id: "fiscal_correction_wompi_document",
-        target_kind: "DTE_DOCUMENT",
-        wompi_event_id: null,
-        document_id: document.id,
-        issuance_attempt_id: null,
-        fiscal_claim_id: "fiscal_claim_wompi_document"
-      })
-    });
-    const queued: IssuanceMessage[] = [];
-
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    }));
+    const document = insertRow(db.sqlite, "dte_documents", rejectedProductionCorrectionDocument({
+      wompi_event_id: "wompi_rejected_source"
+    }));
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
     runtime.APP_ENV = "production";
+
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "33333333-3333-4333-8333-333333333333",
@@ -3922,16 +3177,17 @@ describe("guarded fiscal correction API", () => {
     ), runtime);
 
     expect(response.status).toBe(202);
-    expect(queued).toEqual([{
+    const correction = onlyCorrection(db);
+    expect(sent).toEqual([{
       advancedDocumentId: document.id,
-      fiscalCorrectionId: "fiscal_correction_wompi_document",
-      fiscalCorrectionProcessingClaimId: "correction_processing_1",
-      fiscalClaimId: "fiscal_claim_wompi_document"
+      fiscalCorrectionId: correction.id,
+      fiscalCorrectionProcessingClaimId: correction.processing_claim_id,
+      fiscalClaimId: correction.fiscal_claim_id
     }]);
   });
 
   it("accepts a signed historical issuer during direct correction preflight", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const password = "cert-password";
     const certXml = await generatedCertificateXml(password);
     const document = rejectedCorrectionDocument();
@@ -3942,25 +3198,13 @@ describe("guarded fiscal correction API", () => {
     };
     document.plain_json = JSON.stringify(historical);
     document.signed_jws = await signMhDocument(historical, certXml, password);
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord({
-        id: "fiscal_correction_historical_issuer",
-        target_kind: "DTE_DOCUMENT",
-        wompi_event_id: null,
-        document_id: document.id,
-        issuance_attempt_id: null,
-        fiscal_claim_id: "fiscal_claim_historical_issuer"
-      })
-    });
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    insertRow(db.sqlite, "dte_documents", document);
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
     runtime.MH_CERT_XML = certXml;
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "66666666-6666-4666-8666-666666666666",
@@ -3969,11 +3213,11 @@ describe("guarded fiscal correction API", () => {
     ), runtime);
 
     expect(response.status).toBe(202);
-    expect(queued).toHaveLength(1);
+    expect(sent).toHaveLength(1);
   });
 
   it("accepts a signed historical issuer when archived JSON only reorders object keys", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const password = "cert-password";
     const certXml = await generatedCertificateXml(password);
     const document = rejectedCorrectionDocument();
@@ -3986,25 +3230,13 @@ describe("guarded fiscal correction API", () => {
     document.plain_json = JSON.stringify(
       Object.fromEntries(Object.entries(historical).reverse())
     );
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord({
-        id: "fiscal_correction_historical_reordered",
-        target_kind: "DTE_DOCUMENT",
-        wompi_event_id: null,
-        document_id: document.id,
-        issuance_attempt_id: null,
-        fiscal_claim_id: "fiscal_claim_historical_reordered"
-      })
-    });
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    insertRow(db.sqlite, "dte_documents", document);
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
     runtime.MH_CERT_XML = certXml;
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "69696969-6969-4969-8969-696969696969",
@@ -4013,11 +3245,11 @@ describe("guarded fiscal correction API", () => {
     ), runtime);
 
     expect(response.status).toBe(202);
-    expect(queued).toHaveLength(1);
+    expect(sent).toHaveLength(1);
   });
 
   it("rejects a signed historical issuer when the certificate belongs to another NIT", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const password = "cert-password";
     const certXml = await generatedCertificateXml(password, "99999999999999");
     const document = rejectedCorrectionDocument();
@@ -4028,23 +3260,12 @@ describe("guarded fiscal correction API", () => {
     };
     document.plain_json = JSON.stringify(historical);
     document.signed_jws = await signMhDocument(historical, certXml, password);
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    const claim = vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection")
-      .mockResolvedValue({
-        kind: "claimed",
-        correction: correctionRecord({
-          id: "fiscal_correction_mismatched_certificate_nit",
-          target_kind: "DTE_DOCUMENT",
-          wompi_event_id: null,
-          document_id: document.id,
-          issuance_attempt_id: null,
-          fiscal_claim_id: "fiscal_claim_mismatched_certificate_nit"
-        })
-      });
+    insertRow(db.sqlite, "dte_documents", document);
     const runtime = correctionRuntime(db);
     runtime.MH_CERT_XML = certXml;
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "70707070-7070-4070-8070-707070707071",
@@ -4057,11 +3278,11 @@ describe("guarded fiscal correction API", () => {
       error: "fiscal_correction_not_allowed",
       message: "El emisor del CDE original no pudo verificarse."
     });
-    expect(claim).not.toHaveBeenCalled();
+    expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
   });
 
   it("rejects a historical issuer when signed payload and archived JSON differ", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const password = "cert-password";
     const certXml = await generatedCertificateXml(password);
     const document = rejectedCorrectionDocument();
@@ -4078,15 +3299,13 @@ describe("guarded fiscal correction API", () => {
         totalPagar: 999
       }
     });
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    const claim = vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection");
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    insertRow(db.sqlite, "dte_documents", document);
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
     runtime.MH_CERT_XML = certXml;
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "67676767-6767-4767-8767-676767676767",
@@ -4095,43 +3314,30 @@ describe("guarded fiscal correction API", () => {
     ), runtime);
 
     expect(response.status).toBe(409);
-    expect(claim).not.toHaveBeenCalled();
-    expect(queued).toHaveLength(0);
+    expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
+    expect(sent).toHaveLength(0);
   });
 
   it("accepts an unsigned direct source when its issuer matches current config", async () => {
-    const db = correctionDb();
-    const document = rejectedCorrectionDocument({ signed_jws: null });
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord({
-        id: "fiscal_correction_unsigned_current_issuer",
-        target_kind: "DTE_DOCUMENT",
-        wompi_event_id: null,
-        document_id: document.id,
-        issuance_attempt_id: null,
-        fiscal_claim_id: "fiscal_claim_unsigned_current_issuer"
-      })
-    });
-    const queued: IssuanceMessage[] = [];
+    const db = await correctionDb();
+    insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument({ signed_jws: null }));
+    const { sent, queue } = captureQueue();
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "68686868-6868-4868-8868-686868686868",
         receptor: correctionReceptor({ nombre: "Nombre corregido" })
       }
-    ), correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>));
+    ), correctionRuntime(db, queue));
 
     expect(response.status).toBe(202);
-    expect(queued).toHaveLength(1);
+    expect(sent).toHaveLength(1);
   });
 
   it("rejects an unsigned direct source whose issuer is not current", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const document = rejectedCorrectionDocument({ signed_jws: null });
     const foreign = JSON.parse(document.plain_json) as Record<string, any>;
     foreign.emisor = {
@@ -4139,66 +3345,40 @@ describe("guarded fiscal correction API", () => {
       nombre: "EMISOR NO CONFIABLE"
     };
     document.plain_json = JSON.stringify(foreign);
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    const claim = vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection");
-    const queued: IssuanceMessage[] = [];
+    insertRow(db.sqlite, "dte_documents", document);
+    const { sent, queue } = captureQueue();
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: "69696969-6969-4969-8969-696969696969",
         receptor: correctionReceptor({ nombre: "Nombre corregido" })
       }
-    ), correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>));
+    ), correctionRuntime(db, queue));
 
     expect(response.status).toBe(409);
-    expect(claim).not.toHaveBeenCalled();
-    expect(queued).toHaveLength(0);
+    expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
+    expect(sent).toHaveLength(0);
   });
 
   it("refuses non-receptor corrections before durable claim or queue send", async () => {
-    const db = correctionDb();
-    const event = correctionEvent({
+    const db = await correctionDb();
+    insertRow(db.sqlite, "wompi_events", correctionEvent({
       issuance_error_code: "CDE_SCHEMA",
       issuance_error_message: "NIT del emisor inválido"
-    });
-    const document = rejectedCorrectionDocument({
+    }));
+    insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument({
       mh_observaciones_json: JSON.stringify(["Actividad del emisor inválida"])
-    });
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(event as any);
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    const wompiClaim = vi.spyOn(
-      Repository.prototype,
-      "claimWompiFiscalCorrection"
-    ).mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord()
-    });
-    const documentClaim = vi.spyOn(
-      Repository.prototype,
-      "claimDocumentFiscalCorrection"
-    ).mockResolvedValue({
-      kind: "claimed",
-      correction: correctionRecord({
-        target_kind: "DTE_DOCUMENT",
-        wompi_event_id: null,
-        document_id: document.id,
-        issuance_attempt_id: null,
-        fiscal_claim_id: "fiscal_claim_noncorrectable"
-      })
-    });
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
+    }));
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
     const requestBody = {
       receptor: correctionReceptor({ nombre: "Nombre corregido" })
     };
 
     const wompi = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
         ...requestBody,
@@ -4206,6 +3386,7 @@ describe("guarded fiscal correction API", () => {
       }
     ), runtime);
     const direct = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         ...requestBody,
@@ -4220,71 +3401,52 @@ describe("guarded fiscal correction API", () => {
         message: "Revise Configuración y la evidencia técnica antes de volver a intentar."
       });
     }
-    expect(wompiClaim).not.toHaveBeenCalled();
-    expect(documentClaim).not.toHaveBeenCalled();
-    expect(queued).toHaveLength(0);
+    expect(storedRows(db.sqlite, "fiscal_corrections")).toEqual([]);
+    expect(sent).toHaveLength(0);
   });
 
   it("suppresses duplicate queue sends and rejects a conflicting request id", async () => {
-    const db = correctionDb();
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(
-      correctionEvent({ issuance_status: "RETRY_QUEUED", processed_at: null }) as any
-    );
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    const existing = correctionRecord({
-      request_payload_sha256: await sha256Hex(utf8Bytes(fiscalCorrectionPayload(
-        correctionReceptor({ nombre: "Nombre corregido" }) as any
-      ))),
-      corrected_receptor_json: JSON.stringify(
-        correctionReceptor({ nombre: "Nombre corregido" })
-      )
-    });
-    vi.spyOn(Repository.prototype, "getFiscalCorrectionByRequestId")
-      .mockResolvedValue(existing);
-    const claim = vi.spyOn(Repository.prototype, "claimWompiFiscalCorrection");
-    const queued: IssuanceMessage[] = [];
-    const runtime = correctionRuntime(db, {
-      send: async (message: IssuanceMessage) => queued.push(message)
-    } as unknown as Queue<IssuanceMessage>);
-    const body = {
-      correctionRequestId: "11111111-1111-4111-8111-111111111111",
-      receptor: correctionReceptor({ nombre: "Nombre corregido" })
-    };
-
-    const duplicate = await worker.fetch(correctionRequest(
-      "/api/wompi-events/wompi_bad_dui/correct-and-retry",
-      body
-    ), runtime);
-    const conflict = await worker.fetch(correctionRequest(
+    const db = await correctionDb();
+    insertRow(db.sqlite, "wompi_events", correctionEvent());
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
+    const submit = (nombre: string) => worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
-        ...body,
-        receptor: correctionReceptor({ nombre: "Otro nombre" })
+        correctionRequestId: "11111111-1111-4111-8111-111111111111",
+        receptor: correctionReceptor({ nombre })
       }
     ), runtime);
 
+    const original = await submit("Nombre corregido");
+    const correction = onlyCorrection(db);
+    const duplicate = await submit("Nombre corregido");
+    const conflict = await submit("Otro nombre");
+
+    expect(original.status).toBe(202);
     expect(duplicate.status).toBe(200);
     await expect(duplicate.json()).resolves.toEqual({
       ok: true,
       queued: false,
       duplicate: true,
-      correctionId: "fiscal_correction_1",
+      correctionId: correction.id,
       status: "QUEUED"
     });
     expect(conflict.status).toBe(409);
-    expect(queued).toHaveLength(0);
-    expect(claim).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(1);
+    expect(onlyCorrection(db)).toEqual(correction);
   });
 
   it("replays a terminal direct correction before eligibility or unchanged checks", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const receptor = correctionReceptor({
       nombre: "Donante Original",
       correo: "original@example.org",
       complemento: "Dirección original"
     });
-    const document = rejectedProductionCorrectionDocument();
-    const existing = correctionRecord({
+    const document = insertRow(db.sqlite, "dte_documents", rejectedProductionCorrectionDocument());
+    const existing = insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
       request_id: "70707070-7070-4070-8070-707070707070",
       request_payload_sha256: await sha256Hex(
         utf8Bytes(fiscalCorrectionPayload(receptor as any))
@@ -4292,18 +3454,18 @@ describe("guarded fiscal correction API", () => {
       target_kind: "DTE_DOCUMENT",
       wompi_event_id: null,
       document_id: document.id,
+      environment: "01",
       status: "REJECTED",
       corrected_receptor_json: fiscalCorrectionPayload(receptor as any),
+      source_document_snapshot_json: JSON.stringify(document),
       completed_at: "2026-07-18T13:00:00.000Z"
-    });
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    vi.spyOn(Repository.prototype, "getFiscalCorrectionByRequestId")
-      .mockResolvedValue(existing);
-    const claim = vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection");
-
-    const runtime = correctionRuntime(db);
+    }));
+    const { sent, queue } = captureQueue();
+    const runtime = correctionRuntime(db, queue);
     runtime.APP_ENV = "production";
+
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: existing.request_id,
@@ -4319,14 +3481,15 @@ describe("guarded fiscal correction API", () => {
       correctionId: existing.id,
       status: "REJECTED"
     });
-    expect(claim).not.toHaveBeenCalled();
+    expect(onlyCorrection(db)).toEqual(existing);
+    expect(sent).toEqual([]);
   });
 
   it("keeps a same-id direct replay with a different payload in conflict", async () => {
-    const db = correctionDb();
+    const db = await correctionDb();
     const original = correctionReceptor({ nombre: "Nombre original" });
-    const document = rejectedCorrectionDocument();
-    const existing = correctionRecord({
+    const document = insertRow(db.sqlite, "dte_documents", rejectedCorrectionDocument());
+    const existing = insertRow(db.sqlite, "fiscal_corrections", correctionRecord({
       request_id: "71717171-7171-4171-8171-717171717171",
       request_payload_sha256: await sha256Hex(
         utf8Bytes(fiscalCorrectionPayload(original as any))
@@ -4336,14 +3499,12 @@ describe("guarded fiscal correction API", () => {
       document_id: document.id,
       status: "REJECTED",
       corrected_receptor_json: fiscalCorrectionPayload(original as any),
+      source_document_snapshot_json: JSON.stringify(document),
       completed_at: "2026-07-18T13:00:00.000Z"
-    });
-    vi.spyOn(Repository.prototype, "getDteDocument").mockResolvedValue(document);
-    vi.spyOn(Repository.prototype, "getFiscalCorrectionByRequestId")
-      .mockResolvedValue(existing);
-    const claim = vi.spyOn(Repository.prototype, "claimDocumentFiscalCorrection");
+    }));
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/documents/doc_rejected_correction/correct-and-retry",
       {
         correctionRequestId: existing.request_id,
@@ -4355,24 +3516,19 @@ describe("guarded fiscal correction API", () => {
     await expect(response.json()).resolves.toMatchObject({
       error: "correction_request_conflict"
     });
-    expect(claim).not.toHaveBeenCalled();
+    expect(onlyCorrection(db)).toEqual(existing);
   });
 
   it("keeps a durable QUEUED correction when queue submission fails", async () => {
-    const db = correctionDb();
-    const correction = correctionRecord();
-    vi.spyOn(Repository.prototype, "getWompiEventById").mockResolvedValue(correctionEvent() as any);
-    vi.spyOn(Repository.prototype, "getDonationIntent").mockResolvedValue(null);
-    vi.spyOn(Repository.prototype, "claimWompiFiscalCorrection").mockResolvedValue({
-      kind: "claimed",
-      correction
-    });
+    const db = await correctionDb();
+    insertRow(db.sqlite, "wompi_events", correctionEvent());
     vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     const response = await worker.fetch(correctionRequest(
+      db,
       "/api/wompi-events/wompi_bad_dui/correct-and-retry",
       {
-        correctionRequestId: correction.request_id,
+        correctionRequestId: "11111111-1111-4111-8111-111111111111",
         receptor: correctionReceptor({ nombre: "Nombre corregido" })
       }
     ), correctionRuntime(db, {
@@ -4384,6 +3540,11 @@ describe("guarded fiscal correction API", () => {
       error: "fiscal_correction_queue_failed",
       message: "La corrección quedó guardada y será reintentada automáticamente."
     });
+    const correction = onlyCorrection(db);
     expect(correction.status).toBe("QUEUED");
+    expect(storedEvent(db, "wompi_bad_dui")).toMatchObject({
+      issuance_status: "RETRY_QUEUED",
+      issuance_attempt_id: correction.issuance_attempt_id
+    });
   });
 });

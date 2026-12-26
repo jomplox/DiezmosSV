@@ -1,3 +1,4 @@
+import { isTransmissionDeferred } from "../../shared/documentActions";
 import { isMockMode } from "../config";
 import type { DteDocumentRecord, Env } from "../types";
 import { bytesToBase64, sha256Hex, utf8Bytes } from "../utils/encoding";
@@ -21,6 +22,11 @@ export interface EmailDeliveryResult {
 export interface StripeAcknowledgmentDeliveryResult {
   providerResponse: unknown;
   providerDeliveryId: string | null;
+}
+
+/** Which receipt a CDE gets now: "en trámite" while its transmission is deferred, else the final one. */
+export function receiptEmailType(document: DteDocumentRecord): "dteReceipt" | "dteReceiptTransitorio" {
+  return isTransmissionDeferred(document) ? "dteReceiptTransitorio" : "dteReceipt";
 }
 
 export function emailDeliveryAuditEvidence(
@@ -183,7 +189,7 @@ export class EmailService {
     // el correo debe enmarcarlo como provisional, no como comprobante definitivo.
     // Diferido = SIGNED + transmission_deferred_at; un documento ya ACCEPTED conserva
     // el marcador como historia y cae al comprobante definitivo de abajo.
-    if (record.status === "SIGNED" && record.transmission_deferred_at) {
+    if (receiptEmailType(record) === "dteReceiptTransitorio") {
       return this.sendDteEmail(record, toEmail, "dteReceiptTransitorio", TRANSITORIO_RECEIPT_TEMPLATE, renderEmailTemplate(TRANSITORIO_RECEIPT_TEMPLATE, record), idempotencyKey, beforeProviderDispatch);
     }
     const message = renderEmailTemplate(this.templates.dteReceipt, record);
@@ -195,7 +201,12 @@ export class EmailService {
     return this.sendDteEmail(record, toEmail, "dteReceipt", this.templates.dteReceipt, message, idempotencyKey, beforeProviderDispatch);
   }
 
-  async sendInvalidationNotice(record: DteDocumentRecord, toEmail: string): Promise<EmailDeliveryResult> {
+  async sendInvalidationNotice(
+    record: DteDocumentRecord,
+    toEmail: string,
+    idempotencyKey?: string,
+    beforeProviderDispatch?: () => void | Promise<void>
+  ): Promise<EmailDeliveryResult> {
     const invalidatedRecord = { ...record, status: "INVALIDATED" };
     return this.sendDteEmail(
       invalidatedRecord,
@@ -203,7 +214,8 @@ export class EmailService {
       "dteInvalidation",
       this.templates.dteInvalidation,
       renderEmailTemplate(this.templates.dteInvalidation, invalidatedRecord),
-      `dte-email:${record.id}:dteInvalidation`
+      idempotencyKey,
+      beforeProviderDispatch
     );
   }
 

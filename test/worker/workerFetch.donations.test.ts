@@ -2,9 +2,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import worker from "../../src/worker/index";
 import { sha256Hex, utf8Bytes } from "../../src/worker/utils/encoding";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
-import { migratedDatabase } from "./support/migratedDatabase";
+import { env } from "./support/env";
 import { sqliteD1 } from "./support/sqliteD1";
+import { migratedDatabase } from "./support/migratedDatabase";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 
 installWorkerFetchGlobals();
@@ -43,7 +43,7 @@ async function workerWithAdmin() {
   const database = migratedDatabase();
   await seedSession(database, { id: "admin", role: "ADMIN", token: "admin-token" });
   await seedSession(database, { id: "limited", role: "OPERATOR", token: "operator-token" });
-  const workerEnv = { ...env(new InMemoryD1()), DB: sqliteD1(database) };
+  const workerEnv = { ...env(sqliteD1(migratedDatabase())), DB: sqliteD1(database) };
   const get = (
     query: Record<string, string>,
     token = "admin-token",

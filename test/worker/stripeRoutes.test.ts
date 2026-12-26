@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
 import { EmailService } from "../../src/worker/services/email";
 import type { Env } from "../../src/worker/types";
-import { env, InMemoryD1 } from "./support/inMemoryD1";
+import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
-import { sqliteD1 } from "./support/sqliteD1";
+import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 
 installWorkerFetchGlobals();
@@ -22,8 +22,7 @@ describe("Stripe public donation routes", () => {
       "INSERT INTO app_settings (key, value) VALUES ('branding_display_name', 'Organización de Prueba')"
     ).run();
     workerEnv = {
-      ...env(new InMemoryD1()),
-      DB: sqliteD1(database),
+      ...env(sqliteD1(database)),
       APP_ENV: "local",
       APP_ORIGIN: origin,
       STRIPE_MOCK_MODE: "1"
@@ -91,6 +90,56 @@ describe("Stripe public donation routes", () => {
       giftType: "offering"
     });
     expect(giftTypeConflict.response.status).toBe(409);
+  });
+
+  it("keeps the configured gift purpose with the checkout and treats a different one as another gift", async () => {
+    workerEnv = {
+      ...workerEnv,
+      GIFT_PURPOSES: JSON.stringify({ campana: "Campaña de ejemplo" })
+    };
+    const gift = { requestId, amount: 50, frequency: "once", giftType: "offering" };
+
+    const unknown = await createCheckout(workerEnv, { ...gift, purpose: "otra" });
+    expect(unknown.response.status).toBe(400);
+    expect(unknown.body).toMatchObject({ error: "invalid_gift_purpose" });
+    expect(database.prepare("SELECT COUNT(*) AS count FROM stripe_checkout_sessions").get())
+      .toEqual({ count: 0 });
+
+    const created = await createCheckout(workerEnv, { ...gift, purpose: "campana" });
+    expect(created.response.status).toBe(201);
+    expect(database.prepare("SELECT gift_purpose FROM stripe_checkout_sessions").get())
+      .toEqual({ gift_purpose: "Campaña de ejemplo" });
+
+    const replay = await createCheckout(workerEnv, { ...gift, purpose: "campana" });
+    expect(replay.response.status).toBe(200);
+    const withoutPurpose = await createCheckout(workerEnv, gift);
+    expect(withoutPurpose.response.status).toBe(409);
+  });
+
+  it("names the gift purpose on Stripe's form, unchanged when an unanswered request is retried", async () => {
+    const descriptions: Array<string | null> = [];
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const params = new URLSearchParams(await request.text());
+      descriptions.push(params.get("line_items[0][price_data][product_data][description]"));
+      return descriptions.length === 1
+        ? stripeJson({ error: { type: "api_error", message: "ambiguous fixture" } }, 500, {
+          "stripe-should-retry": "false"
+        })
+        : stripeCheckoutJson(params);
+    }));
+    const purposeEnv: Env = {
+      ...stripeProxyEnv(workerEnv),
+      GIFT_PURPOSES: JSON.stringify({ campana: "Campaña de ejemplo" })
+    };
+    const gift = { requestId, amount: 50, frequency: "once", giftType: "offering", purpose: "campana" };
+
+    expect((await createCheckout(purposeEnv, gift)).response.status).toBe(502);
+    expect((await createCheckout(purposeEnv, gift)).response.status).toBe(201);
+    expect(descriptions).toEqual([
+      "Entrega única · Campaña de ejemplo",
+      "Entrega única · Campaña de ejemplo"
+    ]);
   });
 
   it("releases a Stripe provider claim when reservation persistence fails", async () => {
@@ -287,6 +336,8 @@ describe("Stripe public donation routes", () => {
     }> = [];
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
+      // Stripe shows no session under this reservation.
+      if (request.method === "GET") return stripeJson({ object: "list", data: [], has_more: false });
       providerRequests.push({
         authorization: request.headers.get("authorization") ?? "",
         body: await request.text(),
@@ -351,6 +402,16 @@ describe("Stripe public donation routes", () => {
       expect(retry.response.status, drift.name).toBe(409);
       expect(retry.body, drift.name).toMatchObject({ error: "stripe_checkout_indeterminate" });
       expect(providerRequests, drift.name).toHaveLength(originalProviderCallCount);
+      database.exec("DELETE FROM stripe_provider_recovery_reads");
+    }
+
+    // Long after the attempt, "none" from Stripe is believed only from the account that was
+    // asked to create: with another key or address it may just be another account.
+    database.exec("UPDATE stripe_checkout_sessions SET updated_at = '2000-01-01T00:00:00.000Z'");
+    for (const drift of driftCases.filter(({ name }) => name === "proxy" || name === "restricted key")) {
+      const retry = await createCheckout(drift.env!, { requestId, amount: 50, frequency: "once" });
+      expect(retry.body, drift.name).toMatchObject({ error: "stripe_checkout_indeterminate" });
+      expect(providerRequests, drift.name).toHaveLength(originalProviderCallCount);
     }
 
     expect(database.prepare(
@@ -362,8 +423,27 @@ describe("Stripe public donation routes", () => {
       creation_attempt_count: 1,
       creation_outcome_class: "AMBIGUOUS",
       idempotency_generation: 1,
-      request_fingerprint: expect.stringMatching(/^v2:[0-9a-f]{64}$/)
+      request_fingerprint: expect.stringMatching(/^v3:[0-9a-f]{64}:[0-9a-f]{64}$/)
     });
+
+    const moved = await createCheckout(driftCases[1].env!, { requestId, amount: 50, frequency: "once" });
+    expect(moved.response.status).toBe(502);
+    expect(new Set(providerRequests.slice(originalProviderCallCount).map((request) => request.idempotencyKey)))
+      .toEqual(new Set([`stripe-checkout:${requestId}:generation:2`]));
+  });
+
+  // A row stored before the fingerprint named the account cannot say which one was asked.
+  it("does not believe Stripe has no session for a reservation that does not say its account", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (_input, init) => init?.method === "GET"
+      ? stripeJson({ object: "list", data: [], has_more: false })
+      : stripeJson({ error: { type: "api_error", message: "ambiguous fixture" } }, 500, { "stripe-should-retry": "false" })));
+    const proxyEnv = stripeProxyEnv(workerEnv);
+    await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" });
+    database.exec(
+      "UPDATE stripe_checkout_sessions SET request_fingerprint = 'v2:stale', updated_at = '2000-01-01T00:00:00.000Z'"
+    );
+    const retry = await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" });
+    expect(retry.body).toMatchObject({ error: "stripe_checkout_indeterminate" });
   });
 
   it("keeps an exhausted ambiguous Checkout indeterminate on the same identity", async () => {
@@ -371,6 +451,7 @@ describe("Stripe public donation routes", () => {
     const creationBodies: string[] = [];
     vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
       const request = input instanceof Request ? input : new Request(input, init);
+      if (request.method === "GET") return stripeJson({ object: "list", data: [], has_more: false });
       creationKeys.push(request.headers.get("idempotency-key") ?? "");
       creationBodies.push(await request.text());
       return stripeJson({ error: { type: "api_error", message: "ambiguous fixture" } }, 500, {
@@ -404,6 +485,36 @@ describe("Stripe public donation routes", () => {
     });
   });
 
+  // The Stripe client repeats a create by itself, so one attempt can hide an unclear answer.
+  it("keeps a create unclear when Stripe rejects only its repetition", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const creationKeys: string[] = [];
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      creationKeys.push(request.headers.get("idempotency-key") ?? "");
+      return creationKeys.length === 1
+        ? stripeJson({ error: { type: "api_error", message: "unclear fixture" } }, 500)
+        : stripeJson({ error: { type: "invalid_request_error", message: "rejected fixture" } }, 401, {
+            "stripe-should-retry": "false"
+          });
+    }));
+    const proxyEnv = stripeProxyEnv(workerEnv);
+    try {
+      const attempt = createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" });
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      await vi.runAllTimersAsync();
+      expect((await attempt).response.status).toBe(502);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect((await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" })).response.status).toBe(502);
+
+    expect(creationKeys).toEqual(Array(3).fill(`stripe-checkout:${requestId}`));
+    expect(database.prepare(
+      "SELECT creation_outcome_class, idempotency_generation FROM stripe_checkout_sessions WHERE request_id = ?"
+    ).get(requestId)).toEqual({ creation_outcome_class: "AMBIGUOUS", idempotency_generation: 1 });
+  });
+
   it("rereads durable state after losing a concurrent Checkout reclaim", async () => {
     let providerCalls = 0;
     let releaseProvider!: () => void;
@@ -426,9 +537,7 @@ describe("Stripe public donation routes", () => {
     expect((await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" })).response.status)
       .toBe(502);
 
-    const concurrent = withSynchronizedStripeReservationReads(database);
-    const concurrentEnv = { ...proxyEnv, DB: concurrent.db };
-    concurrent.synchronizeNextPair();
+    const concurrentEnv = { ...proxyEnv, DB: withSynchronizedStripeReservationReads(database) };
     const firstRetry = createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" });
     const secondRetry = createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" });
     await providerStarted;
@@ -627,9 +736,10 @@ describe("Stripe public donation routes", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-04T12:16:00.000Z") });
     seedDefiniteFailureCheckout(database, { claimId: "concurrent_old_retry_claim" });
     const providerFetch = stubSuccessfulStripeCreation();
-    const synchronized = withSynchronizedStripeReservationReads(database);
-    synchronized.synchronizeNextPair();
-    const concurrentEnv = { ...stripeProxyEnv(workerEnv), DB: synchronized.db };
+    const concurrentEnv = {
+      ...stripeProxyEnv(workerEnv),
+      DB: withSynchronizedStripeReservationReads(database)
+    };
 
     const results = await Promise.all([
       createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" }),
@@ -881,8 +991,7 @@ describe("Stripe public donation routes", () => {
       throw new Error(`Unexpected Stripe request: ${request.method} ${url.pathname}`);
     });
     vi.stubGlobal("fetch", fetchMock);
-    const deferred = withDeferredStripeAttachment(database);
-    const proxyEnv = stripeProxyEnv({ ...workerEnv, DB: deferred.db });
+    const proxyEnv = stripeProxyEnv({ ...workerEnv, DB: withFirstStripeAttachmentFailing(database) });
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     const created = await createCheckout(proxyEnv, { requestId, amount: 50, frequency: "once" });
@@ -904,7 +1013,6 @@ describe("Stripe public donation routes", () => {
       idempotency_generation: 1
     });
 
-    deferred.allowAttachments();
     const recovered = await worker.fetch(new Request(
       `${origin}/api/donations/stripe/session/${String(created.body.sessionId)}`
     ), { ...proxyEnv, DONATION_INTAKE_DISABLED: "true" });
@@ -1413,9 +1521,10 @@ describe("Stripe public donation routes", () => {
       const request = input instanceof Request ? input : new Request(input, init);
       return stripeCheckoutJson(new URLSearchParams(await request.text()));
     }));
-    const concurrent = withSynchronizedStripeReservationReads(database);
-    concurrent.synchronizeNextPair();
-    const concurrentEnv = { ...stripeProxyEnv(workerEnv), DB: concurrent.db };
+    const concurrentEnv = {
+      ...stripeProxyEnv(workerEnv),
+      DB: withSynchronizedStripeReservationReads(database)
+    };
     const [first, second] = await Promise.all([
       createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" }, "203.0.113.55"),
       createCheckout(concurrentEnv, { requestId, amount: 50, frequency: "once" }, "203.0.113.55")
@@ -1605,148 +1714,47 @@ function stubSuccessfulStripeCreation(): ReturnType<typeof vi.fn<typeof fetch>> 
   return providerFetch;
 }
 
+// A rival spends the last creation attempt just before the retry's CAS, which then finds
+// nothing to update. The first `releaseFailures` releases of the retry's claim fail.
 function withLosingDefiniteRetryCas(
   database: ReturnType<typeof migratedDatabase>,
   releaseFailures = 0
 ): { db: D1Database; releaseAttempts(): number } {
-  const base = sqliteD1(database);
-  let releaseAttempts = 0;
+  const d1 = new SqliteD1(database);
+  const release = "DELETE FROM provider_creation_claims";
+  d1.pauseBefore(/UPDATE stripe_checkout_sessions[\s\S]+provider_creation_claim_id IS \?/, () => {
+    database.exec("UPDATE stripe_checkout_sessions SET creation_attempt_count = 3");
+  });
+  if (releaseFailures > 0) d1.failOn(release, { times: releaseFailures });
   return {
-    db: {
-      prepare(sql: string) {
-        const statement = base.prepare(sql);
-        if (
-          sql.includes("UPDATE stripe_checkout_sessions")
-          && sql.includes("provider_creation_claim_id = ?")
-          && sql.includes("creation_outcome_class = 'DEFINITE_FAILURE'")
-        ) {
-          const mutable = statement as unknown as {
-            first: <T>() => Promise<T | null>;
-          };
-          mutable.first = async <T>() => null as T | null;
-        }
-        if (sql.includes("DELETE FROM provider_creation_claims")) {
-          const mutable = statement as unknown as {
-            run: (...args: unknown[]) => Promise<D1Result>;
-          };
-          const run = mutable.run.bind(mutable);
-          mutable.run = async (...args: unknown[]) => {
-            releaseAttempts += 1;
-            if (releaseAttempts <= releaseFailures) {
-              throw new Error("injected provider claim release failure");
-            }
-            return run(...args);
-          };
-        }
-        return statement;
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return base.batch(statements);
-      }
-    } as D1Database,
-    releaseAttempts() {
-      return releaseAttempts;
-    }
+    db: d1.database,
+    releaseAttempts: () => d1.statements.filter(({ sql }) => sql.includes(release)).length
   };
 }
 
-function withFailingStripeReservation(
-  database: ReturnType<typeof migratedDatabase>
-): D1Database {
-  const base = sqliteD1(database);
-  return {
-    prepare(sql: string) {
-      const statement = base.prepare(sql);
-      if (sql.includes("INSERT OR IGNORE INTO stripe_checkout_sessions")) {
-        const mutable = statement as unknown as {
-          run: (...args: unknown[]) => Promise<D1Result>;
-        };
-        mutable.run = async () => {
-          throw new Error("injected Stripe reservation persistence failure");
-        };
-      }
-      return statement;
-    },
-    batch(statements: D1PreparedStatement[]) {
-      return base.batch(statements);
-    }
-  } as D1Database;
+function withFailingStripeReservation(database: ReturnType<typeof migratedDatabase>): D1Database {
+  const d1 = new SqliteD1(database);
+  d1.failOn("INSERT OR IGNORE INTO stripe_checkout_sessions");
+  return d1.database;
 }
 
-function withDeferredStripeAttachment(database: ReturnType<typeof migratedDatabase>): {
-  db: D1Database;
-  allowAttachments(): void;
-} {
-  const base = sqliteD1(database);
-  let rejectAttachments = true;
-  return {
-    db: {
-      prepare(sql: string) {
-        const statement = base.prepare(sql);
-        if (/UPDATE stripe_checkout_sessions[\s\S]+SET stripe_session_id\s*=/.test(sql)) {
-          const mutable = statement as unknown as {
-            run: (...args: unknown[]) => Promise<D1Result>;
-            first: (...args: unknown[]) => Promise<unknown>;
-          };
-          const run = mutable.run.bind(mutable);
-          const first = mutable.first.bind(mutable);
-          mutable.run = async (...args: unknown[]) => {
-            if (rejectAttachments) throw new Error("deferred attachment fixture");
-            return run(...args);
-          };
-          mutable.first = async (...args: unknown[]) => {
-            if (rejectAttachments) throw new Error("deferred attachment fixture");
-            return first(...args);
-          };
-        }
-        return statement;
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return base.batch(statements);
-      }
-    } as D1Database,
-    allowAttachments() {
-      rejectAttachments = false;
-    }
-  };
+function withFirstStripeAttachmentFailing(database: ReturnType<typeof migratedDatabase>): D1Database {
+  const d1 = new SqliteD1(database);
+  d1.failOn(/UPDATE stripe_checkout_sessions\s+SET stripe_session_id\s*=/);
+  return d1.database;
 }
 
-function withSynchronizedStripeReservationReads(database: ReturnType<typeof migratedDatabase>): {
-  db: D1Database;
-  synchronizeNextPair(): void;
-} {
-  const base = sqliteD1(database);
-  let readsRemaining = 0;
-  let releaseReads: (() => void) | null = null;
-  let readBarrier = Promise.resolve();
-  return {
-    db: {
-      prepare(sql: string) {
-        const statement = base.prepare(sql);
-        if (sql === "SELECT * FROM stripe_checkout_sessions WHERE request_id = ?") {
-          const mutable = statement as unknown as {
-            first: (...args: unknown[]) => Promise<unknown>;
-          };
-          const first = mutable.first.bind(mutable);
-          mutable.first = async (...args: unknown[]) => {
-            const snapshot = await first(...args);
-            if (readsRemaining > 0) {
-              readsRemaining -= 1;
-              if (readsRemaining === 0) releaseReads?.();
-              await readBarrier;
-            }
-            return snapshot;
-          };
-        }
-        return statement;
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return base.batch(statements);
-      }
-    } as D1Database,
-    synchronizeNextPair() {
-      readsRemaining = 2;
-      readBarrier = new Promise<void>((resolve) => { releaseReads = resolve; });
-    }
-  };
+// Holds the first two reservation reads until both have arrived, so both requests act on
+// the same row.
+function withSynchronizedStripeReservationReads(database: ReturnType<typeof migratedDatabase>): D1Database {
+  const d1 = new SqliteD1(database);
+  let arrived = 0;
+  let release = () => {};
+  const bothArrived = new Promise<void>((resolve) => { release = resolve; });
+  d1.pauseBefore("SELECT * FROM stripe_checkout_sessions WHERE request_id = ?", () => {
+    arrived += 1;
+    if (arrived === 2) release();
+    return bothArrived;
+  }, { times: 2 });
+  return d1.database;
 }

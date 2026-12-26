@@ -103,7 +103,7 @@ describe("Stripe US giving provisioning documentation", () => {
     expect(runbook).toMatch(/dominio.*Apple Pay|Apple Pay.*dominio/is);
   });
 
-  it("documents the account-level Stripe receipt boundary and one-Elim-acknowledgment verification", () => {
+  it("documents the account-level Stripe receipt boundary and one-acknowledgment verification", () => {
     const runbookBoundary = boundedReceiptBoundary(
       runbook,
       "docs/stripe-us-giving.md",
@@ -117,7 +117,7 @@ describe("Stripe US giving provisioning documentation", () => {
     expect(runbookBoundary).toMatch(/no.*Checkout Session|ninguna.*Checkout Session/i);
     expect(runbookBoundary).toMatch(/freeze|congelamiento/i);
     expect(runbookBoundary).toMatch(/subscription service emails|correos.*servicio.*suscripci/i);
-    expect(runbookBoundary).toMatch(/exactly one Elim-branded acknowledgment|exactamente un acuse.*Elim/is);
+    expect(runbookBoundary).toMatch(/exactly one organization-branded acknowledgment|exactamente un acuse.*marca de la organización/is);
 
     const englishBoundary = boundedReceiptBoundary(
       english,
@@ -130,7 +130,7 @@ describe("Stripe US giving provisioning documentation", () => {
     expect(englishBoundary).toMatch(/account-level Customer emails setting, not a per-Checkout\s+Session option/is);
     expect(englishBoundary).toMatch(/Do not change it during the current production freeze/is);
     expect(englishBoundary).toMatch(/subscription service emails.*distinct from successful-payment receipts.*separately approved/is);
-    expect(englishBoundary).toMatch(/one controlled donation.*exactly one\s+Elim-branded acknowledgment/is);
+    expect(englishBoundary).toMatch(/one controlled donation.*exactly one\s+organization-branded acknowledgment/is);
 
     const spanishBoundary = boundedReceiptBoundary(
       spanish,
@@ -143,7 +143,7 @@ describe("Stripe US giving provisioning documentation", () => {
     expect(spanishBoundary).toMatch(/a nivel de cuenta,\s*no una opción por Checkout Session/is);
     expect(spanishBoundary).toMatch(/No la cambie durante el congelamiento actual de producción/is);
     expect(spanishBoundary).toMatch(/correos de servicio de suscripción requeridos y distintos.*se apruebe cambiarlos por separado/is);
-    expect(spanishBoundary).toMatch(/donación controlada.*exactamente un acuse.*Elim/is);
+    expect(spanishBoundary).toMatch(/donación controlada.*exactamente un acuse.*marca de la\s+organización/is);
   });
 
   it("pins least privilege, environment separation, and the owner-only handoff", () => {
@@ -241,7 +241,7 @@ describe("Stripe US giving provisioning documentation", () => {
 
   it("keeps every additive Stripe migration in the rollback preservation boundary", () => {
     const rollback = runbook.slice(runbook.indexOf("## Handoff del propietario y rollback"));
-    for (const migration of ["0032", "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043", "0044", "0046", "0047", "0048"]) {
+    for (const migration of ["0032", "0033", "0034", "0035", "0036", "0037", "0038", "0039", "0040", "0041", "0042", "0043", "0044", "0046", "0047", "0048", "0050"]) {
       expect(rollback).toContain(migration);
     }
     expect(rollback).toMatch(/no.*elimine|conserve/is);
@@ -250,7 +250,8 @@ describe("Stripe US giving provisioning documentation", () => {
     for (const route of [
       "/webhooks/stripe",
       "/api/donations/stripe/session/",
-      "/api/donations/stripe/portal"
+      "/api/donations/stripe/portal",
+      "/api/donations/stripe/portal/link"
     ]) {
       expect(rollback).toContain(route);
     }

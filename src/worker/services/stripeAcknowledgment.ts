@@ -2,13 +2,14 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf
 import { formatCents } from "../../shared/money";
 import type { Repository, StripeGiftFrequency, StripeGiftType } from "../storage/repository";
 import type { Env } from "../types";
-import { sha256Hex, utf8Bytes } from "../utils/encoding";
+import { base64UrlFromBytes, sha256Hex, utf8Bytes } from "../utils/encoding";
 import { isRecord } from "../utils/guards";
 import { newId } from "../utils/ids";
 import { sendOperationalAlert } from "./alerts";
 import { loadEmailBranding } from "./branding";
 import { classifyEmailDispatchError, EmailService } from "./email";
 import {
+  donorLinkButtonHtml,
   editableDonorEmailHtml,
   type BrandingEmailOptions
 } from "./emailHtml";
@@ -20,11 +21,12 @@ import {
   renderEmailTemplateValue,
   type EmailTemplateValue
 } from "./emailTemplates";
+import { campaignEmailTemplates } from "./giftPurpose";
 import { resolveStripeConfiguration } from "./stripeDonations";
 import { stripeUsTimeZone } from "./stripeAnnualStatement";
 import { logWorkerError } from "./observability";
 import { pdfSafeText } from "./pdf";
-import { STRIPE_RECEIPT_ELIM_LOGO_BYTES } from "./stripePdfAssets";
+import { STRIPE_RECEIPT_LOGO_BYTES } from "./stripePdfAssets";
 import { stripePaymentMethodLabel } from "./stripePaymentMethod";
 
 export const STRIPE_ACKNOWLEDGMENT_PDF_VERSION = "stripe-acknowledgment-pdf:v7" as const;
@@ -40,6 +42,7 @@ export interface StripeAcknowledgmentContentInput {
   amountCents: number;
   frequency: StripeGiftFrequency;
   giftType: StripeGiftType;
+  giftPurpose?: string | null;
   settledAt: string;
   timeZone: string;
   legalName: string;
@@ -51,6 +54,8 @@ export interface StripeAcknowledgmentContentInput {
   // Set only for the first acknowledgment of a subscription adopted from a
   // retired donation site: the current site, shown as host/path.
   adoptionIntroductionSite?: string;
+  // Reserves the place of the personal manage link, filled in at dispatch.
+  manageLinkSlot?: boolean;
 }
 
 export function stripeAcknowledgmentContent(
@@ -98,7 +103,7 @@ export function stripeAcknowledgmentContent(
     "{{detalleReembolso}}": correctionText.trim(),
     "{{tipoConstancia}}": typeLabel,
     "{{fecha}}": settledDateLabel,
-    "{{tipoEntrega}}": giftTypeLabel,
+    "{{tipoEntrega}}": input.giftPurpose ? `${giftTypeLabel} · ${input.giftPurpose}` : giftTypeLabel,
     "{{frecuencia}}": frequencyLabel,
     "{{nombreLegal}}": input.legalName,
     "{{ein}}": input.ein
@@ -117,9 +122,68 @@ export function stripeAcknowledgmentContent(
         : rendered.formattedText,
       brandColor: input.branding.brandColor,
       supportEmail: input.branding.supportEmail,
-      logoUrl: input.branding.logoUrl
+      logoUrl: input.branding.logoUrl,
+      trailingHtml: input.manageLinkSlot ? STRIPE_MANAGE_LINK_SLOT : undefined
     })
   };
+}
+
+// The emailed manage link is a credential: the evidence snapshot keeps only this
+// slot, and dispatch mints the token, stores its hash and fills the slot. The
+// slot cannot come from donor or operator text, which the HTML escapes.
+const STRIPE_MANAGE_LINK_SLOT = "<!--stripe-manage-link-->";
+const STRIPE_MANAGE_LINK_TTL_MS = 45 * 24 * 60 * 60 * 1000;
+const STRIPE_MANAGE_LINK_LABEL = "Administrar mi entrega mensual";
+const STRIPE_MANAGE_PAGE_PATH = "/donar/stripe/administrar";
+
+async function contentWithManageLink(
+  env: Env,
+  repo: Repository,
+  giftId: string,
+  evidence: StripeAcknowledgmentEvidenceV1,
+  now: string
+): Promise<{ subject: string; text: string; html: string }> {
+  const { content } = evidence;
+  if (!content.html.includes(STRIPE_MANAGE_LINK_SLOT)) return content;
+  const origin = appOrigin(env);
+  const token = base64UrlFromBytes(crypto.getRandomValues(new Uint8Array(32)));
+  const expiresAt = new Date(Date.parse(now) + STRIPE_MANAGE_LINK_TTL_MS).toISOString();
+  const issued = origin !== null && await repo.issueStripePortalEmailLink({
+    id: newId("stripe_portal_link"),
+    giftId,
+    tokenHash: await sha256Hex(utf8Bytes(token)),
+    expiresAt,
+    now
+  });
+  if (!issued) {
+    return { ...content, html: content.html.replace(STRIPE_MANAGE_LINK_SLOT, () => "") };
+  }
+  const link = `${origin}${STRIPE_MANAGE_PAGE_PATH}#acceso=${token}`;
+  const expiresLabel = new Intl.DateTimeFormat("es-US", {
+    dateStyle: "long",
+    timeZone: evidence.timeZone
+  }).format(new Date(expiresAt));
+  const introText = "Si desea cambiar su método de entrega o cancelar su entrega mensual, use este botón. " +
+    `El enlace es personal y vence el ${expiresLabel}; cada constancia mensual trae uno nuevo.`;
+  const buttonHtml = donorLinkButtonHtml({
+    introText,
+    label: STRIPE_MANAGE_LINK_LABEL,
+    link,
+    brandColor: evidence.branding.brandColor
+  });
+  return {
+    subject: content.subject,
+    text: `${content.text}\n\n${introText}\n\n${STRIPE_MANAGE_LINK_LABEL}: ${link}`,
+    html: content.html.replace(STRIPE_MANAGE_LINK_SLOT, () => buttonHtml)
+  };
+}
+
+function appOrigin(env: Env): string | null {
+  try {
+    return env.APP_ORIGIN ? new URL(env.APP_ORIGIN).origin : null;
+  } catch {
+    return null;
+  }
 }
 
 function adoptionIntroduction(giftType: StripeGiftType, site: string): string {
@@ -143,6 +207,7 @@ export interface RenderStripeAcknowledgmentPdfInput {
   refundedAmountCents: number;
   frequency: StripeGiftFrequency;
   giftType: StripeGiftType;
+  giftPurpose?: string;
   sourceId: string;
   paymentMethod?: string;
   settledAt: string;
@@ -167,7 +232,7 @@ export async function renderStripeAcknowledgmentPdf(
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const italic = await pdf.embedFont(StandardFonts.HelveticaOblique);
-  const logo = await pdf.embedPng(STRIPE_RECEIPT_ELIM_LOGO_BYTES);
+  const logo = await pdf.embedPng(STRIPE_RECEIPT_LOGO_BYTES);
   const contentX = 113.22;
   const contentWidth = 385.56;
   const muted = rgb(0.28, 0.28, 0.28);
@@ -254,6 +319,7 @@ export async function renderStripeAcknowledgmentPdf(
       : "Revoked";
   const facts = [
     ["DONATION NAME:", `${giftType} · ${input.frequency === "MONTHLY" ? "Monthly" : "One-time"}`],
+    ...(input.giftPurpose ? [["DONATION PURPOSE:", input.giftPurpose] as const] : []),
     ["DONATION AMOUNT:", input.kind === "ORIGINAL" ? originalAmount : netAmount],
     ["PAYMENT METHOD:", input.paymentMethod ?? "Stripe"],
     ["DONATION STATUS:", status === "Completed" ? "Completado" : status],
@@ -622,7 +688,11 @@ export async function snapshotStripeAcknowledgmentEvidence(
   }
   const configuration = resolveStripeConfiguration(env);
   const branding = await loadEmailBranding(repo, env);
-  const templates = parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY));
+  const templates = campaignEmailTemplates(
+    env,
+    source.gift_purpose,
+    parseEmailTemplates(await repo.getSetting(EMAIL_TEMPLATES_SETTING_KEY))
+  );
   const timeZone = stripeUsTimeZone(env);
   const donationSite = donationSiteLabel(env);
   const introduceAdoption = source.kind === "ORIGINAL"
@@ -637,6 +707,7 @@ export async function snapshotStripeAcknowledgmentEvidence(
     amountCents: source.amount_cents,
     frequency: source.frequency,
     giftType: source.gift_type,
+    giftPurpose: source.gift_purpose,
     settledAt: source.settled_at,
     timeZone,
     legalName: configuration.legalName,
@@ -647,7 +718,8 @@ export async function snapshotStripeAcknowledgmentEvidence(
     template: source.kind === "ORIGINAL"
       ? templates.stripeAcknowledgment
       : templates.stripeRefund,
-    adoptionIntroductionSite: introduceAdoption ? donationSite : undefined
+    adoptionIntroductionSite: introduceAdoption ? donationSite : undefined,
+    manageLinkSlot: source.kind === "ORIGINAL" && source.frequency === "MONTHLY"
   });
   const evidence: StripeAcknowledgmentEvidenceV1 = {
     version: 1,
@@ -669,6 +741,7 @@ export async function snapshotStripeAcknowledgmentEvidence(
       refundedAmountCents: source.evidence_refunded_amount_cents,
       frequency: source.frequency,
       giftType: source.gift_type,
+      ...(source.gift_purpose ? { giftPurpose: source.gift_purpose } : {}),
       sourceId: source.source_id,
       paymentMethod: stripePaymentMethodLabel(
         source.payment_method_type,
@@ -801,11 +874,12 @@ export async function deliverNextStripeAcknowledgment(
       kind: evidence.kind
     });
     const pdfBytes = await renderStripeAcknowledgmentPdf(pdfInput);
+    const content = await contentWithManageLink(env, repo, claim.gift_id, evidence, now);
     const result = await new EmailService(env, undefined, evidence.branding).sendStripeAcknowledgment({
       toEmail: evidence.recipientEmail,
-      subject: evidence.content.subject,
-      text: evidence.content.text,
-      html: evidence.content.html,
+      subject: content.subject,
+      text: content.text,
+      html: content.html,
       pdfBytes,
       filename: `constancia-donacion-eeuu-${claim.id}-r${evidence.revision}.pdf`,
       idempotencyKey: `stripe-acknowledgment:${claim.id}`
@@ -879,6 +953,7 @@ function validStripeAcknowledgmentPdfEvidence(value: unknown): value is StripeAc
     && Number(value.refundedAmountCents) >= 0
     && ["ONCE", "MONTHLY"].includes(String(value.frequency))
     && ["TITHE", "OFFERING", "UNSPECIFIED"].includes(String(value.giftType))
+    && (value.giftPurpose === undefined || typeof value.giftPurpose === "string")
     && typeof value.sourceId === "string"
     && (value.paymentMethod === undefined || typeof value.paymentMethod === "string")
     && typeof value.settledAt === "string"

@@ -2,6 +2,7 @@ import type {
   FiscalCorrectionStatus,
   FiscalReceptorCorrection
 } from "../shared/fiscalCorrection";
+import type { MockStripeAccount } from "./services/stripeClient";
 
 export type { FiscalCorrectionStatus } from "../shared/fiscalCorrection";
 
@@ -56,6 +57,8 @@ export type Env = Pick<CloudflareBindings, "DB" | "ASSETS" | "ARCHIVE"> &
     STRIPE_US_SIGNER_NAME?: string;
     STRIPE_US_SIGNER_TITLE?: string;
     STRIPE_MOCK_MODE?: string;
+    // Only tests pass one, and only mock mode reads it.
+    STRIPE_MOCK_ACCOUNT?: MockStripeAccount;
     MH_CERT_XML?: string;
     MH_CERT_XML_PART_1?: string;
     MH_CERT_XML_PART_2?: string;
@@ -69,6 +72,7 @@ export type Env = Pick<CloudflareBindings, "DB" | "ASSETS" | "ARCHIVE"> &
     EMAIL_FROM?: string;
     EMISOR_CONFIG_JSON?: string;
     DONATION_INTAKE_DISABLED?: string;
+    GIFT_PURPOSES?: string;
   };
 
 export interface IssuanceMessage {
@@ -231,6 +235,7 @@ export interface DteDocumentRecord {
   receipt_email_failure_code?: string | null;
   receipt_email_retry_safe?: 0 | 1 | null;
   receipt_email_requires_review?: 0 | 1 | null;
+  invalidation_notice_review?: "NOT_SENT" | "NOT_DELIVERED" | "UNKNOWN" | null;
   transmission_claim_id: string | null;
   created_at: string;
   updated_at: string;
@@ -310,6 +315,9 @@ export interface DonationIntentRecord {
   donor_pais: string | null;
   // Diezmo vs Ofrenda (SV/Wompi/CDE flow only). Null for the US path and legacy rows.
   gift_type: DonationGiftType | null;
+  // Receipt label of the campaign the gift was made for (migration 0051). Optional on
+  // the type because rows read before the migration lack it.
+  gift_purpose?: string | null;
   wompi_id_enlace: number | null;
   wompi_url_enlace: string | null;
   wompi_url_enlace_largo: string | null;

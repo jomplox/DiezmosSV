@@ -1,13 +1,16 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { formatDocument } from "../../shared/documentFormat";
+import { elSalvadorYearWindow } from "../../shared/elSalvadorCalendar";
 import { EL_SALVADOR_TIME_ZONE, formatElSalvadorDate } from "../../shared/legalWindows";
 import { formatCents } from "../../shared/money";
 import type { AnnualCertificateDonorTarget, Repository } from "../storage/repository";
 import { getEmisorConfig } from "../config";
 import type { DteDocumentRecord, Env } from "../types";
+import { newId } from "../utils/ids";
 import { loadEmailBranding } from "./branding";
-import { EmailService } from "./email";
+import { classifyEmailDispatchError, EmailService } from "./email";
 import { certificateEmailHtml } from "./emailHtml";
+import { logWorkerError } from "./observability";
 import { ORG_LOGO_VIEW_BOX } from "./orgLogo";
 import {
   drawOrganizationLogo,
@@ -19,13 +22,14 @@ import {
 
 const DONOR_CERTIFICATE_SENT_ACTION = "DONOR_CERTIFICATE_SENT";
 const DONOR_CERTIFICATE_FAILED_ACTION = "DONOR_CERTIFICATE_FAILED";
+const DONOR_CERTIFICATE_REVIEW_ACTION = "DONOR_CERTIFICATE_REVIEW";
 const DONOR_CERTIFICATE_ENTITY_TYPE = "donor_certificate";
+// Kind of the claims this run keeps in operational_alert_deliveries.
+const DONOR_CERTIFICATE_CLAIM_KIND = "DONOR_CERTIFICATE";
 
 export const ANNUAL_CERTIFICATE_PREVIEW_PAGE_SIZE = 50;
 export const ANNUAL_CERTIFICATE_BULK_DONOR_LIMIT = 10;
 export const ANNUAL_CERTIFICATE_DOSSIER_DOCUMENT_LIMIT = 25;
-
-const EL_SALVADOR_UTC_OFFSET_HOURS = 6;
 
 interface CertificateDonation {
   issuedAt: string;
@@ -57,15 +61,6 @@ export interface DonorCertificateSummary {
 interface CertificateEmisor {
   nombre: string;
   numDocumento: string;
-}
-
-// [startIso, endIso) in UTC for the given calendar year as observed in El Salvador
-// local time (fixed UTC-6, no DST — a constant offset is exact). Mirrors the
-// retention month-window helper, widened to a full year.
-export function elSalvadorYearWindow(year: number): { startIso: string; endIso: string } {
-  const start = new Date(Date.UTC(year, 0, 1, EL_SALVADOR_UTC_OFFSET_HOURS, 0, 0));
-  const end = new Date(Date.UTC(year + 1, 0, 1, EL_SALVADOR_UTC_OFFSET_HOURS, 0, 0));
-  return { startIso: start.toISOString(), endIso: end.toISOString() };
 }
 
 // A certificate year must be a well-formed four-digit year that is the current
@@ -354,6 +349,9 @@ export interface AnnualCertificateSendResult {
   sent: number;
   skipped: number;
   failed: number;
+  // Donors whose send may or may not have arrived. No later run sends to them again:
+  // a person decides, and DONOR_CERTIFICATE_REVIEW audits name them.
+  review: number;
   hasMore: boolean;
   nextCursor: string | null;
 }
@@ -430,6 +428,7 @@ export async function sendAnnualCertificates(
     sent: 0,
     skipped: 0,
     failed: 0,
+    review: 0,
     hasMore,
     nextCursor: hasMore ? targets.at(-1)?.groupKey ?? null : null
   };
@@ -490,28 +489,90 @@ export async function sendAnnualCertificates(
       const donor = donorSummary(documents, snapshot);
       const pdfBytes = await renderCertificateDossierPdf({ year, donor, emisor, issuedOnLabel, accentColor: branding.brandColor, logo });
       const totalLabel = formatCents(donor.totalCents);
-      await email.sendDonorCertificate({
-        toEmail: currentDonorEmail,
-        subject: `Constancia de donaciones ${year}`,
-        text:
-          `Estimado(a) ${donor.donorName}:\n\n` +
-          `Adjuntamos su constancia de donaciones del año ${year} (${donor.count} ${donor.count === 1 ? "donación" : "donaciones"}, total ${totalLabel}). ` +
-          `Los comprobantes de donación electrónicos individuales siguen siendo sus comprobantes fiscales.`,
-        html: certificateEmailHtml({
-          organizationName: emisor.nombre,
-          donorName: donor.donorName,
-          year,
-          count: donor.count,
-          totalLabel,
-          isTestEnvironment: donor.hasTestEnvironment,
-          brandColor: branding.brandColor,
-          supportEmail: branding.supportEmail,
-          logoUrl: branding.logoUrl
-        }),
-        pdfBytes,
-        filename: `constancia-donaciones-${year}.pdf`
+      // The group key is the e-mail as the donor list groups it, so two donors never share a claim.
+      const claimAs = (incidentId: string) => repo.claimOperationalAlertDelivery({
+        kind: DONOR_CERTIFICATE_CLAIM_KIND,
+        entityType: DONOR_CERTIFICATE_ENTITY_TYPE,
+        entityId: `${year}:${target.groupKey}`,
+        incidentId,
+        channel: "email",
+        targetKey: target.groupKey
       });
-      await repo.createAudit({
+      // Bulk and single sends share one claim per donor and year, so a bulk run sees both.
+      let claim = await claimAs(String(year));
+      if (single && claim.kind !== "claimed") {
+        // Staff asked for another copy on purpose: it gets a claim of its own.
+        claim = await claimAs(`${year}:${newId("request")}`);
+      }
+      if (claim.kind === "already_sent") {
+        result.skipped += 1;
+        continue;
+      }
+      const recordReview = (summary: string) => recordBestEffort(env, () => repo.createAudit({
+        actorType: actorId ? "USER" : "SYSTEM",
+        actorId,
+        action: DONOR_CERTIFICATE_REVIEW_ACTION,
+        entityType: DONOR_CERTIFICATE_ENTITY_TYPE,
+        entityId,
+        summary,
+        metadata: { year, donorName: donor.donorName, ...(single ? { mode: "single" } : {}) }
+      }));
+      if (claim.kind !== "claimed") {
+        result.review += 1;
+        await recordReview(
+          claim.kind === "in_progress"
+            ? `Constancia ${year} a ${currentDonorEmail} en revisión: otro envío está en curso o se interrumpió`
+            : `Constancia ${year} a ${currentDonorEmail} en revisión: un envío anterior quedó sin confirmar`
+        );
+        continue;
+      }
+      let dispatchStarted = false;
+      try {
+        if (!await repo.markOperationalAlertDispatchStarted(claim.id, claim.claimToken)) {
+          throw new Error("La reserva de la constancia se perdió antes del envío.");
+        }
+        dispatchStarted = true;
+        await email.sendDonorCertificate({
+          toEmail: currentDonorEmail,
+          subject: `Constancia de donaciones ${year}`,
+          text:
+            `Estimado(a) ${donor.donorName}:\n\n` +
+            `Adjuntamos su constancia de donaciones del año ${year} (${donor.count} ${donor.count === 1 ? "donación" : "donaciones"}, total ${totalLabel}). ` +
+            `Los comprobantes de donación electrónicos individuales siguen siendo sus comprobantes fiscales.`,
+          html: certificateEmailHtml({
+            organizationName: emisor.nombre,
+            donorName: donor.donorName,
+            year,
+            count: donor.count,
+            totalLabel,
+            isTestEnvironment: donor.hasTestEnvironment,
+            brandColor: branding.brandColor,
+            supportEmail: branding.supportEmail,
+            logoUrl: branding.logoUrl
+          }),
+          pdfBytes,
+          filename: `constancia-donaciones-${year}.pdf`
+        });
+      } catch (error) {
+        const failure = classifyEmailDispatchError(error, dispatchStarted);
+        // If this cannot be recorded, the started claim stays open and holds the donor for review.
+        await recordBestEffort(env, () => repo.finalizeOperationalAlertDelivery(claim.id, claim.claimToken, {
+          status: "FAILED",
+          outcomeClass: failure.outcomeClass,
+          failureCode: failure.code,
+          // Only an unclear result waits for a person; a confirmed non-delivery is sent again.
+          retrySafe: failure.outcomeClass !== "UNKNOWN"
+        }));
+        if (failure.outcomeClass !== "UNKNOWN") {
+          throw failure;
+        }
+        result.review += 1;
+        await recordReview(`Constancia ${year} a ${currentDonorEmail} en revisión: no se pudo confirmar si se envió`);
+        continue;
+      }
+      // The e-mail is out: failing to write either record must not turn it into a failed send.
+      await recordBestEffort(env, () => repo.finalizeOperationalAlertDelivery(claim.id, claim.claimToken, { status: "SENT" }));
+      await recordBestEffort(env, () => repo.createAudit({
         actorType: actorId ? "USER" : "SYSTEM",
         actorId,
         action: DONOR_CERTIFICATE_SENT_ACTION,
@@ -519,7 +580,7 @@ export async function sendAnnualCertificates(
         entityId,
         summary: `Constancia ${year} enviada a ${currentDonorEmail}`,
         metadata: { year, donorName: donor.donorName, count: donor.count, totalCents: donor.totalCents, ...(single ? { mode: "single" } : {}) }
-      });
+      }));
       result.sent += 1;
     } catch (error) {
       await repo.createAudit({
@@ -541,6 +602,14 @@ export async function sendAnnualCertificates(
     }
   }
   return result;
+}
+
+async function recordBestEffort(env: Env, record: () => Promise<unknown>): Promise<void> {
+  try {
+    await record();
+  } catch (error) {
+    logWorkerError(env, "donor_certificate_record_failed", error);
+  }
 }
 
 function previewDonor(target: AnnualCertificateDonorTarget): AnnualCertificatePreviewDonor {

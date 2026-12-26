@@ -21,6 +21,7 @@ import {
   isStripeHostedUrl,
   isStripeResultPath,
   stripeCheckoutBody,
+  stripeFrequencyNote,
   stripeIntro,
   stripeIntroSegments,
   stripeSessionIdFromSearch,
@@ -110,6 +111,34 @@ describe("Stripe donor browser contract", () => {
       legalOrganizationName: null,
       legalOrganizationQualifier: ""
     });
+  });
+
+  // The line under Única | Mensual is always visible. With Única it invites the
+  // donor to Mensual; with Mensual it says when the gift is delivered and that the
+  // donor ends it. Each wording names the selected gift and agrees with its gender.
+  it.each([
+    [
+      "Única, diezmo",
+      { monthly: false, giftType: "TITHE" },
+      "¿Diezma cada mes? Elija Mensual y su diezmo se entregará cada mes, hasta que usted lo cancele."
+    ],
+    [
+      "Única, ofrenda",
+      { monthly: false, giftType: "OFFERING" },
+      "¿Desea ofrendar cada mes? Elija Mensual y su ofrenda se entregará cada mes, hasta que usted la cancele."
+    ],
+    [
+      "Mensual, diezmo",
+      { monthly: true, giftType: "TITHE" },
+      "Su diezmo se entregará hoy y cada mes en esta fecha, hasta que usted lo cancele."
+    ],
+    [
+      "Mensual, ofrenda",
+      { monthly: true, giftType: "OFFERING" },
+      "Su ofrenda se entregará hoy y cada mes en esta fecha, hasta que usted la cancele."
+    ]
+  ] as const)("explains the frequency choice on the U.S. Paso 1: %s", (_state, input, expected) => {
+    expect(stripeFrequencyNote(input)).toBe(expected);
   });
 
   it("maps each gift type to its configured Givebutter fund with explicit supported prefills", () => {
@@ -234,8 +263,8 @@ describe("Stripe donor page source contract", () => {
     expect(donarSource).not.toContain(
       "Confirme en Givebutter el tipo de entrega, el monto y la frecuencia"
     );
-    expect(donarSource).toContain('usProvider === "stripe"');
-    expect(donarSource).toContain('usProvider === "givebutter"');
+    expect(donarSource).toContain('shownUsProvider === "stripe"');
+    expect(donarSource).toContain('shownUsProvider === "givebutter"');
   });
 
   it("keeps transactional vocabulary out of every Stripe-owned donor surface", () => {
@@ -250,7 +279,6 @@ describe("Stripe donor page source contract", () => {
     expect(donationSource).toContain('STRIPE_GIFT_TYPE_LABEL = "Tipo de entrega"');
     expect(donationSource).toContain('STRIPE_GIFT_TYPE_TITHE_LABEL = "Diezmo"');
     expect(donationSource).toContain('STRIPE_GIFT_TYPE_OFFERING_LABEL = "Ofrenda"');
-    expect(donarSource).toContain("Su entrega se realizará cada mes hasta que usted la cancele.");
     expect(donarSource).toContain("Continuar con su ofrenda");
     expect(donarSource).toContain("${summaryLabel} · ${frequencyLabel} · ${donarAmountDisplay(form.amount)}");
     expect(donarSource).toContain("<h1 className=\"donar-wizard-title\">");
