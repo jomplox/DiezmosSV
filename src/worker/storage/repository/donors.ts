@@ -135,11 +135,14 @@ export async function listDonors(
          WHERE d.environment = ?
            AND d.status = 'ACCEPTED'
        ),
+       -- A CDE for a donor without a document is issued as type 37, number SIN-DOCUMENTO.
+       -- That pair names nobody, so it must not become the key.
        identified AS (
          SELECT
            source.*,
            CASE
-             WHEN document_type <> '' AND document_number <> '' THEN
+             WHEN document_type <> '' AND document_number <> ''
+              AND NOT (document_type = '37' AND UPPER(document_number) = 'SIN-DOCUMENTO') THEN
                'document:' || document_type || ':' ||
                UPPER(REPLACE(REPLACE(document_number, '-', ''), ' ', ''))
              WHEN donor_email IS NOT NULL THEN 'email:' || LOWER(donor_email)
