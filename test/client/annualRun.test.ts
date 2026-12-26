@@ -15,6 +15,7 @@ const salvadoranDonor = (name: string, extra = {}) => ({
   groupKey: `${name}@example.org`,
   donorName: name,
   donorEmail: `${name}@example.org`,
+  previousEmails: [],
   hasEmail: true,
   count: 1,
   totalLabel: "$1.00",

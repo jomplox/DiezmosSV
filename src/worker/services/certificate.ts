@@ -40,7 +40,7 @@ interface CertificateDonation {
 }
 
 export interface DonorCertificateSummary {
-  // Grouping identity: the donor's DUI or NIT, else their email, else their name.
+  // Grouping identity: the donor's identity document, else their email, else their name.
   groupKey: string;
   donorName: string;
   donorEmail: string | null;
@@ -304,6 +304,7 @@ export interface AnnualCertificatePreviewDonor {
   groupKey: string;
   donorName: string;
   donorEmail: string | null;
+  previousEmails: string[];
   hasEmail: boolean;
   count: number;
   totalLabel: string;
@@ -617,6 +618,7 @@ function previewDonor(target: AnnualCertificateDonorTarget): AnnualCertificatePr
     groupKey: target.groupKey,
     donorName: target.donorName,
     donorEmail: target.donorEmail,
+    previousEmails: target.previousEmails,
     hasEmail: Boolean(target.donorEmail),
     count: target.count,
     totalLabel: formatCents(target.totalCents),

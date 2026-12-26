@@ -81,7 +81,7 @@ export interface AnalyticsDocumentRow {
   status: string;
   donor_email: string | null;
   donor_name: string | null;
-  // El DUI o NIT del donante como clave de agrupación; null sin documento y en Stripe.
+  // El documento de identidad del donante como clave de agrupación; null sin documento y en Stripe.
   donor_document_key: string | null;
   amount_cents: number;
   issued_at: string;
@@ -147,7 +147,7 @@ function addMonthKey(key: string, count: number): string {
 
 type DonorKeyOf = (gift: AnalyticsDocumentRow) => string;
 
-// Donor identity key: the DUI or NIT when the CDE has one, else donor_email, else donor_name.
+// Donor identity key: the identity document when the CDE has one, else donor_email, else donor_name.
 // Trimmed; empty falls through to the fallback. A gift without a document (every Stripe gift)
 // joins the donor whose document its email belongs to, unless several people share that email.
 function donorKeys(gifts: AnalyticsDocumentRow[]): DonorKeyOf {

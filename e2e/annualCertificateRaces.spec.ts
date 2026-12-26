@@ -70,6 +70,7 @@ const SALVADORAN = lane({
     groupKey: email,
     donorName: label,
     donorEmail: email,
+    previousEmails: [],
     hasEmail: true,
     count: 1,
     totalLabel: "$1.00",

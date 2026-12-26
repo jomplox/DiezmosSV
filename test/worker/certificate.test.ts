@@ -69,6 +69,7 @@ describe("buildAnnualCertificatePreview", () => {
     const repo = new PreviewRepositoryFake([
       target("ana@example.org", {
         donorName: "Ana",
+        previousEmails: ["antes@example.org"],
         count: 26,
         totalCents: 12_501,
         hasTestEnvironment: true
@@ -85,6 +86,7 @@ describe("buildAnnualCertificatePreview", () => {
           groupKey: "ana@example.org",
           donorName: "Ana",
           donorEmail: "ana@example.org",
+          previousEmails: ["antes@example.org"],
           hasEmail: true,
           count: 26,
           totalLabel: "$125.01",
@@ -95,6 +97,7 @@ describe("buildAnnualCertificatePreview", () => {
           groupKey: "Sin Correo",
           donorName: "Sin Correo",
           donorEmail: null,
+          previousEmails: [],
           hasEmail: false,
           count: 1,
           totalLabel: "$1.00",
@@ -738,6 +741,7 @@ function target(groupKey: string, overrides: Partial<AnnualCertificateDonorTarge
     groupKey,
     donorName: groupKey,
     donorEmail: groupKey.includes("@") ? groupKey : null,
+    previousEmails: [],
     count: 1,
     totalCents: 100,
     hasTestEnvironment: false,
