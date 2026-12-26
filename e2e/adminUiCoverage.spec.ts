@@ -892,6 +892,7 @@ test("paginates every long preview table in Exportar without changing its data s
       groupKey: `sv-${number}`,
       donorName: `Donante SV ${number}`,
       donorEmail: `sv-${number}@example.org`,
+      previousEmails: [],
       hasEmail: true,
       count: 1,
       totalLabel: `$${number}.00`,

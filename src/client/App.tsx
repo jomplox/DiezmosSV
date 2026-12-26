@@ -3695,6 +3695,7 @@ export interface AnnualCertificatePreviewDonor {
   groupKey: string;
   donorName: string;
   donorEmail: string | null;
+  previousEmails: string[];
   hasEmail: boolean;
   count: number;
   totalLabel: string;

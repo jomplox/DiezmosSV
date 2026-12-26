@@ -1107,8 +1107,9 @@ Usuarios, Exportar, Configuración.
 - **Exportar** mantiene dos carriles legales: **El Salvador — CDE** conserva F960 y su dossier de CDE
   aceptados, mientras **EE. UU. — Stripe** previsualiza/envía la distinta **Constancia anual de
   donaciones — EE. UU.** desde entregas Stripe liquidadas. No es un documento fiscal salvadoreño. El
-  carril CDE trata un DUI (o NIT) como un solo donante, sin importar el correo de cada entrega, y envía
-  al correo más reciente; un CDE sin ninguno de los dos números se agrupa por correo. La
+  carril CDE trata un documento de identidad (DUI, NIT, pasaporte, carné de residente u otro) como un solo
+  donante, sin importar el correo de cada entrega. Envía al correo más reciente y muestra los anteriores del
+  año; un CDE sin documento se agrupa por correo. La
   suite restante incluye **Contactos para CRM** (exportación agregada de contactos de donantes para importar a un
   CRM) y **Respaldos mensuales** (explorar y verificar las instantáneas legales mensuales en R2,
   descargar un mes como ZIP de hasta 32 MiB).

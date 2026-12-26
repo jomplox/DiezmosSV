@@ -1060,9 +1060,10 @@ Configuración.
   asks you to narrow it instead of melting the Worker.
 - **Exportar** keeps two legal reporting lanes: **El Salvador — CDE** retains F960 and its accepted-CDE
   dossier, while **EE. UU. — Stripe** previews/sends the distinct **Constancia anual de donaciones —
-  EE. UU.** from settled Stripe gifts. It is not a Salvadoran fiscal document. The CDE lane treats one DUI (or
-  NIT) as one donor, whatever e-mail each gift carried, and sends to the most recent e-mail; a CDE without
-  either number is grouped by e-mail. The remaining suite includes
+  EE. UU.** from settled Stripe gifts. It is not a Salvadoran fiscal document. The CDE lane treats one
+  identity document (DUI, NIT, passport, residence card or other) as one donor, whatever e-mail each gift
+  carried. It sends to the most recent e-mail and lists the year's earlier ones; a CDE without a document is
+  grouped by e-mail. The remaining suite includes
   **Contactos para CRM** (aggregate
   donor contact export for CRM import), and **Respaldos mensuales** (browse and verify the monthly
   R2 legal snapshots, download a month as a ZIP up to 32 MiB).

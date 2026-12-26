@@ -128,6 +128,17 @@ describe("Exportar copy and controls", () => {
     expect(markup).not.toContain(">2026-12-01<");
   });
 
+  it("shows the earlier e-mails of a donor under the one in use", () => {
+    const donor = { groupKey: "k", donorName: "Donante Ejemplo", donorEmail: "ahora@example.org", previousEmails: ["antes@example.org", "otro@example.org"], hasEmail: true, count: 3, totalLabel: "$25.00", hasTestEnvironment: false, dossierTooLarge: false };
+    const list = (previousEmails: string[]) => renderToStaticMarkup(createElement(AnnualCertificatePanel, {
+      ...annualProps,
+      preview: { year: 2026, hasMore: false, nextCursor: null, donors: [{ ...donor, previousEmails }] }
+    }));
+    expect(list(donor.previousEmails)).toContain("Correos anteriores: antes@example.org, otro@example.org");
+    expect(list(["antes@example.org"])).toContain("Correo anterior: antes@example.org");
+    expect(list([])).not.toContain("anterior");
+  });
+
   it("puts a send icon, not a download icon, on the buttons that send e-mail", () => {
     const salvadoran = renderToStaticMarkup(createElement(AnnualCertificatePanel, {
       ...annualProps,
@@ -135,7 +146,7 @@ describe("Exportar copy and controls", () => {
         year: 2026,
         hasMore: false,
         nextCursor: null,
-        donors: [{ groupKey: "k", donorName: "Donante Ejemplo", donorEmail: "donante@example.org", hasEmail: true, count: 1, totalLabel: "$25.00", hasTestEnvironment: false, dossierTooLarge: false }]
+        donors: [{ groupKey: "k", donorName: "Donante Ejemplo", donorEmail: "donante@example.org", previousEmails: [], hasEmail: true, count: 1, totalLabel: "$25.00", hasTestEnvironment: false, dossierTooLarge: false }]
       }
     }));
     const unitedStates = renderToStaticMarkup(createElement(StripeAnnualStatementPanel, {

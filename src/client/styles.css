@@ -1564,6 +1564,13 @@ select,
   min-width: 520px;
 }
 
+.export-panel .certificate-previous-emails {
+  display: block;
+  color: var(--ink-muted);
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
 .certificate-search {
   display: grid;
   gap: 6px;

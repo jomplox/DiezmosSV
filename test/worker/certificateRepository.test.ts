@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { Repository } from "../../src/worker/storage/repository";
+import { donorDocumentKey } from "../../src/worker/storage/repository/donorIdentity";
 import { migratedDatabase } from "./support/migratedDatabase";
 import { SqliteD1 } from "./support/sqliteD1";
 
@@ -97,6 +98,7 @@ describe("annual certificate bounded repository reads", () => {
         groupKey: "jose@example.org",
         donorName: "Nombre que no coincide",
         donorEmail: "jose@example.org",
+        previousEmails: [],
         count: 2,
         totalCents: 10001,
         hasTestEnvironment: false
@@ -182,6 +184,7 @@ describe("annual certificate bounded repository reads", () => {
         groupKey: "ana@example.org",
         donorName: "Ana",
         donorEmail: "ana@example.org",
+        previousEmails: [],
         count: 2,
         totalCents: 350,
         hasTestEnvironment: false
@@ -266,6 +269,7 @@ describe("annual certificate bounded repository reads", () => {
           groupKey: `document:13:${DUI}`,
           donorName: "Ana Prueba",
           donorEmail: "new@example.org",
+          previousEmails: ["old@example.org"],
           count: 3,
           totalCents: 400,
           hasTestEnvironment: false
@@ -304,11 +308,61 @@ describe("annual certificate bounded repository reads", () => {
       database.close();
     });
 
+    it.each([
+      ["36", "0614-010190-101-1", "06140101901011"],
+      ["03", "ab 123456", "AB123456"],
+      ["02", "000123456", "000123456"],
+      ["37", "ñu-778899", "ñU778899"]
+    ])("groups a donor by a type %s document as well", async (type, number, normalized) => {
+      const database = migratedDatabase();
+      for (const [id, written] of [["first", number], ["second", normalized]]) {
+        seedCertificateDocument(database, {
+          id,
+          donorEmail: `${id}@example.org`,
+          donorName: "Ana",
+          issuedAt: `2025-0${id === "first" ? 2 : 3}-01T12:00:00.000Z`,
+          document: { type, number: written }
+        });
+      }
+      const repository = new Repository(new SqliteD1(database).database);
+
+      const targets = await repository.listAnnualCertificateDonorTargets(range, everyDonor);
+
+      expect(targets).toMatchObject([
+        { groupKey: `document:${type}:${normalized}`, donorEmail: "second@example.org", previousEmails: ["first@example.org"], count: 2 }
+      ]);
+      const documents = await repository.listAnnualCertificateDonorDocuments(range, targets[0].groupKey, 26);
+      expect(documents.map((document) => donorDocumentKey(document.plain_json))).toEqual([targets[0].groupKey, targets[0].groupKey]);
+      database.close();
+    });
+
+    it("lists each earlier email once, most recent first, without the one in use", async () => {
+      const database = migratedDatabase();
+      ["a@example.org", "b@example.org", "now@example.org", "A@Example.org", null, "Now@Example.org"].forEach((donorEmail, index) => {
+        seedCertificateDocument(database, {
+          id: `gift_${index}`,
+          donorEmail,
+          donorName: "Ana",
+          issuedAt: `2025-0${index + 1}-01T12:00:00.000Z`,
+          document: { type: "13", number: DUI }
+        });
+      });
+      const repository = new Repository(new SqliteD1(database).database);
+
+      const [target] = await repository.listAnnualCertificateDonorTargets(range, everyDonor);
+
+      expect(target).toMatchObject({ donorEmail: "Now@Example.org", previousEmails: ["A@Example.org", "b@example.org"], count: 6 });
+      database.close();
+    });
+
     it("never takes a missing or unspecified document for an identity", async () => {
       const database = migratedDatabase();
       for (const [id, type, number] of [
         ["none_one", "37", "SIN-DOCUMENTO"],
-        ["none_two", "37", "SIN-DOCUMENTO"],
+        ["none_two", "37", "sin-documento"],
+        ["free_text_one", "37", "N/A"],
+        ["free_text_two", "37", "N/A"],
+        ["zeros", "37", "000000000"],
         ["blank_dui", "13", " "]
       ]) {
         seedCertificateDocument(database, {
@@ -325,8 +379,11 @@ describe("annual certificate bounded repository reads", () => {
 
       expect(targets.map((target) => target.groupKey)).toEqual([
         "blank_dui@example.org",
+        "free_text_one@example.org",
+        "free_text_two@example.org",
         "none_one@example.org",
-        "none_two@example.org"
+        "none_two@example.org",
+        "zeros@example.org"
       ]);
       database.close();
     });
