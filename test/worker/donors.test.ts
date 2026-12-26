@@ -157,6 +157,53 @@ describe("donor explorer repository", () => {
     expect(result.donors.map((donor) => donor.name)).toEqual(["Ana Pérez", "Beto Ruiz"]);
   });
 
+  it("keeps donors without an identity document apart", async () => {
+    const database = migratedDatabase();
+    const gifts = [
+      { id: "dora-1", name: "Dora Gil", email: "dora@example.org", amountCents: 1_000 },
+      { id: "dora-2", name: "Dora Gil", email: "Dora@example.org", amountCents: 2_000 },
+      { id: "elio", name: "Elio Paz", email: "elio@example.org", amountCents: 4_000 },
+      { id: "no-email-1", name: "Sin Correo Uno", email: "", amountCents: 8_000 },
+      { id: "no-email-2", name: "Sin Correo Dos", email: "", amountCents: 16_000 }
+    ];
+    for (const gift of gifts) {
+      seedDocument(database, {
+        ...gift,
+        documentType: "37",
+        documentNumber: "SIN-DOCUMENTO",
+        issuedAt: "2026-06-01T18:00:00.000Z"
+      });
+    }
+    // Type 37 with a real number still identifies its donor, whatever the e-mail.
+    for (const [id, email] of [["fe-1", "fe@example.org"], ["fe-2", "fe.2@example.org"]]) {
+      seedDocument(database, {
+        id,
+        documentType: "37",
+        documentNumber: "X-900",
+        name: "Fe Luna",
+        email,
+        amountCents: 500,
+        issuedAt: "2026-06-01T18:00:00.000Z"
+      });
+    }
+
+    const result = await new Repository(sqliteD1(database)).listDonors({
+      environment: "00",
+      limit: 25,
+      offset: 0
+    });
+
+    expect(
+      result.donors.map((donor) => [donor.name, donor.giftCount, donor.totalCents]).sort()
+    ).toEqual([
+      ["Dora Gil", 2, 3_000],
+      ["Elio Paz", 1, 4_000],
+      ["Fe Luna", 2, 1_000],
+      ["Sin Correo Dos", 1, 16_000],
+      ["Sin Correo Uno", 1, 8_000]
+    ]);
+  });
+
   it("filters grouped donors by identity, contact, total, gift type, and source", async () => {
     const database = migratedDatabase();
     seedDocument(database, {
