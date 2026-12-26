@@ -552,6 +552,11 @@ export function AnnualCertificatePanel({
                 <tr key={donor.groupKey}>
                   <td>
                     <StackedCell primary={donor.donorName} secondary={donor.donorEmail ?? ""} />
+                    {donor.previousEmails.length > 0 && (
+                      <span className="hint certificate-previous-emails">
+                        {donor.previousEmails.length === 1 ? "Correo anterior" : "Correos anteriores"}: {donor.previousEmails.join(", ")}
+                      </span>
+                    )}
                   </td>
                   <td className="numeric">{formatCount(donor.count)}</td>
                   <td className="numeric">{donor.totalLabel}</td>

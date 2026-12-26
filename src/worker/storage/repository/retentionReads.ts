@@ -95,6 +95,8 @@ export interface AnnualCertificateDonorTarget {
   groupKey: string;
   donorName: string;
   donorEmail: string | null;
+  // Other emails on the recipient's gifts in the range, most recent first.
+  previousEmails: string[];
   count: number;
   totalCents: number;
   hasTestEnvironment: boolean;
@@ -104,6 +106,7 @@ interface AnnualCertificateDonorTargetRow {
   recipient_key: string;
   donor_name: string;
   donor_email: string | null;
+  emails_json: string;
   document_count: number;
   total_cents: number;
   has_test_environment: number;
@@ -195,7 +198,7 @@ export async function listAcceptedDocumentsInYear(
   return rows.results ?? [];
 }
 
-// One recipient is one DUI or NIT. A donor without either is keyed by email in lower case
+// One recipient is one identity document. A donor without one is keyed by email in lower case
 // (SQLite's LOWER folds ASCII only), then by name. certificate.ts's dossierSnapshot mirrors this.
 const ANNUAL_CERTIFICATE_RECIPIENT_KEY_SQL =
   `COALESCE(${donorDocumentKeySql("plain_json")}, NULLIF(LOWER(TRIM(donor_email)), ''), NULLIF(TRIM(donor_name), ''), '(sin identificar)')`;
@@ -314,6 +317,7 @@ export async function listAnnualCertificateDonorTargets(
                   '(sin identificar)'
                 ) AS donor_name,
                 MAX(CASE WHEN email_row = 1 THEN donor_email END) AS donor_email,
+                json_group_array(donor_email ORDER BY email_row) FILTER (WHERE donor_email IS NOT NULL) AS emails_json,
                 COUNT(*) AS document_count,
                 SUM(amount_cents) AS total_cents,
                 MAX(CASE WHEN environment = '00' THEN 1 ELSE 0 END) AS has_test_environment
@@ -324,6 +328,7 @@ export async function listAnnualCertificateDonorTargets(
        SELECT recipient_key,
               donor_name,
               donor_email,
+              emails_json,
               document_count,
               total_cents,
               has_test_environment
@@ -338,10 +343,21 @@ export async function listAnnualCertificateDonorTargets(
     groupKey: row.recipient_key,
     donorName: row.donor_name,
     donorEmail: row.donor_email,
+    previousEmails: distinctEmails(JSON.parse(row.emails_json) as string[]).slice(1),
     count: Number(row.document_count),
     totalCents: Number(row.total_cents),
     hasTestEnvironment: Number(row.has_test_environment) === 1
   }));
+}
+
+// Keeps the first spelling of each email, whatever its capitalisation.
+function distinctEmails(emails: string[]): string[] {
+  const byAddress = new Map<string, string>();
+  for (const email of emails) {
+    const address = email.toLowerCase();
+    if (!byAddress.has(address)) byAddress.set(address, email);
+  }
+  return [...byAddress.values()];
 }
 
 // Full records are needed only when rendering one dossier. The hard clamp keeps even

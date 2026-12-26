@@ -30,7 +30,7 @@ interface ContactIntentFields {
 // chunks by aggregateDonorContacts, mirroring the annual-certificate paging.
 export interface ContactSourceRow extends ContactIntentFields {
   id: string;
-  // The donor's DUI or NIT as a grouping key; never exported.
+  // The donor's identity document as a grouping key; never exported.
   donorDocumentKey: string | null;
   donorEmail: string | null;
   donorName: string | null;
@@ -98,7 +98,7 @@ export interface ContactAggregateOptions {
 }
 
 // Aggregates Wompi-lane ACCEPTED documents for one ambiente into one contact per
-// unique donor. Identity key: the DUI or NIT, else donor_email lowercased, else
+// unique donor. Identity key: the identity document, else donor_email lowercased, else
 // donor_name, as in the annual statements. The correo is the most recent one.
 // Enrichment (phone/address/departamento/país) comes from the donor's MOST RECENT correlated intent; tipo_preferido from
 // the majority of the donor's correlated intents' gift_type. Documents are read in
