@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../../src/worker/index";
-import { makeDocument as testDocument, numberedDocument } from "./fixtures";
+import { makeDocument, numberedDocument as numbered } from "./fixtures";
+import type { DteDocumentRecord } from "../../src/worker/types";
 import { emisorConfig } from "./support/dteFixtures";
 import { env } from "./support/env";
 import { migratedDatabase } from "./support/migratedDatabase";
@@ -15,6 +16,17 @@ import { SqliteD1, sqliteD1 } from "./support/sqliteD1";
 import { installWorkerFetchGlobals } from "./support/workerFetchGlobals";
 
 installWorkerFetchGlobals();
+
+// The shared fixture gives every CDE one DUI, which here would make one donor of them all.
+const WITHOUT_DOCUMENT = {
+  plain_json: JSON.stringify({
+    ...JSON.parse(makeDocument().plain_json),
+    receptor: { nombre: "Example Person", tipoDocumento: "37", numDocumento: "SIN-DOCUMENTO" }
+  })
+};
+const testDocument = (overrides: Partial<DteDocumentRecord>) => makeDocument({ ...WITHOUT_DOCUMENT, ...overrides });
+const numberedDocument = (sequence: number, overrides: Partial<DteDocumentRecord>) =>
+  numbered(sequence, { ...WITHOUT_DOCUMENT, ...overrides });
 
 describe("annual donor certificates", () => {
   beforeEach(() => {

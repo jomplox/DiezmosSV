@@ -87,6 +87,8 @@ interface CdeFacts {
   amountCents?: number;
   donorName?: string;
   donorEmail?: string | null;
+  /** The DUI on the payment; without one the CDE says SIN-DOCUMENTO. */
+  donorDui?: string;
   issuedAt?: string;
   /** The approved Wompi payment behind the CDE; its event is recorded too. */
   transactionId?: string;
@@ -103,6 +105,7 @@ export async function seedCde(
     amountCents = 2550,
     donorName = "Example Person",
     donorEmail = "donor@example.org",
+    donorDui,
     issuedAt = new Date().toISOString(),
     transactionId = crypto.randomUUID(),
     quickCdePayment
@@ -133,7 +136,7 @@ export async function seedCde(
       IdTransaccion: transactionId,
       ResultadoTransaccion: "ExitosaAprobada",
       EsProductiva: environment === "01",
-      Cliente: { Nombre: donorName, EMail: donorEmail ?? undefined }
+      Cliente: { Nombre: donorName, EMail: donorEmail ?? undefined, DocumentoIdentidad: donorDui }
     };
     const event = await repo.insertWompiEvent(payment, JSON.stringify(payment), {}, environment);
     if (event.kind !== "inserted") throw new Error(`transaction ${transactionId} is already seeded`);

@@ -95,7 +95,7 @@ describe("annual certificate bounded repository reads", () => {
     expect(targets).toEqual([
       {
         groupKey: "jose@example.org",
-        donorName: "José Álvarez",
+        donorName: "Nombre que no coincide",
         donorEmail: "jose@example.org",
         count: 2,
         totalCents: 10001,
@@ -181,7 +181,7 @@ describe("annual certificate bounded repository reads", () => {
       {
         groupKey: "ana@example.org",
         donorName: "Ana",
-        donorEmail: "Ana@Example.org",
+        donorEmail: "ana@example.org",
         count: 2,
         totalCents: 350,
         hasTestEnvironment: false
@@ -223,6 +223,113 @@ describe("annual certificate bounded repository reads", () => {
 
     expect(targets).toEqual([]);
     database.close();
+  });
+
+  describe("donor identity", () => {
+    const everyDonor = { afterGroupKey: null, limit: 50, search: null, unsentEmailOnly: false, year: 2025 };
+    const DUI = "100000001";
+    const OTHER_DUI = "100000019";
+
+    it("groups one DUI into one recipient whatever email, name or punctuation each gift carried", async () => {
+      const database = migratedDatabase();
+      seedCertificateDocument(database, {
+        id: "dui_first",
+        donorEmail: "old@example.org",
+        donorName: "Ana",
+        issuedAt: "2025-02-01T12:00:00.000Z",
+        amountCents: 100,
+        document: { type: "13", number: DUI }
+      });
+      seedCertificateDocument(database, {
+        id: "dui_second",
+        donorEmail: "new@example.org",
+        donorName: "Ana Prueba",
+        issuedAt: "2025-03-01T12:00:00.000Z",
+        amountCents: 250,
+        document: { type: "13", number: "10000000-1" }
+      });
+      seedCertificateDocument(database, {
+        id: "dui_third",
+        donorEmail: null,
+        donorName: null,
+        issuedAt: "2025-04-01T12:00:00.000Z",
+        amountCents: 50,
+        document: { type: "13", number: DUI }
+      });
+      const repository = new Repository(new SqliteD1(database).database);
+
+      const targets = await repository.listAnnualCertificateDonorTargets(range, everyDonor);
+
+      // The most recent name and email on record are the ones used.
+      expect(targets).toEqual([
+        {
+          groupKey: `document:13:${DUI}`,
+          donorName: "Ana Prueba",
+          donorEmail: "new@example.org",
+          count: 3,
+          totalCents: 400,
+          hasTestEnvironment: false
+        }
+      ]);
+      const documents = await repository.listAnnualCertificateDonorDocuments(range, targets[0].groupKey, 26);
+      expect(documents.map((document) => document.id)).toEqual(["dui_first", "dui_second", "dui_third"]);
+      database.close();
+    });
+
+    it("keeps two people who share an email apart, and still owes the second a statement", async () => {
+      const database = migratedDatabase();
+      for (const [id, number] of [["shared_one", DUI], ["shared_two", OTHER_DUI]]) {
+        seedCertificateDocument(database, {
+          id,
+          donorEmail: "family@example.org",
+          donorName: id,
+          issuedAt: "2025-02-01T12:00:00.000Z",
+          document: { type: "13", number }
+        });
+      }
+      const repository = new Repository(new SqliteD1(database).database);
+
+      const all = await repository.listAnnualCertificateDonorTargets(range, everyDonor);
+      expect(all.map((target) => [target.groupKey, target.donorName, target.count])).toEqual([
+        [`document:13:${DUI}`, "shared_one", 1],
+        [`document:13:${OTHER_DUI}`, "shared_two", 1]
+      ]);
+
+      database.prepare(
+        `INSERT INTO audit_logs (id, actor_type, action, entity_type, entity_id, summary)
+         VALUES ('shared_sent', 'SYSTEM', 'DONOR_CERTIFICATE_SENT', 'donor_certificate', ?, 'sent')`
+      ).run(`2025:document:13:${DUI}`);
+      const unsent = await repository.listAnnualCertificateDonorTargets(range, { ...everyDonor, limit: 10, unsentEmailOnly: true });
+      expect(unsent.map((target) => target.donorName)).toEqual(["shared_two"]);
+      database.close();
+    });
+
+    it("never takes a missing or unspecified document for an identity", async () => {
+      const database = migratedDatabase();
+      for (const [id, type, number] of [
+        ["none_one", "37", "SIN-DOCUMENTO"],
+        ["none_two", "37", "SIN-DOCUMENTO"],
+        ["blank_dui", "13", " "]
+      ]) {
+        seedCertificateDocument(database, {
+          id,
+          donorEmail: `${id}@example.org`,
+          donorName: id,
+          issuedAt: "2025-02-01T12:00:00.000Z",
+          document: { type, number }
+        });
+      }
+      const repository = new Repository(new SqliteD1(database).database);
+
+      const targets = await repository.listAnnualCertificateDonorTargets(range, everyDonor);
+
+      expect(targets.map((target) => target.groupKey)).toEqual([
+        "blank_dui@example.org",
+        "none_one@example.org",
+        "none_two@example.org"
+      ]);
+      database.close();
+    });
   });
 
   it.each([
@@ -298,6 +405,7 @@ function seedCertificateDocument(
     amountCents?: number;
     environment?: "00" | "01";
     claimId?: string | null;
+    document?: { type: string; number: string };
   }
 ): void {
   const serial = input.id.replace(/\W/g, "").padStart(15, "0").slice(-15);
@@ -307,12 +415,15 @@ function seedCertificateDocument(
        signed_jws, sello_recibido, mh_estado, amount_cents, issued_at,
        accepted_at, donor_email, donor_name, fiscal_operation_claim_id,
        created_at, updated_at
-     ) VALUES (?, ?, ?, ?, 'ACCEPTED', '{}', 'signed', 'seal', 'PROCESADO', ?, ?, ?, ?, ?, ?, ?, ?)`
+     ) VALUES (?, ?, ?, ?, 'ACCEPTED', ?, 'signed', 'seal', 'PROCESADO', ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     input.id,
     input.environment ?? "01",
     `generation-${input.id}`,
     `DTE-15-M001P001-${serial}`,
+    JSON.stringify(input.document
+      ? { receptor: { tipoDocumento: input.document.type, numDocumento: input.document.number } }
+      : {}),
     input.amountCents ?? 100,
     input.issuedAt,
     input.issuedAt,

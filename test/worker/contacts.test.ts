@@ -60,6 +60,24 @@ describe("aggregateDonorContacts", () => {
     expect(ana.tipoPreferido).toBe("Diezmo");
   });
 
+  it("groups by DUI: one person with two emails is one contact, two people sharing one are two", async () => {
+    const at = (day: string) => ({ amountCents: 100, issuedAt: `2026-02-${day}T18:00:00.000Z`, intentCreatedAt: null });
+    const db = await donationsD1([
+      { donorEmail: "old@example.org", donorName: "Ana", donorDui: "10000000-1", ...at("01") },
+      { donorEmail: "family@example.org", donorName: "Ana", donorDui: "10000000-1", ...at("02") },
+      { donorEmail: "family@example.org", donorName: "Beto", donorDui: "10000001-9", ...at("03") }
+    ]);
+
+    const contacts = await aggregateDonorContacts(new Repository(db), "01");
+
+    expect(contacts.map(({ nombre, correo, numeroDonaciones }) => [nombre, correo, numeroDonaciones])).toEqual([
+      ["Ana", "family@example.org", 2],
+      ["Beto", "family@example.org", 1]
+    ]);
+    // The number groups the gifts but stays out of a CRM file.
+    expect(buildContactsCsv(contacts)).not.toMatch(/10000000|10000001/);
+  });
+
   it("falls back to donor_name identity when email is missing, blanks enrichment without an intent", async () => {
     const db = await donationsD1([
       {
@@ -297,6 +315,7 @@ describe("buildContactsCsv", () => {
 interface SeededDonation {
   donorEmail: string | null;
   donorName: string;
+  donorDui?: string;
   amountCents: number;
   issuedAt: string;
   // Null leaves the CDE without a correlated intent.
@@ -310,8 +329,8 @@ interface SeededDonation {
 
 async function donationsD1(donations: SeededDonation[]): Promise<D1Database> {
   const db = sqliteD1(migratedDatabase());
-  for (const { donorEmail, donorName, amountCents, issuedAt, intentCreatedAt, ...intent } of donations) {
-    const { id } = await seedCde(db, { status: "ACCEPTED", environment: "01", donorEmail, donorName, amountCents, issuedAt });
+  for (const { donorEmail, donorName, donorDui, amountCents, issuedAt, intentCreatedAt, ...intent } of donations) {
+    const { id } = await seedCde(db, { status: "ACCEPTED", environment: "01", donorEmail, donorName, donorDui, amountCents, issuedAt });
     if (intentCreatedAt) {
       await seedDonationIntent(db, { ...intent, amountCents, documentId: id, createdAt: intentCreatedAt });
     }
