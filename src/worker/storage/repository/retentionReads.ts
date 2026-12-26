@@ -5,6 +5,7 @@ import type {
 } from "../../types";
 import type { ContactSourceRow } from "../../services/contacts";
 import { redactSensitiveAuditRows } from "../shared";
+import { donorDocumentKeySql } from "./donorIdentity";
 import { buildDteSearchQuery } from "./dteDocuments";
 
 export const RETENTION_PAGE_SIZE = 500;
@@ -121,6 +122,7 @@ function retentionSnapshotTimestampColumn(
 // ContactSourceRow before it leaves the repository.
 interface ContactSourceRowRow {
   id: string;
+  donor_document_key: string | null;
   donor_email: string | null;
   donor_name: string | null;
   amount_cents: number;
@@ -136,6 +138,7 @@ interface ContactSourceRowRow {
 function mapContactSourceRow(row: ContactSourceRowRow): ContactSourceRow {
   return {
     id: row.id,
+    donorDocumentKey: row.donor_document_key,
     donorEmail: row.donor_email,
     donorName: row.donor_name,
     amountCents: row.amount_cents,
@@ -192,17 +195,17 @@ export async function listAcceptedDocumentsInYear(
   return rows.results ?? [];
 }
 
-// One donor is one recipient however the email was capitalised on each document: the
-// email is the key in lower case (SQLite's LOWER folds ASCII only, and
-// certificate.ts's dossierSnapshot mirrors that). A donor without an email is keyed by name.
+// One recipient is one DUI or NIT. A donor without either is keyed by email in lower case
+// (SQLite's LOWER folds ASCII only), then by name. certificate.ts's dossierSnapshot mirrors this.
 const ANNUAL_CERTIFICATE_RECIPIENT_KEY_SQL =
-  "COALESCE(NULLIF(LOWER(TRIM(donor_email)), ''), NULLIF(TRIM(donor_name), ''), '(sin identificar)')";
+  `COALESCE(${donorDocumentKeySql("plain_json")}, NULLIF(LOWER(TRIM(donor_email)), ''), NULLIF(TRIM(donor_name), ''), '(sin identificar)')`;
 
 // Bounded annual-certificate summary read. The caller supplies the number of rows it
 // can display/process; this reader adds exactly one sentinel and never returns more
 // than 51 preview summaries or 11 unsent-email summaries. Search chooses matching
 // recipient keys through the existing FTS index, while `grouped` still aggregates
-// every accepted annual row for each chosen recipient.
+// every accepted annual row for each chosen recipient. The name and email are the most
+// recent ones the recipient gave.
 export async function listAnnualCertificateDonorTargets(
   db: D1Database,
   range: { startIso: string; endIso: string },
@@ -248,12 +251,26 @@ export async function listAnnualCertificateDonorTargets(
   }
   if (options.unsentEmailOnly) {
     outerConditions.push("donor_email IS NOT NULL");
+    // Releases that grouped by email recorded each send under the email. Such a send counts
+    // only when that email's gifts are exactly this recipient's, so it was the same statement.
     outerConditions.push(
       `NOT EXISTS (
          SELECT 1
            FROM audit_logs
+           JOIN (SELECT CAST(? AS TEXT) || ':' AS prefix) AS sent_year
           WHERE audit_logs.action = 'DONOR_CERTIFICATE_SENT'
-            AND LOWER(audit_logs.entity_id) = LOWER(CAST(? AS TEXT) || ':' || grouped.donor_email)
+            AND (
+              LOWER(audit_logs.entity_id) = LOWER(sent_year.prefix || grouped.recipient_key)
+              OR (
+                LOWER(audit_logs.entity_id) = LOWER(sent_year.prefix || grouped.donor_email)
+                AND NOT EXISTS (
+                  SELECT 1
+                    FROM filtered
+                   WHERE (filtered.recipient_key = grouped.recipient_key)
+                      <> (LOWER(COALESCE(filtered.donor_email, '')) = LOWER(grouped.donor_email))
+                )
+              )
+            )
        )`
     );
     bindings.push(String(options.year));
@@ -265,8 +282,8 @@ export async function listAnnualCertificateDonorTargets(
        WITH filtered AS (
          SELECT id,
                 environment,
-                donor_email,
-                donor_name,
+                NULLIF(TRIM(donor_email), '') AS donor_email,
+                NULLIF(TRIM(donor_name), '') AS donor_name,
                 amount_cents,
                 issued_at,
                 ${ANNUAL_CERTIFICATE_RECIPIENT_KEY_SQL} AS recipient_key
@@ -280,19 +297,23 @@ export async function listAnnualCertificateDonorTargets(
          SELECT filtered.*,
                 ROW_NUMBER() OVER (
                   PARTITION BY recipient_key
-                  ORDER BY issued_at ASC, id ASC
-                ) AS recipient_row
+                  ORDER BY donor_name IS NULL, issued_at DESC, id DESC
+                ) AS name_row,
+                ROW_NUMBER() OVER (
+                  PARTITION BY recipient_key
+                  ORDER BY donor_email IS NULL, issued_at DESC, id DESC
+                ) AS email_row
            FROM filtered
        )
        ${matchingCte},
        grouped AS (
          SELECT ranked.recipient_key,
-                MAX(CASE WHEN recipient_row = 1
-                  THEN COALESCE(NULLIF(TRIM(donor_name), ''), NULLIF(TRIM(donor_email), ''), '(sin identificar)')
-                  ELSE NULL END) AS donor_name,
-                MAX(CASE WHEN recipient_row = 1
-                  THEN NULLIF(TRIM(donor_email), '')
-                  ELSE NULL END) AS donor_email,
+                COALESCE(
+                  MAX(CASE WHEN name_row = 1 THEN donor_name END),
+                  MAX(CASE WHEN email_row = 1 THEN donor_email END),
+                  '(sin identificar)'
+                ) AS donor_name,
+                MAX(CASE WHEN email_row = 1 THEN donor_email END) AS donor_email,
                 COUNT(*) AS document_count,
                 SUM(amount_cents) AS total_cents,
                 MAX(CASE WHEN environment = '00' THEN 1 ELSE 0 END) AS has_test_environment
@@ -386,6 +407,7 @@ export async function listAcceptedWompiContactRows(
   const rows = await db
     .prepare(
       `SELECT dte_documents.id AS id,
+              ${donorDocumentKeySql("dte_documents.plain_json")} AS donor_document_key,
               dte_documents.donor_email AS donor_email,
               dte_documents.donor_name AS donor_name,
               dte_documents.amount_cents AS amount_cents,

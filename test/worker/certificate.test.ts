@@ -264,7 +264,7 @@ describe("sendAnnualCertificates dossier snapshot", () => {
     expect(harness.audits.filter((audit) => audit.action === "DONOR_CERTIFICATE_FAILED")).toHaveLength(0);
   });
 
-  it("uses the earliest trimmed snapshot identity without rereading the aggregate name", async () => {
+  it("uses the most recent trimmed snapshot identity without rereading the aggregate name", async () => {
     const stableTarget = target("stable-identity@example.org", {
       count: 2,
       totalCents: 200,
@@ -280,15 +280,15 @@ describe("sendAnnualCertificates dossier snapshot", () => {
     });
     const harness = certificateSendHarness([stableTarget], new Map([["stable-identity@example.org", [
       dteRecord({
-        id: "identity-later",
+        id: "identity-latest",
         donor_email: " stable-identity@example.org ",
-        donor_name: "Later Donor",
+        donor_name: "  Snapshot Donor  ",
         issued_at: "2025-03-01T16:00:00.000Z"
       }),
       dteRecord({
-        id: "identity-earliest",
+        id: "identity-earlier",
         donor_email: " stable-identity@example.org ",
-        donor_name: "  Snapshot Donor  ",
+        donor_name: "Earlier Donor",
         issued_at: "2025-02-01T16:00:00.000Z"
       })
     ]]]));
@@ -299,11 +299,11 @@ describe("sendAnnualCertificates dossier snapshot", () => {
     expect(result).toMatchObject({ processed: 1, sent: 1, failed: 0 });
     expect(message.text).toContain("Snapshot Donor");
     expect(message.text).not.toContain("Stale Target Donor");
-    expect(message.text).not.toContain("Later Donor");
+    expect(message.text).not.toContain("Earlier Donor");
     expect(donorNameReads).toBe(1);
   });
 
-  it("uses the trimmed current email when the earliest snapshot row has no donor name", async () => {
+  it("uses the trimmed current email when no snapshot row has a donor name", async () => {
     const harness = certificateSendHarness([
       target("fallback@example.org", {
         donorName: "fallback@example.org",
@@ -706,7 +706,7 @@ function dteRecord(overrides: Partial<DteDocumentRecord>): DteDocumentRecord {
     plain_json: JSON.stringify({
       identificacion: { version: 2, fecEmi: "2025-02-01", horEmi: "10:00:00", tipoMoneda: "USD" },
       emisor: { nombre: "MISION EXAMPLEORGANIZATION", numDocumento: "10000003520015" },
-      receptor: { nombre: "Ana Prueba", correo: "ana@example.org", tipoDocumento: "13", numDocumento: "100000001" },
+      receptor: { nombre: "Ana Prueba", correo: "ana@example.org", tipoDocumento: "37", numDocumento: "SIN-DOCUMENTO" },
       cuerpoDocumento: [{ cantidad: 1, descripcion: "DONACIÓN", valor: 100 }],
       resumen: { valorTotal: 100, totalLetras: null }
     }),

@@ -81,6 +81,8 @@ export interface AnalyticsDocumentRow {
   status: string;
   donor_email: string | null;
   donor_name: string | null;
+  // El DUI o NIT del donante como clave de agrupación; null sin documento y en Stripe.
+  donor_document_key: string | null;
   amount_cents: number;
   issued_at: string;
   accepted_at: string | null;
@@ -143,13 +145,26 @@ function addMonthKey(key: string, count: number): string {
   return `${Math.floor(total / 12)}-${pad2((total % 12) + 1)}`;
 }
 
-// Donor identity key: donor_email when present, else donor_name (same convention as
-// certificate.ts aggregateAnnualDonors). Trimmed; empty falls through to the fallback.
-function donorKey(email: string | null, name: string | null): string {
-  const e = (email ?? "").trim();
-  if (e) return e.toLowerCase();
-  const n = (name ?? "").trim();
-  return n ? n.toLowerCase() : "(sin identificar)";
+type DonorKeyOf = (gift: AnalyticsDocumentRow) => string;
+
+// Donor identity key: the DUI or NIT when the CDE has one, else donor_email, else donor_name.
+// Trimmed; empty falls through to the fallback. A gift without a document (every Stripe gift)
+// joins the donor whose document its email belongs to, unless several people share that email.
+function donorKeys(gifts: AnalyticsDocumentRow[]): DonorKeyOf {
+  const emailOf = (gift: AnalyticsDocumentRow) => (gift.donor_email ?? "").trim().toLowerCase();
+  const documentsByEmail = new Map<string, Set<string>>();
+  for (const gift of gifts) {
+    const email = emailOf(gift);
+    if (!email || !gift.donor_document_key) continue;
+    documentsByEmail.set(email, (documentsByEmail.get(email) ?? new Set()).add(gift.donor_document_key));
+  }
+  return (gift) => {
+    if (gift.donor_document_key) return gift.donor_document_key;
+    const email = emailOf(gift);
+    const documents = [...(documentsByEmail.get(email) ?? [])];
+    if (documents.length === 1) return documents[0];
+    return email || (gift.donor_name ?? "").trim().toLowerCase() || "(sin identificar)";
+  };
 }
 
 function displayName(email: string | null, name: string | null): string {
@@ -402,7 +417,8 @@ export function buildAnalytics(input: BuildAnalyticsInput): AnalyticsResult {
         ...(input.historyStripeGifts ?? []).map(stripeGiftAsGift)
       ]
     : gifts;
-  const lapsed = lapsedDonors(history, input.now);
+  const donorKeyOf = donorKeys([...gifts, ...history]);
+  const lapsed = lapsedDonors(history, input.now, donorKeyOf);
   // A cohort's numbers come from the whole history; the period only chooses which
   // cohorts (first-gift months) are listed.
   const [firstCohort, lastCohort] = [input.range.from.slice(0, 7), input.range.to.slice(0, 7)];
@@ -416,15 +432,15 @@ export function buildAnalytics(input: BuildAnalyticsInput): AnalyticsResult {
       monthly: monthlySeries(gifts),
       weekly: weeklySeries(gifts),
       giftSplit: giftSplitSeries(gifts, giftTypeOf),
-      donorMix: donorMixSeries(gifts, history),
+      donorMix: donorMixSeries(gifts, history, donorKeyOf),
       yoy: yoySeries(history, input.now),
-      topDonors: donorDetail ? topDonors(gifts) : []
+      topDonors: donorDetail ? topDonors(gifts, donorKeyOf) : []
     },
     geography: geography(gifts, intentByDoc, labels),
     funnel: funnel(input.intents),
     mhHealth: mhHealth(accepted, input.documents),
     email: { weekly: emailWeekly(input.emails, accepted) },
-    cohorts: cohorts(history).filter((row) => row.cohort >= firstCohort && row.cohort <= lastCohort),
+    cohorts: cohorts(history, donorKeyOf).filter((row) => row.cohort >= firstCohort && row.cohort <= lastCohort),
     lapsed: donorDetail ? lapsed : { count: lapsed.count, donors: [] },
     heatmap: heatmap(selfServed),
     projection: projection(history, input.now)
@@ -443,6 +459,7 @@ function stripeGiftAsGift(gift: AnalyticsStripeGiftRow): AnalyticsDocumentRow {
     status: "ACCEPTED",
     donor_email: gift.donor_email,
     donor_name: gift.donor_name,
+    donor_document_key: null,
     amount_cents: gift.amount_cents,
     issued_at: gift.settled_at,
     accepted_at: null,
@@ -508,20 +525,20 @@ function giftSplitSeries(
     .sort((a, b) => a.key.localeCompare(b.key));
 }
 
-function donorMixSeries(accepted: AnalyticsDocumentRow[], history: AnalyticsDocumentRow[]): DonorMixPoint[] {
+function donorMixSeries(accepted: AnalyticsDocumentRow[], history: AnalyticsDocumentRow[], donorKeyOf: DonorKeyOf): DonorMixPoint[] {
   // A donor counts as "new" in the month of their first gift ever, which may be before
   // the period, and as "returning" in every later month they gave.
   const firstSeenMonth = new Map<string, string>();
   for (const doc of history) {
     const month = elSalvadorMonthKey(doc.issued_at);
-    const key = donorKey(doc.donor_email, doc.donor_name);
+    const key = donorKeyOf(doc);
     const seen = firstSeenMonth.get(key);
     if (!seen || month < seen) firstSeenMonth.set(key, month);
   }
   const monthDonors = new Map<string, Set<string>>();
   for (const doc of accepted) {
     const month = elSalvadorMonthKey(doc.issued_at);
-    const key = donorKey(doc.donor_email, doc.donor_name);
+    const key = donorKeyOf(doc);
     const set = monthDonors.get(month) ?? new Set<string>();
     set.add(key);
     monthDonors.set(month, set);
@@ -557,10 +574,10 @@ function yoySeries(accepted: AnalyticsDocumentRow[], now: Date): YoyPoint[] {
   }));
 }
 
-function topDonors(accepted: AnalyticsDocumentRow[]): TopDonor[] {
+function topDonors(accepted: AnalyticsDocumentRow[], donorKeyOf: DonorKeyOf): TopDonor[] {
   const byDonor = new Map<string, { name: string; email: string | null; count: number; total: number }>();
   for (const doc of accepted) {
-    const key = donorKey(doc.donor_email, doc.donor_name);
+    const key = donorKeyOf(doc);
     const entry = byDonor.get(key) ?? { name: displayName(doc.donor_email, doc.donor_name), email: (doc.donor_email ?? "").trim() || null, count: 0, total: 0 };
     entry.count += 1;
     entry.total += doc.amount_cents;
@@ -708,12 +725,12 @@ function emailWeekly(emails: AnalyticsEmailRow[], accepted: AnalyticsDocumentRow
 
 // ----- Retention cohorts -----
 
-function cohorts(accepted: AnalyticsDocumentRow[]): CohortRow[] {
+function cohorts(accepted: AnalyticsDocumentRow[], donorKeyOf: DonorKeyOf): CohortRow[] {
   // Group each donor's gift months; the cohort is their first-gift month. retention[i]
   // is the % of the cohort that gave again exactly i months after the first gift.
   const donorMonths = new Map<string, Set<string>>();
   for (const doc of accepted) {
-    const key = donorKey(doc.donor_email, doc.donor_name);
+    const key = donorKeyOf(doc);
     const month = elSalvadorMonthKey(doc.issued_at);
     const set = donorMonths.get(key) ?? new Set<string>();
     set.add(month);
@@ -750,13 +767,13 @@ function cohorts(accepted: AnalyticsDocumentRow[]): CohortRow[] {
 
 // ----- Lapsed donors -----
 
-function lapsedDonors(accepted: AnalyticsDocumentRow[], now: Date): { count: number; donors: LapsedDonor[] } {
+function lapsedDonors(accepted: AnalyticsDocumentRow[], now: Date, donorKeyOf: DonorKeyOf): { count: number; donors: LapsedDonor[] } {
   const nowMs = now.getTime();
   const last30Start = nowMs - 30 * 86_400_000;
   const prior90Start = nowMs - 90 * 86_400_000;
   const byDonor = new Map<string, { name: string; email: string | null; total: number; lastGiftMs: number; lastGiftIso: string; gavePrior90: boolean; gaveLast30: boolean }>();
   for (const doc of accepted) {
-    const key = donorKey(doc.donor_email, doc.donor_name);
+    const key = donorKeyOf(doc);
     const giftMs = new Date(doc.issued_at).getTime();
     const entry =
       byDonor.get(key) ??

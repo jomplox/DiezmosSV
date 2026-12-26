@@ -30,6 +30,8 @@ interface ContactIntentFields {
 // chunks by aggregateDonorContacts, mirroring the annual-certificate paging.
 export interface ContactSourceRow extends ContactIntentFields {
   id: string;
+  // The donor's DUI or NIT as a grouping key; never exported.
+  donorDocumentKey: string | null;
   donorEmail: string | null;
   donorName: string | null;
   amountCents: number;
@@ -96,9 +98,9 @@ export interface ContactAggregateOptions {
 }
 
 // Aggregates Wompi-lane ACCEPTED documents for one ambiente into one contact per
-// unique donor. Identity key: donor_email lowercased, fallback donor_name — the
-// same convention as aggregateAnnualDonors. Enrichment (phone/address/departamento/
-// país) comes from the donor's MOST RECENT correlated intent; tipo_preferido from
+// unique donor. Identity key: the DUI or NIT, else donor_email lowercased, else
+// donor_name, as in the annual statements. The correo is the most recent one.
+// Enrichment (phone/address/departamento/país) comes from the donor's MOST RECENT correlated intent; tipo_preferido from
 // the majority of the donor's correlated intents' gift_type. Documents are read in
 // keyset-paged chunks so a busy environment never loads unbounded rows at once.
 export async function aggregateDonorContacts(
@@ -122,11 +124,11 @@ export async function aggregateDonorContacts(
       if (giftType && row.giftType !== giftType) {
         continue;
       }
-      // Identity + displayed correo both use the lowercased email: two casings of the
-      // same address are one donor and export as one canonical contact.
+      // The email is lowercased as key and as displayed correo, so two casings of one
+      // address export as one canonical contact.
       const email = normalizeText(row.donorEmail)?.toLowerCase() ?? null;
       const name = normalizeText(row.donorName);
-      const groupKey = email ?? name ?? "(sin identificar)";
+      const groupKey = row.donorDocumentKey ?? email ?? name ?? "(sin identificar)";
       const existing = groups.get(groupKey);
       const intentFields: ContactIntentFields | null = row.intentCreatedAt
         ? {
@@ -147,7 +149,8 @@ export async function aggregateDonorContacts(
         if (row.issuedAt > existing.lastIssuedAt) {
           existing.lastIssuedAt = row.issuedAt;
         }
-        if (!existing.donorEmail && email) {
+        // Rows arrive oldest first.
+        if (email) {
           existing.donorEmail = email;
         }
         if (!existing.donorName && name) {
