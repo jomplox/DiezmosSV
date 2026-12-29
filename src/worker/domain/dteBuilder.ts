@@ -433,14 +433,16 @@ export function buildInvalidacionEvent(
   emittedAt: Date = new Date()
 ): Record<string, unknown> {
   const original = JSON.parse(record.plain_json) as CdeDocumentShape;
-  const { date, time } = mhDateTime(emittedAt);
+  const { time } = mhDateTime(emittedAt);
   const eventCodes = mhEventCodes(record.numero_control, config);
   const document = {
     identificacion: {
       version: 3,
       ambiente: record.environment,
       codigoGeneracion: generationCode(),
-      fecEmi: date,
+      // The CDE's own date, not today's: with today's, Hacienda refuses a later-day
+      // invalidation with 027 "[identificacion.fecEmi] DATO NO COINCIDE CON DTE".
+      fecEmi: original.identificacion.fecEmi,
       horEmi: time,
       fusion: null
     },
