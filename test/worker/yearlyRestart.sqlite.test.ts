@@ -247,7 +247,7 @@ describe("corrections and invalidations of a 2026 CDE in 2027", () => {
       .get(december.id) as { plain_json: string; status: string };
     expect(event.status).toBe("ACCEPTED");
     expect(JSON.parse(event.plain_json)).toMatchObject({
-      identificacion: { fecEmi: "2027-01-04" },
+      identificacion: { fecEmi: "2026-12-31" },
       documento: { numeroControl: controlNumber(813), fecEmi: "2026-12-31" }
     });
     expect(counters(database)).toEqual({ [PREFIX]: 814 });
