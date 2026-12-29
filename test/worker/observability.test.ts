@@ -166,6 +166,19 @@ describe("Worker observability", () => {
     expect(JSON.stringify(spy.mock.calls[0][0])).not.toContain("must not be logged");
   });
 
+  it("logs the HTTP status a provider answered with, and nothing else that arrives in its place", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const logged = (httpStatus: unknown) => {
+      logWorkerError({ APP_ENV: "production" } as Env, "wompi_link_create_failed", Object.assign(new Error("refused"), { httpStatus }));
+      return spy.mock.lastCall?.[0] as Record<string, unknown>;
+    };
+
+    expect(logged(429)).toMatchObject({ http_status: 429 });
+    for (const value of [undefined, "429 ana@example.org", 10000001, 42.5, Number.NaN]) {
+      expect(logged(value)).not.toHaveProperty("http_status");
+    }
+  });
+
   it("maps recognizable secrets and identities in every dynamic error token to unknown", () => {
     const error = Object.assign(
       new Error("ana@example.org https://private.example/token/abc document dte_123"),

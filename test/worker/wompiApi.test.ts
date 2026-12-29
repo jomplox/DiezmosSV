@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { logWorkerError } from "../../src/worker/services/observability";
 import { WompiApiError, WompiApiService } from "../../src/worker/services/wompiApi";
 import { CHECKOUT_WINDOW_MINUTES, WOMPI_INTERFAZ_MAX_MINUTES, WOMPI_INTERFAZ_MIN_MINUTES } from "../../src/shared/checkout";
 import { Repository } from "../../src/worker/storage/repository";
@@ -435,6 +436,7 @@ describe("Wompi API service", () => {
     expect(error).toBeInstanceOf(WompiApiError);
     expect((error as WompiApiError).message).toContain("422");
     expect((error as WompiApiError).message).toContain("monto inválido");
+    expect(error).toMatchObject({ code: "wompi_provider_error", httpStatus: 422 });
     // The secret must never leak into the thrown error.
     expect((error as WompiApiError).message).not.toContain("test-client-secret");
   });
@@ -450,6 +452,7 @@ describe("Wompi API service", () => {
     expect((error as WompiApiError).message).toContain("401");
     expect((error as WompiApiError).message).not.toContain("test-client-secret");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(error).toMatchObject({ code: "wompi_sign_in_error", httpStatus: 401 });
   });
 
   it("deactivates a link by PUTting the full body with a past vigencia window", async () => {
@@ -655,6 +658,27 @@ describe("Wompi API service", () => {
     expect(linkInit?.body).toBeUndefined();
   });
 
+  it("logs Wompi's status for a refused lookup, without the text of its answer", async () => {
+    vi.stubGlobal("fetch", vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ access_token: "wompi-access-token", expires_in: 3600, token_type: "Bearer" }))
+      .mockResolvedValueOnce(new Response("límite excedido", { status: 429 })));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const env = realEnv();
+    const error = await new WompiApiService(env).getPaymentLink(555).catch((caught: unknown) => caught);
+    logWorkerError(env, "wompi_payment_link_reconciliation_failed", error);
+
+    expect(errorSpy).toHaveBeenCalledWith({
+      event: "wompi_payment_link_reconciliation_failed",
+      app_env: "local",
+      error_name: "wompiapierror",
+      error_code: "wompi_provider_error",
+      http_status: 429
+    });
+    errorSpy.mockRestore();
+  });
+
   it("throws a typed error with the response text on a non-2xx deactivation response", async () => {
     const fetchMock = vi
       .fn()
@@ -668,6 +692,7 @@ describe("Wompi API service", () => {
     expect(error).toBeInstanceOf(WompiApiError);
     expect((error as WompiApiError).message).toContain("404");
     expect((error as WompiApiError).message).toContain("enlace no encontrado");
+    expect(error).toMatchObject({ code: "wompi_provider_error", httpStatus: 404 });
     expect((error as WompiApiError).message).not.toContain("test-client-secret");
   });
 });
