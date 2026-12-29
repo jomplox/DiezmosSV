@@ -68,7 +68,8 @@ const ERROR_CODES = new Set([
   "subscription_update_failed",
   "wompi_configuration_error",
   "wompi_intent_quarantined",
-  "wompi_provider_error"
+  "wompi_provider_error",
+  "wompi_sign_in_error"
 ]);
 const ERROR_EVENTS = new Set([
   "accepted_wompi_finalization_failed",
@@ -163,6 +164,7 @@ type ErrorEvent = {
   app_env: string;
   error_name: string;
   error_code: string;
+  http_status?: number;
 };
 
 type OperationalAlertEvent = {
@@ -179,6 +181,10 @@ export function logWorkerError(env: Env, event: string, error: unknown): void {
     error_name: allowlistedToken(safeErrorProperty(error, "name"), ERROR_NAMES),
     error_code: allowlistedToken(safeErrorProperty(error, "code"), ERROR_CODES)
   };
+  const status = safeErrorProperty(error, "httpStatus");
+  if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) {
+    output.http_status = status;
+  }
   console.error(output);
 }
 
@@ -225,7 +231,7 @@ function normalizedToken(value: unknown): string {
   return normalized || "unknown";
 }
 
-function safeErrorProperty(error: unknown, key: "name" | "code"): unknown {
+function safeErrorProperty(error: unknown, key: "name" | "code" | "httpStatus"): unknown {
   try {
     return error instanceof Error ? Reflect.get(error, key) : undefined;
   } catch {

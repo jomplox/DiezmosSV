@@ -25,15 +25,19 @@ const TOKEN_CACHE_KEY = "wompi_api_token";
 const TOKEN_REFRESH_MARGIN_SECONDS = 60;
 
 // Thrown on any non-2xx from Wompi (token or link creation). The message carries
-// only the HTTP status + response text — never the client credentials.
+// only the HTTP status + response text — never the client credentials. The text
+// stays out of the logs; httpStatus is what they keep.
 export class WompiApiError extends Error {
+  readonly httpStatus: number | undefined;
+
   constructor(
     message: string,
     readonly code = "wompi_provider_error",
-    options?: ErrorOptions
+    options?: ErrorOptions & { httpStatus?: number }
   ) {
     super(message, options);
     this.name = "WompiApiError";
+    this.httpStatus = options?.httpStatus;
   }
 }
 
@@ -106,7 +110,7 @@ export class WompiApiService {
 
     const response = await this.authorizedFetch(ENLACE_PAGO_URL, "POST", body);
     if (!response.ok) {
-      throw new WompiApiError(`Wompi rechazó la creación del enlace de pago: ${response.status} ${await response.text()}`);
+      throw await wompiRefusal("Wompi rechazó la creación del enlace de pago", response);
     }
     const data: unknown = await response.json();
     return parseWompiPaymentLink(data);
@@ -115,7 +119,7 @@ export class WompiApiService {
   async getPaymentLink(id: number): Promise<WompiPaymentLinkDetail> {
     const response = await this.authorizedFetch(`${ENLACE_PAGO_URL}/${id}`, "GET");
     if (!response.ok) {
-      throw new WompiApiError(`Wompi rechazó la consulta del enlace de pago: ${response.status} ${await response.text()}`);
+      throw await wompiRefusal("Wompi rechazó la consulta del enlace de pago", response);
     }
     return (await response.json()) as WompiPaymentLinkDetail;
   }
@@ -160,7 +164,7 @@ export class WompiApiService {
 
     const response = await this.authorizedFetch(`${ENLACE_PAGO_URL}/${intent.wompi_id_enlace}`, "PUT", body);
     if (!response.ok) {
-      throw new WompiApiError(`Wompi rechazó la desactivación del enlace de pago: ${response.status} ${await response.text()}`);
+      throw await wompiRefusal("Wompi rechazó la desactivación del enlace de pago", response);
     }
   }
 
@@ -322,11 +326,11 @@ export class WompiApiService {
     });
     if (!response.ok) {
       // Report status + body only; the credentials in `form` never appear here.
-      throw new WompiApiError(`Wompi rechazó la autenticación: ${response.status} ${await response.text()}`);
+      throw await wompiRefusal("Wompi rechazó la autenticación", response, "wompi_sign_in_error");
     }
     const data = (await response.json()) as WompiTokenResponse;
     if (!data.access_token) {
-      throw new WompiApiError("Wompi no devolvió access_token en la respuesta de autenticación");
+      throw new WompiApiError("Wompi no devolvió access_token en la respuesta de autenticación", "wompi_sign_in_error");
     }
     const lifetimeSeconds = Math.max(0, (data.expires_in ?? 0) - TOKEN_REFRESH_MARGIN_SECONDS);
     const expiresAt = new Date(Date.now() + lifetimeSeconds * 1000).toISOString();
@@ -409,6 +413,10 @@ function isApprovedWompiUrl(url: URL, host: string): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+async function wompiRefusal(summary: string, response: Response, code?: string): Promise<WompiApiError> {
+  return new WompiApiError(`${summary}: ${response.status} ${await response.text()}`, code, { httpStatus: response.status });
 }
 
 function wompiConfigurationError(cause: unknown): WompiApiError {
